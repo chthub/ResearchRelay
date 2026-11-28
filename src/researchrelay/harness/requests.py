@@ -1,0 +1,94 @@
+"""Append-only role requests; legacy JSON is supported only by read-only consumers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+
+def request_records(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    if path.suffix == ".jsonl":
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return [json.loads(path.read_text())]
+
+
+def read_request(path: Path) -> dict:
+    """Restore current context by applying successive top-level field updates."""
+    current = {}
+    for record in request_records(path):
+        current.update(record)
+    return current
+
+
+def role_request_path(base: Path) -> Path:
+    for name in ("host/request.jsonl", "host/request.json", "evidence/request.json"):
+        path = base / name
+        if path.is_file():
+            return path
+    return base / "host/request.jsonl"
+
+
+# The experiment allowance is planning information for the planner, not host bookkeeping.
+HOST_FIELDS = {
+    "history",
+    "attempt",
+    "repair_round",
+    "evaluation_stale",
+    "question_path",
+    "reply_path",
+    "retries_exhausted",
+    "budget",
+    "model_calls",
+    "max_model_calls",
+    "deadline",
+    "deadline_ms",
+    "max_calls",
+    "elapsed_seconds",
+    "remaining_seconds",
+}
+
+
+def role_view(request: dict) -> dict:
+    view = {key: value for key, value in request.items() if key not in HOST_FIELDS}
+    for key in ("baseline", "selection"):
+        if isinstance(view.get(key), dict):
+            view[key] = role_view(view[key])
+    if isinstance(view.get("completed_experiments"), list):
+        view["completed_experiments"] = [role_view(item) for item in view["completed_experiments"]]
+    # Task inputs and evaluator metrics are user data, not host bookkeeping.
+    return view
+
+
+def append_request(path: Path, request: dict, *, full: bool = False) -> tuple[dict, int]:
+    records = request_records(path)
+    previous = {}
+    for record in records:
+        previous.update(record)
+    # Full scientific history stays in host state for selection validation. Roles
+    # receive completed_experiments and can inspect the shared evaluation/review files.
+    delta = {
+        key: value
+        for key, value in role_view(request).items()
+        if full
+        or key not in previous
+        or previous[key] != value
+        or (
+            request.get("mode") == "answer_question"
+            and key in {"experiment", "instruction", "question"}
+        )
+        or key
+        in {
+            "mode",
+            "remaining_candidates",
+            "completed_experiments",
+            "evaluation",
+            "evaluation_path",
+            "review_path",
+            "prior_findings",
+        }
+    }
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(delta, ensure_ascii=False, allow_nan=False) + "\n")
+    return delta, len(records) + 1

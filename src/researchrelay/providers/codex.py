@@ -1,0 +1,330 @@
+"""OpenAI Codex subscription accounts through Pi's OAuth login, reached via the logged proxy.
+
+Only the host access token enters a role's Pi home, never the refresh token. Pi on the host
+owns OAuth refresh; this module only asks a minimal host Pi process to refresh when the access
+token cannot cover the run. Billing accounts are Pi auth files (``auth_file`` and
+``auth_fallbacks``); quota errors switch accounts run-wide.
+"""
+
+from __future__ import annotations
+
+import copy
+import fcntl
+import logging
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..common import RelayError, load_json, write_json
+from .base import MODEL_FIELDS, Provider, ProviderQuota, ProviderResources, snapshot_host
+
+NAME = "openai-codex"
+MODEL = "gpt-6.1-sol"
+AUTH_FILE_ENV = "RELAY_CODEX_AUTH_FILE"
+DEFAULT_AUTH_FILE = "~/.pi/agent/auth.json"
+# Pi's built-in codex transport default when a custom snapshot omits baseUrl.
+DEFAULT_URL = "https://chatgpt.com/backend-api"
+_LOG = logging.getLogger(__name__)
+
+
+class _CodexTokenExpiry(RelayError):
+    """The access token cannot cover the requested active time plus margin."""
+
+
+def default_auth_file() -> str:
+    return os.environ.get(AUTH_FILE_ENV, DEFAULT_AUTH_FILE)
+
+
+def codex_auth(valid_for_seconds: int, auth_file: str | None = None) -> dict:
+    """Only access token, never the host refresh token; no refresh requests.
+
+    Require the existing one-hour margin beyond the whole run budget.
+    """
+    path = Path(auth_file or default_auth_file()).expanduser()
+    if path.stat().st_mode & 0o077:
+        raise RelayError("Codex auth file permissions are too broad")
+    entry = load_json(path).get(NAME, {})
+    if entry.get("type") != "oauth" or not entry.get("access") or not entry.get("accountId"):
+        raise RelayError("No openai-codex OAuth login in the auth file")
+    if entry["expires"] / 1000 < time.time() + valid_for_seconds + 3600:
+        raise _CodexTokenExpiry(
+            "Codex access token expires too soon for this run; log in again on the host"
+        )
+    fields = ("type", "access", "accountId", "expires")
+    return {NAME: {**{key: entry[key] for key in fields}, "refresh": ""}}
+
+
+def _refresh_pi_command(config: dict) -> list[str]:
+    override = config.get("auth_refresh_command")
+    if override is not None:
+        if not isinstance(override, list) or not override or any(
+            not isinstance(item, str) or not item for item in override
+        ):
+            raise RelayError("auth_refresh_command must be a nonempty command list")
+        return list(override)
+    # Use the same Node/Pi installation as the research runtime, not a PATH pi wrapper.
+    runtime = Path(config.get("runtime_env", "/missing"))
+    node = shutil.which("node") or str(runtime / "bin/node")
+    modules = Path(config.get("node_modules", Path(__file__).resolve().parents[3] / "node_modules"))
+    entry = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+    if not Path(node).is_file() or not entry.is_file():
+        raise RelayError("Pi refresh runtime unavailable")
+    return [node, str(entry)]
+
+
+def _minimal_pi_refresh(path: Path, config: dict, deadline: float) -> None:
+    command = [
+        *_refresh_pi_command(config),
+        "--print", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
+        "--no-prompt-templates", "--no-themes", "--no-context-files",
+        "--provider", NAME, "--model", config.get("model", MODEL),
+        "--thinking", "off", "--system-prompt", "Reply OK.", "OK",
+    ]
+    environment = dict(os.environ, PI_CODING_AGENT_DIR=str(path.parent))
+    for key in ("PI_SESSION_ID", "PI_SESSION_FILE", "PI_PARENT_SESSION_ID"):
+        environment.pop(key, None)
+    # An empty cwd keeps project instructions/configuration out of this host-only call.
+    with tempfile.TemporaryDirectory(prefix="pi-auth-refresh-") as cwd:
+        with subprocess.Popen(
+            command, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        ) as child:
+            try:
+                child.wait(timeout=max(0, deadline - time.monotonic()))
+            finally:
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+    # Even a quota error can follow a successful OAuth refresh. The caller rereads auth.
+
+
+def codex_auth_with_refresh(
+    valid_for_seconds: int,
+    auth_file: str | None = None,
+    *,
+    config: dict | None = None,
+    deadline: float | None = None,
+    on_refresh: Callable[[str, bool], None] | None = None,
+) -> dict:
+    """Read access credentials; once if too short, ask Pi to refresh under an account lock.
+
+    The lock covers the native Pi process through its exit, including token rotation.
+    No refresh token is inspected or sent by this module. Child output is discarded.
+    """
+    try:
+        return codex_auth(valid_for_seconds, auth_file)
+    except _CodexTokenExpiry:
+        pass
+    path = Path(auth_file or default_auth_file())
+    path = path.expanduser().resolve()
+    end = min(deadline if deadline is not None else float("inf"), time.monotonic() + 60)
+    success = False
+    try:
+        with open(path.parent / ".harness-auth-refresh.lock", "a", opener=_private_lock) as lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= end:
+                        raise TimeoutError from None
+                    time.sleep(min(0.05, max(0, end - time.monotonic())))
+            # Another session/run may have refreshed while this caller waited for the lock.
+            try:
+                result = codex_auth(valid_for_seconds, str(path))
+            except _CodexTokenExpiry:
+                if time.monotonic() >= end:
+                    raise TimeoutError from None
+                _minimal_pi_refresh(path, config or {}, end)
+                result = codex_auth(valid_for_seconds, str(path))
+            success = True
+            return result
+    except (OSError, ValueError, KeyError, TypeError, RelayError, subprocess.SubprocessError):
+        raise RelayError("Codex access token expires too soon; host Pi refresh failed") from None
+    finally:
+        _LOG.info(
+            "Pi auth refresh account=%s result=%s",
+            path.parent.name, "success" if success else "failed",
+        )
+        if on_refresh is not None:
+            on_refresh(path.parent.name, success)
+
+
+def _private_lock(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
+def account_covers(
+    auth_file: Path, deadline: float, config: dict,
+    on_refresh: Callable[[str, bool], None],
+) -> bool:
+    """Whether this account's host access token stays valid until the run deadline."""
+    try:
+        codex_auth_with_refresh(
+            max(1, math.ceil(deadline - time.monotonic())), str(auth_file),
+            config=config, deadline=deadline, on_refresh=on_refresh,
+        )
+    except (OSError, ValueError, KeyError, TypeError, RelayError):
+        return False
+    return True
+
+
+def codex_quota(error: str) -> ProviderQuota | None:
+    """Recognize quota exhaustion, not generic rate limits, auth or network errors."""
+    if not re.search(
+        r"\bThe usage limit has been reached\b|\bYou have hit your ChatGPT usage limit\b"
+        r"|\busage_limit_reached\b",
+        error,
+        re.IGNORECASE,
+    ):
+        return None
+    # Pi's SSE path renders resets_at as a rounded number of minutes; its
+    # WebSocket path can retain the raw provider error instead.
+    reset = re.search(r'\bresets_at["\s:=>]+(\d+(?:\.\d+)?)', error)
+    if reset:
+        return ProviderQuota(max(0, float(reset[1]) - time.time()))
+    minutes = re.search(r"Try again in ~(\d+(?:\.\d+)?) min\.", error, re.IGNORECASE)
+    return ProviderQuota(float(minutes[1]) * 60 if minutes else None)
+
+
+@dataclass
+class _CodexAuthRefresh:
+    current: dict = field(repr=False)
+    auth_file: str | None
+    run_deadline: float
+    wait_seconds: float
+    config: dict = field(default_factory=dict, repr=False)
+    on_refresh: Callable[[str, bool], None] | None = field(default=None, repr=False)
+    failure_message: str = (
+        "Codex authentication failed; log in again or refresh this account on the host"
+    )
+
+    def matches(self, error: str) -> bool:
+        return bool(
+            re.search(
+                r"\b(?:authentication |access |auth )?token (?:has )?expired\b"
+                r"|\btoken[_-]expired\b|\b401\b|\bunauthorized\b"
+                r"|\binvalid[_ -](?:access[_ -])?token\b",
+                error,
+                re.IGNORECASE,
+            )
+        )
+
+    def reload(self, deadline: float) -> bool:
+        for attempt in range(2):
+            try:
+                candidate = codex_auth_with_refresh(
+                    max(1, math.ceil(self.run_deadline - time.monotonic())), self.auth_file,
+                    config=self.config, deadline=deadline, on_refresh=self.on_refresh,
+                )[NAME]
+            except (OSError, ValueError, KeyError, TypeError, RelayError):
+                # Do not propagate credential parser contents or paths into run logs.
+                raise RelayError(self.failure_message) from None
+            old = self.current[NAME]
+            if candidate["access"] != old["access"] or candidate["expires"] != old["expires"]:
+                return True
+            if not attempt:
+                time.sleep(min(self.wait_seconds, max(0, deadline - time.monotonic())))
+        return False
+
+
+def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
+    """Copy one model descriptor from an existing Pi profile; no credentials or model calls."""
+    store = load_json(profile / "models-store.json")
+    models = store.get(NAME, {}).get("models", [])
+    candidates = [m for m in models if m.get("id") == model_id]
+    if len(candidates) != 1:
+        raise RelayError(
+            "Expected model missing from the existing local catalog; no refresh attempted"
+        )
+    model = copy.deepcopy(candidates[0])
+    model.pop("provider", None)
+    config_path = profile / "models.json"
+    if config_path.exists():
+        provider = load_json(config_path).get("providers", {}).get(NAME, {})
+        if set(provider) - {"modelOverrides"}:
+            raise RelayError(
+                "Provider has custom routing/auth; manual isolated-profile setup required"
+            )
+        overrides = provider.get("modelOverrides", {}).get(model_id, {})
+        if set(overrides) - {"contextWindow", "maxTokens", "cost", "reasoning", "thinkingLevelMap"}:
+            raise RelayError("Unsupported model override; review before snapshotting")
+        model.update(overrides)
+    if set(model) - MODEL_FIELDS:
+        raise RelayError("Unknown model descriptor fields; review before snapshotting")
+    url = urlsplit(model.get("baseUrl", ""))
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.query:
+        raise RelayError("Model URL must be HTTPS without embedded credentials or query")
+    write_json(output, {"providers": {NAME: {"models": [model]}}})
+    from ..evidence import check_secrets
+
+    check_secrets(output)
+    return {
+        "provider": NAME,
+        "model": model_id,
+        "context_window": model.get("contextWindow"),
+        "output": str(output),
+        "model_called": False,
+        "credentials_read": False,
+    }
+
+
+class CodexProvider(Provider):
+    name = NAME
+    default_model = MODEL
+    harness = True
+    proxied = True
+    accounts = True
+
+    def endpoint_hosts(self, config: dict, models: dict) -> list[str]:
+        return [snapshot_host(config, models, DEFAULT_URL)]
+
+    def acquire(
+        self,
+        stack: ExitStack,
+        run: Path,
+        private: Path,
+        config: dict,
+        resources: ProviderResources,
+        on_refresh: Callable[[str, bool], None] | None,
+    ) -> None:
+        auth = run / "pi-home/auth.json"
+        wait = config.get("auth_refresh_wait_seconds", 60)
+        if type(wait) not in {int, float} or not math.isfinite(wait) or wait < 0:
+            raise RelayError("auth_refresh_wait_seconds must be finite and nonnegative")
+        resources.auth_file = (
+            Path(config.get("auth_file") or default_auth_file()).expanduser().resolve()
+        )
+        resources.quota = codex_quota
+        resources.covers = account_covers
+        run_deadline = time.monotonic() + config["run_seconds"]
+        entry = codex_auth_with_refresh(
+            config["run_seconds"], str(resources.auth_file), config=config,
+            deadline=run_deadline, on_refresh=on_refresh,
+        )
+        resources.refresh = _CodexAuthRefresh(
+            entry, str(resources.auth_file), run_deadline, wait, config, on_refresh
+        )
+        # Register cleanup before writing: partial write failures also clear auth.
+        stack.callback(write_json, auth, {}, exclusive=False)
+        write_json(auth, entry, exclusive=False)
+
+    def snapshot(
+        self, out: Path, *, profile_dir: Path | None, model: str | None, catalog: Path | None
+    ) -> dict:
+        if profile_dir is None:
+            raise RelayError(f"--profile-dir is required for {NAME}")
+        return snapshot(profile_dir, out, model or MODEL)
+
+
+PROVIDER = CodexProvider()

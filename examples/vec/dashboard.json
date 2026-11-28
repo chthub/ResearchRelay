@@ -1,0 +1,35 @@
+{
+  "tasks": [
+    "t1_*",
+    "vec_t*"
+  ],
+  "score": {
+    "label": "Dev score",
+    "path": "metrics.headline"
+  },
+  "baseline_path": "metrics.baseline_mean",
+  "target": {
+    "score": 80
+  },
+  "stall_after_s": 900,
+  "columns": [
+    {
+      "label": "Contribution",
+      "path": "review.contribution",
+      "map": {
+        "supported": "supported",
+        "unsupported": "unsupported"
+      }
+    }
+  ],
+  "notes": [
+    {
+      "tasks": [
+        "vec_t3*"
+      ],
+      "where": "experiments",
+      "text": "These are local development scores; the full T3 pipeline has not been shown to match the official scorer value for value."
+    }
+  ],
+  "references": []
+}

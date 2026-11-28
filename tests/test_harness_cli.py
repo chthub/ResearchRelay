@@ -1,0 +1,168 @@
+"""Generic entry points keep offline preparation separate from execution."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from researchrelay.common import RelayError
+from researchrelay.harness import cli
+
+EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    models = tmp_path / "models.json"
+    models.write_text('{"providers": {}}')
+    environment, node_modules = tmp_path / "python", tmp_path / "node_modules"
+    environment.mkdir()
+    node_modules.mkdir()
+    path = tmp_path / "runtime.json"
+    path.write_text(
+        json.dumps(
+            {
+                "provider": "openai-codex",
+                "model": "example-model",
+                "thinking": "high",
+                "snapshot": "models.json",
+                "runtime_env": "python",
+                "node_modules": "node_modules",
+                "auth_file": "missing-auth-is-not-read-during-prepare.json",
+                "seconds": 20,
+                "candidates": 2,
+                "model_calls": 10,
+                "cpus": 1,
+            }
+        )
+    )
+    return path
+
+
+def test_check_requires_only_task_io_and_evaluator():
+    args = cli.parser().parse_args(["check", "--task", str(EXAMPLE)])
+    assert cli.dispatch(args) == {
+        "task": "sum",
+        "task_valid": True,
+        "model_calls": 0,
+        "scorer_calls": 0,
+    }
+
+
+def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(runtime):
+    args = cli.parser().parse_args(["prepare", "--task", str(EXAMPLE), "--runtime", str(runtime)])
+    plan = cli.dispatch(args)["plan"]
+    assert "example-model" in plan and "high" in plan
+    assert all(role in plan for role in cli.ROLES)
+    assert "Evaluator only" in plan and "Scorer code only" in plan
+    assert "Baseline | none" in plan
+    assert "10 provider calls" in plan
+    assert "Parallel assumption limit | 1" in plan
+    assert "Worker repair retries | 1 per assumption" in plan
+    assert cli.runtime_config(runtime)[0]["max_worker_retries"] == 1
+    assert cli.runtime_config(runtime)[0]["memory_guard"] is True
+
+
+def test_fallback_accounts_resolve_without_reading_and_plan_uses_directory_names(runtime):
+    config = json.loads(runtime.read_text())
+    config["auth_file"] = "private-primary/agent-main/auth.json"
+    config["auth_fallbacks"] = ["private-fallback/agent-alternate/auth.json"]
+    runtime.write_text(json.dumps(config))
+    checked, _ = cli.runtime_config(runtime)
+    assert checked["auth_fallbacks"] == [
+        str(runtime.parent / "private-fallback/agent-alternate/auth.json")
+    ]
+    args = cli.parser().parse_args(["prepare", "--task", str(EXAMPLE), "--runtime", str(runtime)])
+    plan = cli.dispatch(args)["plan"]
+    assert "account=agent-main" in plan and "auth_fallbacks=agent-alternate" in plan
+    assert "private-primary" not in plan and "private-fallback" not in plan
+
+
+def test_worker_retries_can_be_disabled(runtime):
+    config = json.loads(runtime.read_text())
+    config["max_worker_retries"] = 0
+    runtime.write_text(json.dumps(config))
+    assert cli.runtime_config(runtime)[1].max_worker_retries == 0
+
+
+def test_run_requires_explicit_approval_before_importing_execution(runtime, tmp_path):
+    output = tmp_path / "new-run"
+    args = cli.parser().parse_args(
+        [
+            "run",
+            "--task",
+            str(EXAMPLE),
+            "--runtime",
+            str(runtime),
+            "--out",
+            str(output),
+        ]
+    )
+    with pytest.raises(RelayError, match="approve"):
+        cli.dispatch(args)
+    assert not output.exists()
+
+
+def test_run_refuses_existing_directory(runtime, tmp_path):
+    args = cli.parser().parse_args(
+        [
+            "run",
+            "--task",
+            str(EXAMPLE),
+            "--runtime",
+            str(runtime),
+            "--out",
+            str(tmp_path),
+            "--approve",
+        ]
+    )
+    with pytest.raises(RelayError, match="new output directory"):
+        cli.dispatch(args)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("seconds", 0),
+        ("seconds", True),
+        ("candidates", 0),
+        ("model_calls", 1.5),
+        ("cpus", 0),
+        ("max_workers", 0),
+        ("max_workers", 2),
+        ("max_worker_retries", -1),
+        ("max_worker_retries", True),
+        ("max_worker_retries", 1.5),
+        ("memory_guard", "false"),
+        ("auth_fallbacks", "auth.json"),
+        ("auth_fallbacks", [None]),
+        ("quota_retry_seconds", 0),
+        ("quota_retry_seconds", True),
+    ],
+)
+def test_runtime_budgets_are_explicit_and_valid(runtime, field, value):
+    config = json.loads(runtime.read_text())
+    config[field] = value
+    runtime.write_text(json.dumps(config))
+    with pytest.raises(RelayError):
+        cli.runtime_config(runtime)
+
+
+def test_status_reads_small_state_file_without_replay(tmp_path):
+    state = {"task": "example", "status": "running", "phase": "worker"}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    assert cli.dispatch(cli.parser().parse_args(["status", "--run", str(tmp_path)])) == state
+
+
+def test_cli_exit_reports_execution_separately_from_goal():
+    args = cli.parser().parse_args(
+        ["run", "--task", "task", "--runtime", "runtime", "--out", "run"]
+    )
+    assert (
+        cli.exit_code(args, {"status": "completed", "shutdown_confirmed": True, "goal_met": False})
+        == 0
+    )
+    assert cli.exit_code(args, {"status": "incomplete", "shutdown_confirmed": True}) == 1
+    assert cli.exit_code(args, {"status": "completed", "shutdown_confirmed": False}) == 1
+
+

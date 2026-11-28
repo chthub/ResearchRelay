@@ -1,0 +1,21 @@
+{
+  "name": "sum",
+  "instructions": "Read the integers in the public numbers file and write their sum as a single integer in answer.txt. Submit only the answer; do not look for evaluator materials.",
+  "inputs": {
+    "numbers": "numbers.txt"
+  },
+  "outputs": [
+    "answer.txt"
+  ],
+  "evaluator": {
+    "directory": "evaluator",
+    "command": [
+      "/opt/venv/bin/python",
+      "-I",
+      "/inputs/evaluator/evaluate.py"
+    ],
+    "private_inputs": {
+      "expected": "private/expected.txt"
+    }
+  }
+}

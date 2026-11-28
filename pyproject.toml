@@ -1,0 +1,79 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "researchrelay"
+version = "0.1.0"
+description = "Multi-role LLM research harness that iterates on a task under a locked evaluator"
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+  "anndata==0.12.4",
+  "numpy==2.2.6",
+  "scipy==1.15.3",
+  "pandas==2.2.3",
+  "h5py==3.14.0",
+  "requests==2.32.5",
+  "requests-toolbelt==1.0.0",
+]
+
+[dependency-groups]
+dev = ["pytest==8.4.2"]
+
+[project.optional-dependencies]
+scoring = ["veckit @ git+https://github.com/aristoteleo/veckit.git@cc3859ab2a2305efc4544815d3f44f660efa77d4"]
+gpu = ["torch==2.11.0"]
+
+[project.scripts]
+researchrelay = "researchrelay.cli:main"
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128", extra = "gpu" }]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/researchrelay"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The VEC task bundle's host-side package (vec_tools) is imported by its tests.
+pythonpath = ["examples/vec"]
+addopts = "-q --strict-markers"
+markers = [
+  "integration: starts real subprocesses, namespaces, Pi/Node runtimes, or external scorers; existing authorization gates still apply",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+# Shared by the Pyright LSP and basedpyright CLI. Index maintained code, not run snapshots.
+[tool.pyright]
+include = ["src", "tests", "scripts", "agent-skills", "docs"]
+extraPaths = ["examples/vec"]
+exclude = [
+  "**/node_modules",
+  "**/__pycache__",
+  "**/.*",
+  "data",
+  "envs",
+  "logs",
+  "outputs",
+  "runs",
+]
+typeCheckingMode = "basic"
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"

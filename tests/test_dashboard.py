@@ -1,0 +1,622 @@
+"""New dashboard: what a run's state means, what reaches the page, and the read-only server."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from researchrelay.dashboard import page
+from researchrelay.dashboard.model import prompt
+from researchrelay.dashboard.model import run as views
+from researchrelay.dashboard.model.health import health
+from researchrelay.dashboard.profile import Profiles
+from researchrelay.dashboard.registry import Registry
+from researchrelay.dashboard.server import Handler
+from researchrelay.dashboard.snapshot import scrub, write_snapshot
+
+PACKAGE = Path(page.__file__).parent
+
+
+def state_of(**fields):
+    defaults = dict(
+        status="running",
+        ended=False,
+        goal_met=None,
+        error=None,
+        age_s=10.0,
+        job_state=None,
+        stall_after_s=900,
+    )
+    return health(**{**defaults, **fields})["state"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({}, "running"),
+        ({"age_s": 901.0}, "stalled"),
+        ({"age_s": 901.0, "job_state": "RUNNING"}, "stalled"),
+        ({"job_state": "FAILED"}, "stalled"),
+        ({"job_state": "CANCELLED by 1"}, "stalled"),
+        ({"job_state": "PENDING", "age_s": None}, "queued"),
+        ({"age_s": None}, "queued"),
+        ({"age_s": 90000.0}, "abandoned"),
+        ({"ended": True, "status": "interrupted"}, "interrupted"),
+        ({"ended": True, "status": "incomplete"}, "interrupted"),
+        ({"ended": True, "status": "failed"}, "failed"),
+        ({"ended": True, "status": "completed", "goal_met": True}, "completed"),
+        ({"ended": True, "status": "completed", "goal_met": None}, "completed"),
+        ({"ended": True, "status": "completed", "goal_met": False}, "goal_missed"),
+    ],
+)
+def test_health_states(fields, expected):
+    assert state_of(**fields) == expected
+
+
+def test_interrupted_reason_is_text():
+    error = {"type": "AgentError", "message": "budget exhausted"}
+    value = health(
+        status="interrupted",
+        ended=True,
+        goal_met=False,
+        error=error,
+        age_s=None,
+        job_state=None,
+        stall_after_s=900,
+    )
+    assert value["text"] == "budget exhausted"
+
+
+def test_title_keeps_first_sentence_without_paths():
+    text = "Prototype: heart population continuation. Exact parent /materials/baseline/predict.py"
+    assert views.title(text) == "Prototype: heart population continuation"
+    assert views.title("Heart extrapolation\u3002copy /work/a/b.py") == "Heart extrapolation"
+    assert views.title(None) == ""
+
+
+def attempt(number, score, *, accepted=True):
+    return {
+        "number": number,
+        "instruction": f"Experiment number {number}. Copy /work/x/predict.py",
+        "candidate": f"work/worker_reviewer{number}/output",
+        "accepted": accepted,
+        "evaluation": {"valid": True, "score": score, "passed": False, "metrics": {}},
+        "review": {"verdict": "approve", "contribution": "supported"},
+    }
+
+
+def write_run(root: Path, name="demo-123456", *, status="interrupted", task="demo_task") -> Path:
+    run = root / name / "run"
+    run.mkdir(parents=True)
+    (root / name / "runtime.json").write_text(
+        json.dumps({"candidates": 5, "model_calls": 100, "seconds": 3600})
+    )
+    state = {
+        "status": status,
+        "phase": "closed",
+        "history": [attempt(1, 11.0), attempt(2, 13.0)],
+        "experiments": [1, 2, 3],
+        "model_calls": 120,
+        "elapsed_seconds": 50.0,
+        "goal_met": False,
+        "delivered": False,
+        "selection": {},
+        "error": {"type": "AgentError", "message": "stopped"},
+    }
+    (run / "state.json").write_text(json.dumps(state))
+    (run / "task-view.json").write_text(json.dumps({"name": task}))
+    if status != "running":
+        (run / "result.json").write_text("{}")
+    (run / "work").mkdir()
+    (run / "work/baseline-evaluation.json").write_text(
+        json.dumps({"valid": True, "score": 10.0, "metrics": {}})
+    )
+    rows = []
+    stamp = "2026-11-05T00:00:00+00:00"
+    for experiment, calls in ((1, 10), (2, 10), (3, 100)):
+        for index in range(calls):
+            common = {
+                "type": "model_request",
+                "experiment": experiment,
+                "timestamp": stamp,
+                "instance": f"worker_reviewer{experiment}-worker",
+                "role": "worker",
+            }
+            rows.append({**common, "data": {"phase": "start", "call_id": f"{experiment}-{index}"}})
+            rows.append(
+                {
+                    **common,
+                    "cost": {"total": 0.01},
+                    "data": {
+                        "phase": "end",
+                        "call_id": f"{experiment}-{index}",
+                        "outcome": "success",
+                    },
+                }
+            )
+    (run / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return run
+
+
+@pytest.fixture
+def continuation_chain(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    paths = []
+    for index, name in enumerate(("demo-100001", "demo-100002", "demo-100003", "demo-100004")):
+        path = write_run(old if index == 0 else new, name)
+        state = json.loads((path / "state.json").read_text())
+        if index:
+            parent = paths[0] if index < 3 else paths[2]
+            previous = 120 if index < 3 else 240
+            previous_elapsed = 50 if index < 3 else 100
+            state["continuation"] = {
+                "source": str(parent),
+                "previous_model_calls": previous,
+                "previous_elapsed_seconds": previous_elapsed,
+            }
+            state["model_calls"] = previous + (0 if index == 1 else 120)
+            state["elapsed_seconds"] = previous_elapsed + (2 if index == 1 else 50)
+        if index == 3:
+            state.update(status="completed", goal_met=True, error=None)
+        (path / "state.json").write_text(json.dumps(state))
+        (path / "runtime-config.json").write_text(
+            json.dumps({"auth_file": f"/private/agent-test-{index}/auth.json"})
+        )
+        events: list[dict] = [
+            json.loads(line) for line in (path / "events.jsonl").read_text().splitlines()
+        ]
+        if index == 1:
+            events = [{"type": "run_resume"}]
+        for event in events:
+            event["timestamp"] = f"2026-11-05T0{index}:00:00+00:00"
+            if "data" in event:
+                event["data"]["call_id"] = f"{name}:{event['data']['call_id']}"
+        if index == 0:
+            events.extend(
+                {
+                    "type": f"scoring_{phase}",
+                    "experiment": 2,
+                    "timestamp": f"2026-11-05T00:{minute}:00+00:00",
+                }
+                for phase, minute in (("start", "01"), ("end", "02"))
+            )
+        (path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        paths.append(path)
+    return Registry([old, new], []), paths
+
+
+def test_continuation_groups_across_directories_and_keeps_segment_access(continuation_chain):
+    registry, paths = continuation_chain
+    runs = registry.scan()
+    assert len(runs) == 1
+    run = runs[0]
+    assert (run.name, run.path, run.job) == ("demo-100001", paths[-1], "100004")
+    assert len(run.segments) == 4
+    assert registry.get(run.name) is run
+    assert registry.get(run.name, segment=True).path == paths[0]
+    # Ancestors are discovered even when only the newer output directory is supplied.
+    assert Registry([paths[-1].parent.parent], []).scan()[0].name == run.name
+    assert views.card(run, Profiles())["health"]["state"] == "completed"
+    state = json.loads((paths[-1] / "state.json").read_text())
+    state["status"] = "failed"
+    (paths[-1] / "state.json").write_text(json.dumps(state))
+    assert views.card(run, Profiles())["health"]["state"] == "failed"
+
+
+def test_continuation_segments_show_local_requests_and_dead_branch(continuation_chain):
+    registry, _ = continuation_chain
+    summary = views.summary(registry.scan()[0], Profiles())
+    rows = summary["segments"]
+    assert [r["job"] for r in rows] == ["100001", "100002", "100003", "100004"]
+    assert [r["requests"] for r in rows] == [120, 0, 120, 120]
+    assert [r["dead_branch"] for r in rows] == [False, True, False, False]
+    assert [r["account"] for r in rows] == [f"agent-test-{i}" for i in range(4)]
+    assert [r["source"] for r in rows] == [None, "demo-100001", "demo-100001", "demo-100003"]
+    assert all(r["start"] and r["end"] for r in rows)
+    assert rows[1]["error"] == "stopped" and rows[-1]["latest"]
+    assert "/private/" not in json.dumps(summary) and "auth.json" not in json.dumps(summary)
+
+
+def test_continuation_aggregates_without_counting_inherited_state_or_sessions_twice(
+    continuation_chain,
+):
+    registry, paths = continuation_chain
+    # A native reviewer conversation is copied on resume, retaining its session identity.
+    for path, count in ((paths[0], 1), (paths[-1], 2)):
+        base = path / "agents/reviewer"
+        (base / "host").mkdir(parents=True)
+        (base / "host/role.json").write_text(json.dumps({"role": "experiment_reviewer"}))
+        (base / "host/request.json").write_text(json.dumps({"number": 2}))
+        sessions = base / "pi-home/sessions"
+        sessions.mkdir(parents=True)
+        entries: list[dict] = [{"type": "session", "id": "shared-reviewer"}]
+        entries.extend(
+            {
+                "type": "message",
+                "timestamp": f"2026-11-05T0{i}:00:00+00:00",
+                "message": {"role": "assistant", "content": [], "usage": {"totalTokens": 10}},
+            }
+            for i in range(count)
+        )
+        (sessions / "review.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries))
+    run = registry.scan()[0]
+    summary = views.summary(run, Profiles())
+    assert summary["cost"] == {"usd": pytest.approx(3.6), "requests": 360}
+    assert summary["clock"]["elapsed_s"] == views.card(run, Profiles())["elapsed_s"] == 152
+    assert summary["budget"]["model_calls"]["used"] == views.card(run, Profiles())["calls"] == 360
+    assert len(summary["experiments"]) == 3
+    timeline = views.timeline(run, Profiles())
+    assert next(e for e in timeline["experiments"] if e["n"] == 2)["score_at"] == views.timestamp(
+        "2026-11-05T00:02:00+00:00"
+    )
+    assert sum(r["calls"] for r in run.facts()["roles"]) == 2
+    assert sum(r["tokens"] for r in run.facts()["roles"]) == 20
+    assert views.usage_view(run)["including_sources"]["totals"]["requests"] == 360
+    assert run.events.page()["kinds"]["model_request"] == 720
+    assert registry.get(run.name, segment=True).events.page()["kinds"]["model_request"] == 240
+    latest = registry.get("demo-100004", segment=True)
+    assert [r["id"] for r in latest.facts()["roles"]] == ["reviewer"]
+    assert views.usage_view(latest)["sources"] == 0
+
+
+@pytest.fixture
+def registry(tmp_path):
+    write_run(tmp_path)
+    return Registry([tmp_path], [])
+
+
+def test_effective_time_budget_reaches_summary_and_config(tmp_path):
+    path = write_run(tmp_path)
+    state = json.loads((path / "state.json").read_text())
+    state.update(effective_seconds=5400, original_seconds=3600,
+                 time_extensions=[{"seconds": 1800, "timestamp": "2026-11-15T00:00:00+00:00"}])
+    (path / "state.json").write_text(json.dumps(state))
+    run = Registry([tmp_path], []).scan()[0]
+    assert views.summary(run, Profiles())["clock"]["limit_s"] == 5400
+    assert views.config_view(run, Profiles())["limits"]["seconds"] == 5400
+
+
+def test_summary_counts_calls_from_events_not_trajectories(registry):
+    summary = views.summary(registry.get("demo-123456"), Profiles())
+    share = next(a for a in summary["attention"] if a["code"] == "call_share")
+    assert (share["n"], share["value"], share["of"]) == (3, 100, 120)
+    assert summary["cost"] == {"usd": pytest.approx(1.2), "requests": 120}
+
+
+def test_ended_run_has_no_active_experiment(registry):
+    summary = views.summary(registry.get("demo-123456"), Profiles())
+    states = {row["n"]: row["state"] for row in summary["experiments"]}
+    assert states == {1: "done", 2: "done", 3: "unfinished"}
+    assert summary["budget"]["experiments"]["active"] == 0
+    assert summary["health"]["state"] == "interrupted"
+    assert summary["health"]["text"] == "stopped"
+
+
+def test_card_agrees_with_summary(registry):
+    run = registry.get("demo-123456")
+    profiles = Profiles()
+    card = views.card(run, profiles)
+    summary = views.summary(run, profiles)
+    assert card["done"] == summary["budget"]["experiments"]["done"] == 2
+    assert card["best"] == summary["result"]["best"]["score"] == 13.0
+    assert card["gain"] == pytest.approx(summary["result"]["best"]["gain"])
+    assert card["active"] == 0
+    assert card["health"]["state"] == summary["health"]["state"]
+
+
+def test_job_comes_from_any_task_name(registry):
+    assert registry.get("demo-123456").job == "123456"
+
+
+def test_old_journal_runs_are_not_listed(tmp_path):
+    (tmp_path / "t1-1").mkdir()
+    (tmp_path / "t1-1/journal").mkdir()
+    assert Registry([tmp_path], []).scan() == []
+
+
+def test_default_view_has_no_task_content(registry):
+    summary = views.summary(registry.get("demo-123456"), Profiles())
+    assert summary["result"]["target"] is None
+    assert summary["profile"]["columns"] == []
+    assert summary["experiments"][0]["extra"] == []
+
+
+def test_profile_applies_only_to_matching_tasks(tmp_path):
+    write_run(tmp_path, "other-1")
+    write_run(tmp_path, "vec-2", task="vec_t2_research")
+    file = tmp_path / "vec.json"
+    file.write_text(
+        json.dumps(
+            {
+                "tasks": ["vec_t*"],
+                "target": {"score": 80},
+                "columns": [
+                    {
+                        "label": "Contribution",
+                        "path": "review.contribution",
+                        "map": {"supported": "supported"},
+                    }
+                ],
+                "notes": [{"tasks": ["vec_t3*"], "where": "experiments", "text": "T3"}],
+            }
+        )
+    )
+    registry, profiles = Registry([tmp_path], []), Profiles([file])
+    vec = views.summary(registry.get("vec-2"), profiles)
+    assert vec["result"]["target"] == {"score": 80}
+    assert vec["experiments"][0]["extra"] == ["supported"]
+    assert vec["profile"]["notes"] == []
+    assert views.summary(registry.get("other-1"), profiles)["result"]["target"] is None
+
+
+def test_generic_code_has_no_task_content():
+    pattern = re.compile(r"\bVEC\b|\bT[123]\b|[Cc]hallenge|baseline-package|synthetic")
+    files = [p for p in PACKAGE.rglob("*") if p.suffix in {".py", ".js", ".css", ".html"}]
+    assert files
+    assert [str(p) for p in files if pattern.search(p.read_text())] == []
+
+
+def test_page_inlines_every_listed_file():
+    html = page.render_page()
+    assert "/*CSS*/" not in html and "/*JS*/" not in html
+    for name in [*page.CSS, *page.JS]:
+        assert (page.WEB / name).read_text().strip()[:60] in html
+    listed = {str(p.relative_to(page.WEB)) for p in page.WEB.rglob("*.js")}
+    assert listed == {name for name in page.JS if name.endswith(".js")}
+
+
+def test_page_script_parses(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to parse the page script")
+    html = page.render_page()
+    script = tmp_path / "page.js"
+    script.write_text(html[html.index('"use strict";') : html.rindex("</script>")])
+    subprocess.run([node, "--check", str(script)], check=True, capture_output=True)
+
+
+def test_snapshot_is_one_file_without_host_paths(tmp_path):
+    runs = tmp_path / "runs"
+    write_run(runs)
+    target = write_snapshot(tmp_path / "out", Registry([runs], []).scan(), Profiles())
+    text = target.read_text()
+    assert 'id="snapshot"' in text
+    assert str(tmp_path) not in text
+    assert scrub({"a": ["see /home/me/work/x/file.txt now"]}) == {"a": ["see …/file.txt now"]}
+
+
+@pytest.fixture
+def server(tmp_path):
+    runs = tmp_path / "runs"
+    write_run(runs, "done-1")
+    write_run(runs, "live-2", status="running")
+    Handler.registry, Handler.profiles = Registry([runs], []), Profiles()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", runs
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def fetch(url, etag=None):
+    request = Request(url, headers={"If-None-Match": etag} if etag else {})
+    try:
+        with urlopen(request) as response:
+            return response.status, response.headers.get("ETag"), response.read()
+    except HTTPError as error:
+        return error.code, None, error.read()
+
+
+def test_summary_answers_304_until_the_run_changes(server):
+    base, runs = server
+    url = f"{base}/api/run/summary?run=done-1"
+    status, etag, body = fetch(url)
+    assert status == 200 and json.loads(body)["name"] == "done-1"
+    assert fetch(url, etag)[0] == 304
+    with (runs / "done-1/run/events.jsonl").open("a") as stream:
+        stream.write("{}\n")
+    assert fetch(url, etag)[0] == 200
+
+
+def test_quiet_live_run_still_gets_fresh_answers(server, monkeypatch):
+    # With no new writes a stuck run keeps its rev, so its tag must still move with time.
+    _, runs = server
+    run = Handler.registry.get("live-2")
+    before = run.etag()
+    now = __import__("time").time()
+    monkeypatch.setattr("researchrelay.dashboard.registry.time.time", lambda: now + 60)
+    assert run.etag() != before and run.etag().startswith(run.rev())
+    assert (runs / "live-2/run/result.json").exists() is False
+
+
+def test_continuation_http_keeps_root_segment_logs_separate(server, continuation_chain):
+    base, _ = server
+    registry, _ = continuation_chain
+    Handler.registry = registry
+    cards = json.loads(fetch(f"{base}/api/runs")[2])
+    assert [card["name"] for card in cards] == ["demo-100001"]
+    summary = json.loads(fetch(f"{base}/api/run/summary?run=demo-100001")[2])
+    raw = json.loads(fetch(f"{base}/api/run/summary?run=demo-100001&segment=1")[2])
+    assert len(summary["segments"]) == 4 and raw["segments"] == []
+    assert summary["job"]["id"] == "100004" and raw["job"]["id"] == "100001"
+    logical_events = json.loads(fetch(f"{base}/api/events?run=demo-100001")[2])
+    raw_events = json.loads(fetch(f"{base}/api/events?run=demo-100001&segment=1")[2])
+    assert logical_events["kinds"]["model_request"] == 720
+    assert raw_events["kinds"]["model_request"] == 240
+
+
+def test_listing_and_unknown_requests(server):
+    base, _ = server
+    names = {card["name"] for card in json.loads(fetch(f"{base}/api/runs")[2])}
+    assert names == {"done-1", "live-2"}
+    assert fetch(f"{base}/api/run/summary?run=nope")[0] == 404
+    assert fetch(f"{base}/api/run/experiment?run=done-1&n=99")[0] == 404
+    assert fetch(f"{base}/api/session?run=done-1&inst=../x")[0] == 404
+
+
+def test_server_never_writes_into_a_run(server):
+    base, runs = server
+    before = sorted(str(p) for p in runs.rglob("*"))
+    times = {p: os.stat(p).st_mtime_ns for p in runs.rglob("*") if p.is_file()}
+    for path in ("summary", "timeline", "config", "instances", "usage"):
+        assert fetch(f"{base}/api/run/{path}?run=done-1")[0] == 200
+    assert fetch(f"{base}/api/events?run=done-1&hide=model_request")[0] == 200
+    assert sorted(str(p) for p in runs.rglob("*")) == before
+    assert {p: os.stat(p).st_mtime_ns for p in times} == times
+
+
+ACCOUNTING = Path(__file__).parents[1] / "pi-extensions/harness-accounting/index.ts"
+NATIVE = [
+    {"name": "preamble", "text": "You are an expert coding assistant operating inside pi."},
+    {"name": "tools", "text": "- read: Read file contents"},
+    {
+        "name": "rules",
+        "text": "- Use bash\n"
+        "- You can inspect PI_* environment variables for current model and session details.\n"
+        "- Be concise",
+    },
+    {"name": "docs", "text": "Pi documentation"},
+    {"name": "addendum", "text": "role text"},
+]
+
+
+def test_rewrite_rules_come_from_the_source_file():
+    source = ACCOUNTING.read_text()
+    rules = prompt.parse_rules(source)
+    assert rules["state"] == "rewritten" and rules["preamble"] in source
+    sent, changes = prompt.project(NATIVE, rules)
+    assert [s["name"] for s in sent] == ["preamble", "tools", "rules", "addendum"]
+    assert sent[0]["text"] == rules["preamble"]
+    assert sent[2]["text"] == "- Use bash\n- Be concise"
+    assert changes == ["preamble", "rules", "docs"]
+
+
+def test_source_without_the_rewrite_keeps_the_original():
+    rules = prompt.parse_rules("export function install() {}")
+    assert rules == {"state": "original"}
+    assert prompt.project(NATIVE, rules) == (NATIVE, [])
+
+
+def test_first_version_of_the_rewrite_had_no_rule_removal():
+    # Commit 0bef058 replaced the preamble and dropped docs; the PI_* removal came later.
+    source = ACCOUNTING.read_text()
+    older = re.sub(r"if \(typeof sections\.rules.*?\n\s*\);\n", "", source, flags=re.S)
+    assert "sections.rules" not in older
+    sent, changes = prompt.project(NATIVE, prompt.parse_rules(older))
+    assert changes == ["preamble", "docs"]
+    assert "PI_*" in sent[2]["text"]
+
+
+def agent_with_source(tmp_path, text):
+    agent = tmp_path / "agents/worker"
+    (agent / "host").mkdir(parents=True)
+    source = tmp_path / "frozen/harness-accounting"
+    source.mkdir(parents=True)
+    if text is not None:
+        (source / "index.ts").write_text(text)
+    paths = [{"target": "/opt/harness/harness-accounting", "source": str(source)}]
+    (agent / "host/paths.json").write_text(json.dumps({"paths": paths}))
+    return agent
+
+
+def test_rules_follow_each_runs_frozen_source(tmp_path):
+    new = agent_with_source(tmp_path / "new", ACCOUNTING.read_text())
+    old = agent_with_source(tmp_path / "old", "export function install() {}")
+    gone = agent_with_source(tmp_path / "gone", None)
+    (tmp_path / "bare/host").mkdir(parents=True)
+    assert prompt.rules_for(new)["state"] == "rewritten"
+    assert prompt.rules_for(old)["state"] == "original"
+    assert prompt.rules_for(gone)["state"] == "unknown"
+    assert prompt.rules_for(tmp_path / "bare")["state"] == "unknown"
+
+
+def test_unreadable_reference_is_reported_not_dropped(tmp_path):
+    package = tmp_path / "second/package.json"
+    package.parent.mkdir()
+    package.write_text(json.dumps({"mean": 70.5}))
+    file = tmp_path / "profile.json"
+    item = {"label": "Baseline", "path": "mean"}
+    file.write_text(
+        json.dumps(
+            {
+                "references": [
+                    {**item, "file": ["missing.json", "second/package.json"]},
+                    {**item, "label": "Missing", "file": "missing.json"},
+                ]
+            }
+        )
+    )
+    write_run(tmp_path / "runs")
+    run = Registry([tmp_path / "runs"], []).get("demo-123456")
+    assert run is not None
+    found, missing = Profiles([file]).for_run(run, "demo_task")["references"]
+    assert found == {"label": "Baseline", "value": 70.5}
+    assert missing["value"] is None and missing["error"]
+
+
+def test_paths_split_into_shared_and_role_specific(tmp_path, monkeypatch):
+    write_run(tmp_path)
+    run = Registry([tmp_path], []).get("demo-123456")
+    assert run is not None
+    root = str(run.path.resolve())
+    rows = [
+        {"id": "planner", "role": "planner", "scope": None, "request_time": 1.0},
+        {"id": "worker_1", "role": "worker", "scope": None, "request_time": 2.0},
+        {"id": "worker_2", "role": "worker", "scope": None, "request_time": 3.0},
+    ]
+    mounts = {
+        "planner": [("/work/planner", "rw", f"{root}/work/planner")],
+        "worker_1": [("/work/w1", "rw", f"{root}/work/w1")],
+        "worker_2": [("/work/w2", "rw", f"{root}/work/w2")],
+    }
+
+    def paths(_, row, __):
+        base = [
+            ("/usr", "ro", "/usr"),
+            ("/task.md", "ro", f"{root}/agents/{row['id']}/host/prompt.md"),
+        ]
+        items = [
+            {"target": t, "mode": m, "source": s, "kind": "bind"}
+            for t, m, s in base + mounts[row["id"]]
+        ]
+        return [{"paths": items, "path_source": "recorded"}]
+
+    monkeypatch.setattr(views, "path_profiles", paths)
+    monkeypatch.setattr(run, "facts", lambda: {"roles": rows, "config": {}})
+    value = views.paths_view(run, {})
+    assert [p["target"] for p in value["shared"]] == ["/usr"]
+    assert [p["target"] for p in value["own"]] == ["/task.md"]
+    assert value["own"][0]["source"] == "run/agents/<instance>/host/prompt.md"
+    planner, worker = value["roles"]
+    assert [p["target"] for p in planner["paths"]] == ["/work/planner"]
+    assert worker["instance"] == "worker_2" and worker["instances"] == ["worker_1", "worker_2"]
+    assert (
+        views.paths_view(run, {"worker": "worker_1"})["roles"][1]["paths"][0]["target"]
+        == "/work/w1"
+    )
+
+
+def test_timeline_places_each_score_at_its_scoring_time(registry):
+    run = registry.get("demo-123456")
+    with (run.path / "events.jsonl").open("a") as stream:
+        for phase, stamp in (("start", "01:00:00"), ("end", "02:00:00")):
+            event = {
+                "type": f"scoring_{phase}",
+                "phase": f"scoring_{phase}",
+                "experiment": 2,
+                "timestamp": f"2026-11-05T{stamp}+00:00",
+            }
+            stream.write(json.dumps(event) + "\n")
+    rows = {e["n"]: e for e in views.timeline(run, Profiles())["experiments"]}
+    assert rows[2]["score_at"] == views.timestamp("2026-11-05T02:00:00+00:00")
+    assert rows[1]["score_at"] is None

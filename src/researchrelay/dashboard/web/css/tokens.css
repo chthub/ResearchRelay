@@ -1,0 +1,50 @@
+/* Design tokens: light in :root, dark written twice (system preference + manual toggle); components use tokens only. */
+:root {
+  color-scheme: light;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-12: 12px; --fs-13: 13px; --fs-14: 14px; --fs-16: 16px; --fs-20: 20px; --fs-32: 32px;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-6: 24px; --sp-8: 32px; --sp-12: 48px;
+  --r-s: 4px; --r-m: 8px;
+  --paper: #fafaf8; --surface: #ffffff; --sunken: #f2f2ee;
+  --line: #e4e3dd; --line-strong: #c9c8c0;
+  --ink: #16181d; --ink-2: #464a53; --ink-3: #686d77;
+  --accent: #2456c9;
+  --run: #2456c9; --run-bg: #e7edfa;
+  --ok: #1a7548; --ok-bg: #e4f2ea;
+  --warn: #8f5a00; --warn-bg: #faefd9;
+  --bad: #c22d26; --bad-bg: #fce9e7;
+  --idle: #686d77; --idle-bg: #eeeeea;
+  --up: #0a7a74; --down: #b3521a;
+  --role-planner: #2a78d6; --role-worker: #1baf7a; --role-reviewer: #eb6834; --role-finish: #6250d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #191d1b; --surface: #212623; --sunken: #272d29;
+    --line: #39423b; --line-strong: #515d54;
+    --ink: #e7ebe5; --ink-2: #bec8bf; --ink-3: #9aa89d;
+    --accent: #60a5fa;
+    --run: #60a5fa; --run-bg: #243344;
+    --ok: #34d399; --ok-bg: #1f3a30;
+    --warn: #fbbf24; --warn-bg: #3d3420;
+    --bad: #f87171; --bad-bg: #432c2a;
+    --idle: #9aa89d; --idle-bg: #333b35;
+    --up: #5ccfc6; --down: #eda26b;
+    --role-planner: #3987e5; --role-worker: #199e70; --role-reviewer: #d95926; --role-finish: #9085e9;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #191d1b; --surface: #212623; --sunken: #272d29;
+  --line: #39423b; --line-strong: #515d54;
+  --ink: #e7ebe5; --ink-2: #bec8bf; --ink-3: #9aa89d;
+  --accent: #60a5fa;
+  --run: #60a5fa; --run-bg: #243344;
+  --ok: #34d399; --ok-bg: #1f3a30;
+  --warn: #fbbf24; --warn-bg: #3d3420;
+  --bad: #f87171; --bad-bg: #432c2a;
+  --idle: #9aa89d; --idle-bg: #333b35;
+  --up: #5ccfc6; --down: #eda26b;
+  --role-planner: #3987e5; --role-worker: #199e70; --role-reviewer: #d95926; --role-finish: #9085e9;
+}

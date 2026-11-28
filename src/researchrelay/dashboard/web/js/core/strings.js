@@ -1,0 +1,18 @@
+// All UI text lives here: renaming the product or adding a language touches only this file.
+const T = {
+  product: "ResearchRelay dashboard",
+  all_runs: "All runs",
+  tabs: {overview: "Overview", experiments: "Experiments", timeline: "Timeline", sessions: "Sessions", usage: "Usage", events: "Events", config: "Config"},
+  health: {
+    queued: ["Queued", "idle", "done"], running: ["Running", "run", "live"], stalled: ["Possibly stalled", "warn", "alert"],
+    abandoned: ["Ended abnormally", "idle", "stop"], completed: ["Finished", "ok", "done"], goal_missed: ["Finished · goal not met", "warn", "done"],
+    interrupted: ["Interrupted", "bad", "stop"], failed: ["Failed", "bad", "stop"],
+  },
+  stage: {worker: "Implementing", eval: "Evaluating", review: "Reviewing", design: "Design review"},
+  stage_code: {waiting: "Waiting", waiting_repair: "Waiting for repair", repairing: "Repairing", modifying: "Revising", accepted: "Done", rejected: "Rejected", design_rejected: "Design returned", stopped: "Unfinished"},
+  roles: {planner: "Planner", worker: "Worker", experiment_reviewer: "Experiment reviewer", finish_reviewer: "Finish reviewer", other: "Other"},
+  phase: {starting: "Starting", planner: "Planning the next batch", parallel_workers: "Experiments in progress", worker: "Implementing", evaluating: "Evaluating", experiment_reviewer: "Reviewing", reviewed: "Batch reviewed", selected: "Candidate selected", generating_delivery: "Generating delivery files", finish_reviewer: "Finish review", delivered: "Delivered", closed: "Closed", failed: "Failed"},
+  events: {model_request: "Model request", phase_snapshot: "Phase snapshot", host_message: "Host message", role_request: "Role request", role_launch: "Role launch", experiment_dispatch: "Experiment dispatched", worker_start: "Worker started", worker_end: "Worker finished", worker_submit: "Worker submitted", generation_start: "Generation started", generation_end: "Generation finished", scoring_start: "Scoring started", scoring_end: "Scoring finished", review_start: "Review started", review_end: "Review finished", assumption_start: "Experiment started", assumption_end: "Experiment ended", run_interrupt: "Run interrupted", final_review_start: "Finish review started", final_review_end: "Finish review finished", delivery_start: "Delivery started", delivery_end: "Delivery finished"},
+  time_stage: {planning: "Planning", worker: "Implementation", generation: "Generation", scoring: "Scoring", review: "Result review", assumption: "Whole experiment", delivery: "Delivery", final_review: "Finish review"},
+  verdict: {approve: "Approved", revise: "Needs repair", reject: "Rejected"},
+};

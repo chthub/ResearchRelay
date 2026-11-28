@@ -1,0 +1,199 @@
+// Fake native Pi JSONL process. No package imports, network, real credentials or LLM.
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+let config = {provider:process.argv[process.argv.indexOf('--provider')+1],
+  model:process.argv[process.argv.indexOf('--model')+1]};
+let budget;
+const out = value => process.stdout.write(JSON.stringify(value) + '\n');
+const entry = (customType, data) => out({type:'entry_appended', entry:{customType,
+  data:{instance_id:config.instance_id, ...data}}});
+const arg = name => {
+  const index = process.argv.indexOf(name);
+  return index < 0 ? undefined : process.argv[index + 1];
+};
+const sessionDirectory = arg('--session-dir');
+const sessionId = arg('--session-id');
+const explicitSession = arg('--session');
+const sessionFile = explicitSession || (sessionId && path.join(sessionDirectory, sessionId + '.fake.json'));
+let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
+  ? explicitSession
+    ? fs.readFileSync(sessionFile, 'utf8').split('\n').filter(line => {
+        try { return JSON.parse(line).message?.role === 'user'; } catch { return false; }
+      }).length
+    : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
+let used = 0, prompts = 0, pendingQuestion;
+fs.writeFileSync(path.join(process.cwd(), 'fake.pid'), String(process.pid));
+readline.createInterface({input:process.stdin}).on('line', async line => {
+  const command = JSON.parse(line);
+  const reply = data => out({type:'response', id:command.id, command:command.type, success:true, data});
+  if (command.type === 'get_state') {
+    reply({model:{provider:config.provider,id:config.model}, thinkingLevel:'high'});
+    return;
+  }
+  if (command.type === 'get_commands') {
+    reply({commands:[{name:'__harness_ready',source:'extension',
+      sourceInfo:{path:'/opt/harness/harness-accounting/index.ts'}}]});
+    return;
+  }
+  if (command.message?.startsWith('/__harness_ready ')) {
+    const control = JSON.parse(command.message.slice('/__harness_ready '.length));
+    config = control.config || config; budget = control.budget;
+    entry('harness_ready', {}); reply({disposition:'handled'}); return;
+  }
+  if (command.message?.startsWith('/__harness_answer ')) {
+    const answer = JSON.parse(command.message.slice('/__harness_answer '.length));
+    if (answer.call_id !== pendingQuestion.call_id) throw Error('Wrong question call_id');
+    reply({disposition:'handled'});
+    await new Promise(resolve => setTimeout(resolve,100));
+    out({type:'tool_execution_end',toolName:'ask_planner',toolCallId:answer.call_id,
+      result:{content:[{type:'text',text:answer.answer}]},isError:false});
+    pendingQuestion.resolve(answer.answer); pendingQuestion = undefined;
+    return;
+  }
+  if (command.type !== 'prompt') { reply({}); return; }
+  ++prompts;
+  const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const request = Object.assign({}, ...requests);
+  const workspace = request.workspace || process.cwd();
+  const outputDirectory = request.output_directory || path.join(workspace, 'output');
+  const responsePath = request.response_path;
+  if (!path.isAbsolute(responsePath)) throw Error('Expected an absolute request.response_path');
+  const responseBefore = fs.existsSync(responsePath) ? fs.readFileSync(responsePath,'utf8') : null;
+  fs.appendFileSync(path.join(workspace, 'fake.prompts.jsonl'),
+    JSON.stringify({...command,response_before:responseBefore})+'\n');
+  if (sessionFile) {
+    fs.mkdirSync(sessionDirectory, {recursive:true});
+    ++sessionPrompts;
+    if (explicitSession) {
+      if (!fs.existsSync(sessionFile)) fs.writeFileSync(sessionFile,
+        JSON.stringify({type:'session',version:3,id:'fake-worker',cwd:process.cwd()}) + '\n');
+      fs.appendFileSync(sessionFile, '\n' + JSON.stringify({type:'message',id:'fake-'+sessionPrompts,
+        parentId:null,message:{role:'user',content:command.message}}) + '\n');
+    } else fs.writeFileSync(sessionFile, JSON.stringify({prompts:sessionPrompts}));
+  }
+  reply({disposition:'started'});
+  out({type:'agent_start'});
+  const started = Number(process.hrtime.bigint())/1e6;
+  const cpus = fs.readFileSync('/proc/self/status','utf8').match(/^Cpus_allowed_list:\s*(.*)$/m)[1];
+  if (request.fake === 'hang') return;
+  for (let i=0; i<(request.attempts || 1); ++i) {
+    if (used >= budget.max_calls || Date.now() >= budget.deadline_ms) {
+      entry('harness_budget_exhausted', {}); out({type:'agent_settled'}); return;
+    }
+    const call_id = 'call_' + (++used);
+    entry('research_model_call', {phase:'start',call_id});
+    entry('research_model_call', {phase:'end',call_id,outcome:i===0 && request.attempts>1?'failed':'success',
+      ...(request.usage_on_entry ? {provider:config.provider,model:config.model,usage:request.synthetic_usage,
+        cost:request.synthetic_usage.cost,price_source:'runtime_snapshot',prices:{input:1,output:5,cacheRead:0.05,cacheWrite:1.25}} : {})});
+    if (request.synthetic_usage) out({type:'message_end',message:{role:'assistant',provider:config.provider,
+      model:config.model,usage:request.synthetic_usage,stopReason:'toolUse',timestamp:Date.now()}});
+  }
+  const authFailure = request.auth_failure &&
+    (request.auth_failure === 'always' || sessionPrompts === (request.auth_failure_at || 1));
+  if (authFailure) fs.writeFileSync(path.join(workspace, 'fake.auth_failed'), 'failed');
+  const quotaStart = request.quota_failure_at || 1;
+  const quotaFailure = sessionPrompts >= quotaStart &&
+    sessionPrompts < quotaStart + (request.quota_failures || 0);
+  if (request.provider_error || authFailure || quotaFailure) {
+    out({type:'message_end',message:{role:'assistant',stopReason:'error',
+      errorMessage:request.provider_error || (quotaFailure
+        ? 'Codex error: The usage limit has been reached'
+        : 'Your authentication token has expired. Please try refreshing it.')}});
+    out({type:'agent_end'});
+    out({type:'agent_settled'});
+    return;
+  }
+  let questionAnswer;
+  if (request.fake === 'question') {
+    questionAnswer = await new Promise(resolve => {
+      const call_id = config.instance_id+'_question';
+      pendingQuestion = {call_id,resolve};
+      entry('harness_question',{call_id,question:request.question});
+    });
+  }
+  if (request.marker) fs.writeFileSync(path.join(outputDirectory, 'candidate.txt'), request.marker);
+  if (request.fake === 'worker_output_once' && prompts > 1)
+    fs.writeFileSync(path.join(outputDirectory, 'predict.py'),'print(42)\n');
+  if (request.parallel_delay) {
+    setTimeout(() => {
+      fs.writeFileSync(responsePath,JSON.stringify({...request.response, prompts,
+        started, finished:Number(process.hrtime.bigint())/1e6, cpus, marker:request.marker}));
+      out({type:'agent_settled'});
+    }, request.parallel_delay);
+    return;
+  }
+  if (request.fake === 'planner_parent_once' && prompts === 1) {
+    const value = JSON.parse(JSON.stringify(request.response));
+    if (request.initial_parent === 'missing') delete value.experiments[0].parent;
+    else value.experiments[0].parent = request.initial_parent;
+    fs.writeFileSync(responsePath, JSON.stringify(value));
+  } else if (request.fake === 'implementation_once' && prompts === 1) {
+    const value = {...request.response};
+    if (request.initial_implementation === 'missing') delete value.implementation;
+    else value.implementation = request.initial_implementation;
+    fs.writeFileSync(responsePath, JSON.stringify(value));
+  } else if (request.fake === 'finish_goal_once') {
+    const value=prompts===1 ? {verdict:'approve',feedback:'done'}
+      : {...JSON.parse(responseBefore),goal_met:request.response.goal_met,prompts};
+    fs.writeFileSync(responsePath,JSON.stringify(value));
+  } else if (request.fake === 'planner_stop_only_once' && prompts === 1) {
+    fs.writeFileSync(responsePath,JSON.stringify({stop:false}));
+  } else if (request.fake === 'planner_empty_once' && prompts === 1) {
+    fs.writeFileSync(responsePath,JSON.stringify({stop:false,experiments:[]}));
+  } else if (request.fake === 'planner_selection_once' && prompts === 1) {
+    fs.writeFileSync(responsePath,JSON.stringify({stop:true,experiments:[],selection:request.invalid_selection}));
+  } else if (request.fake === 'bad' || (request.fake === 'bad_once' && prompts === 1) ||
+      (request.bad_at && sessionPrompts === request.bad_at)) {
+    fs.writeFileSync(responsePath, '[]');
+  } else if (request.fake !== 'missing' && !(request.fake === 'missing_once' && prompts === 1)) {
+    const response = {...request.response, pid:process.pid, prompts, cpus,
+      cwd:process.cwd(), workspace, output_directory:outputDirectory, response_path:responsePath,
+      session_directory:sessionDirectory, session_id:sessionId, session_file:explicitSession,
+      session_prompts:sessionPrompts,
+      ...(questionAnswer===undefined ? {} : {answer:questionAnswer})};
+    if (request.auth_failure || request.quota_failures) {
+      const auth = JSON.parse(fs.readFileSync('/pi/auth.json', 'utf8'))['openai-codex'];
+      response.auth_reloaded = auth.access === 'synthetic-new-access';
+      response.refresh_hidden = auth.refresh === '';
+    }
+    if (request.inspect) {
+      response.system_prompt = fs.readFileSync('/task.md','utf8');
+      response.data = fs.readFileSync('/inputs/data/train','utf8');
+      response.candidate = fs.readFileSync('/materials/reference/value','utf8');
+      for (const target of ['/inputs/data/train','/materials/reference/value','/materials/host/request.jsonl']) {
+        try { fs.appendFileSync(target,'bad'); response.readonly = false; }
+        catch { if (response.readonly !== false) response.readonly = true; }
+      }
+      response.host_hidden = !fs.existsSync(request.host_only);
+      response.host_files = fs.readdirSync('/materials/host');
+      response.controls_hidden = !fs.existsSync('/materials/host/role.json') &&
+        !fs.existsSync('/materials/host/budget.json');
+      response.output_exists = fs.existsSync(outputDirectory);
+    }
+    if (request.shared_probe) {
+      const probe = request.shared_probe;
+      response.shared_reads = Object.fromEntries(probe.read.map(target =>
+        [target, fs.readFileSync(target, 'utf8')]));
+      response.shared_writes = {};
+      for (const target of probe.write) {
+        try { fs.appendFileSync(target, config.instance_id + '\n'); response.shared_writes[target] = true; }
+        catch (error) { response.shared_writes[target] = error.code; }
+      }
+      response.hidden_paths = Object.fromEntries(probe.hidden.map(target => [target, !fs.existsSync(target)]));
+      response.private_auth_verified =
+        JSON.parse(fs.readFileSync('/pi/auth.json', 'utf8')).test_only_token === config.instance_id;
+      response.instance_id = config.instance_id;
+    }
+    fs.writeFileSync(responsePath, JSON.stringify(response));
+  }
+  // agent_end does NOT authorize response acceptance; settle can be delayed.
+  out({type:'agent_end'});
+  if (request.settle_delay) {
+    fs.writeFileSync(responsePath, JSON.stringify({...request.response, premature:true}));
+    setTimeout(() => {
+      fs.writeFileSync(responsePath,JSON.stringify({...request.response, settled:true}));
+      out({type:'agent_settled'});
+    }, request.settle_delay);
+  } else out({type:'agent_settled'});
+});

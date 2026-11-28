@@ -1,0 +1,242 @@
+# Architecture
+
+ResearchRelay runs one research **run**: a team of LLM roles working on one task with a locked
+evaluator, under fixed time, experiment and model-call budgets. The core knows nothing about
+the domain. A task supplies inputs, required outputs, an evaluator and optional role guidance
+([writing a task](writing-a-task.md)). A reusable runtime file supplies models, accounts,
+CPUs and budgets.
+
+This page describes the mechanisms and where each one lives in `src/researchrelay/`.
+
+## The run loop
+
+```mermaid
+flowchart LR
+    P[Planner] -- "experiments: instruction + parent" --> W[Worker]
+    W -- "candidate files" --> G[Generation sandbox<br/>runs candidate on public inputs]
+    G -- "generated outputs" --> S[Scoring sandbox<br/>locked evaluator + private truth]
+    S -- "evaluation.json" --> R[Experiment reviewer]
+    R -- "revise" --> W
+    R -- "accept / reject + implementation status" --> P
+    P -- "stop + selection" --> D[Delivery<br/>finalize on delivery inputs]
+    D --> F[Finish reviewer]
+    F -- "revise once" --> W
+    F -- "approve" --> O[(delivery/)]
+```
+
+`engine.Harness` (`harness/engine.py`) drives this one loop:
+
+1. **Plan.** The planner returns `{"stop": false, "experiments": [...]}`. Each experiment has an
+   `instruction` and an integer `parent`: `0` is the fixed baseline; any other value is an
+   earlier experiment whose output directory the worker starts from. Parsing and validation
+   are in `task.parse_experiments`.
+2. **Execute.** Each experiment is an *assumption* that owns one resource group for its whole
+   lifecycle: worker → generation → scoring → experiment review, including repair rounds.
+   Up to `max_workers` assumptions run at once. A finished assumption frees its slot for the
+   next queued one. The planner is consulted again once the whole submitted batch is done, so
+   one early success never discards its siblings.
+3. **Review.** The experiment reviewer must return `verdict`, `feedback` and `implementation`
+   (`as_planned | deviated | incomplete | error`; `task.RESPONSE_FIELDS`,
+   `task.IMPLEMENTATION_STATES`). A revise verdict reopens the *same* worker session with the
+   review, the evaluation path and a "repair in place, keep the hypothesis" instruction.
+   `max_worker_retries` (default 1) bounds formal repairs. After a repair, the output files are
+   compared by relative path and SHA-256, ignoring documentation and caches. An identical
+   tree reuses the earlier valid evaluation; any change triggers a fresh score. The reviewer
+   resumes its own session and reviews only unresolved findings and changed code.
+4. **Stop and select.** The planner ends with `{"stop": true, "experiments": [], "selection": N}`.
+   `N` is `0` (baseline) or an accepted experiment. The harness never ranks by score or stops
+   early on its own: selection is always an explicit, reviewable decision.
+5. **Deliver and finish review.** The selected candidate is run once more on the
+   delivery inputs (`evaluator.finalize`). The finish reviewer sees the candidate, the delivery
+   and the generation request. It returns `verdict`, `feedback` and `goal_met`. It may send the
+   candidate back for one implementation repair. Only an approved delivery is published,
+   with an atomic directory rename to `delivery/`.
+
+The budgets are run-wide: wall-clock seconds, experiment count (`candidates`; repairs and
+clarifications reuse the experiment's slot) and model calls. Concurrent assumptions *reserve*
+non-overlapping slices of the model-call budget and return unused calls when they finish
+(`agents.PiAgents._claim` / `_release`). CPUs are split into disjoint subsets, one per
+assumption. A worker's evaluations run on that worker's own CPUs.
+
+### Worker ↔ planner questions
+
+A worker can call one extra tool, `ask_planner(question)`
+(`pi-extensions/harness-accounting/questions.ts`). The worker's session and resource group
+stay held while it waits; other assumptions keep running. The host forwards the question to
+the planner session with the experiment number and original assignment, then writes the
+answer back into the pending tool call. Questions are queued in arrival order. Each is
+delivered only after the previous tool call has completed (`PiAgents._answer_question`).
+
+## Sealed evaluation
+
+Every program the harness runs on a candidate's behalf runs in its own sandbox
+(`harness/evaluator.py`, `EvaluatorRunner._execute`). The argv is fixed by the task, never
+composed by a model.
+
+| Sandbox | Mounted read-only | Sees private truth | Network, credentials, research tools |
+|---|---|---|---|
+| Generation (`evaluator.generate`, `finalize`) | candidate, public inputs (delivery adds `delivery_inputs`), request | no | no |
+| Scoring (`evaluator.command`) | evaluator directory, generated outputs, `private_inputs`, request | **yes** | no |
+| Research roles | public inputs, `/materials/baseline`, shared `/work` | never | logged proxy only |
+
+The scorer receives `/inputs/request/request.json` and writes `/work/result.json`. Candidate
+code never executes in the process that holds the truth: tasks that need to run candidate code
+use `generate`, and the scorer only reads its outputs. An evaluation is a JSON object
+`{valid, score, passed, metrics, feedback}` (`task.Evaluation`). An invalid candidate scores
+`null`. A scorer or sandbox crash stops the run with an error; it is never recorded as a
+zero.
+
+`Task.load` rejects tasks whose public inputs overlap the private ones. The VEC evidence
+audit separately checks that no recorded role mount touches a private path (see
+[audit plugins](#offline-audit)).
+
+### Statistical gates are task policy
+
+The core treats `score` as a number to report and `passed` as the evaluator's own verdict.
+A task that wants a stricter definition of improvement implements it in its scorer.
+`examples/vec/t1_score.py` is one example. It pairs candidate and baseline over 10 training
+and generation seeds × 10 scoring subsamples. It averages within generation seed and reports
+a 95% t interval of the seed-level gain. `effective_improvement` is true only when the lower
+bound is above zero, and below that the reported score is clamped to the baseline's. The VEC
+T2/T3 scorers report per-board, per-seed rows instead, and the reviewers and offline audit
+compare those rows by board and seed.
+
+## Roles and sessions
+
+Roles are Pi coding-agent processes (`harness/agents.py`, `harness/role_runtime.py`), each
+in its own bubblewrap sandbox with fixed directories:
+
+| Shared path | Writable by |
+|---|---|
+| `/work/planner/` | planner |
+| `/work/worker_reviewerN/` | worker and experiment reviewer of experiment N |
+| `/work/finish_reviewer/` | finish reviewer |
+
+Everything else under `/work` is readable by every role, so reviewers can rerun a worker's
+checks and the planner can read any experiment's code. Each experiment directory holds
+`output/` (the candidate), `checks/` (scratch scripts and results), `evaluation.json` and
+`review.json`. Credentials and private truth are never under `/work`.
+
+Host-to-role requests are an append-only JSON Lines file mounted read-only at
+`/materials/host/request.jsonl` (`harness/requests.py`). The first line carries the task and
+assignment; later lines carry only changed fields. Host bookkeeping (attempt counters,
+budgets, internal paths) stays in `agents/<role>/host/` and is never mounted.
+
+Session reuse keeps context without idle processes. The planner keeps one logical session.
+Its process is closed during worker batches and resumed from the native Pi session when
+needed. Each experiment's worker and reviewer keep their own sessions across repair rounds.
+A response with missing fields or files gets exactly one format correction in the same
+session, separate from formal repairs.
+
+The `harness-accounting` Pi extension also rewrites the generic Pi system-prompt preamble
+for research roles, through a request hook. The rewrite is deterministic and leaves Pi's
+installation and global configuration untouched.
+
+## Isolation and resources
+
+- **Sandbox** (`agentbox.py`, `role_runtime.py`): bubblewrap with new user, PID, IPC, UTS and
+  network namespaces and `--die-with-parent`; inputs are bind-mounted read-only. Each handle
+  owns one PID namespace and its shutdown, and records a closure receipt when its process tree
+  is gone. The actual bind arguments and CPU set of every role launch are saved to
+  `agents/<instance>/host/paths.json` for audit.
+- **Network** (`netproxy.py`, `netfwd.py`): a role sandbox has no route of its own. Its only
+  way out is a host-side proxy on a Unix socket (`network: "logged_proxy"`, the default); any
+  other setting leaves it with no network. The proxy refuses private and loopback addresses and logs every connection
+  to `logs/network.jsonl`: HTTPS by host and port, plain HTTP by URL. An optional
+  `network_allowlist` narrows egress to the listed hosts plus the provider's model endpoints
+  (`runtime/providers.py`); providers marked `proxied` must use the logged proxy.
+- **Credentials**: a role's private Pi home is mounted at `/pi`, outside the shared `/work`
+  tree. For subscription providers it holds the run's access token, never the refresh
+  token; key-based providers pass one environment variable instead. Research prompts do not
+  mention `/pi`, and evidence export redacts every known token.
+- **Memory** (`memguard.py`): roles and evaluations share the job's memory limit. When
+  anonymous and shared memory reach 90% of it, the guard stops the largest killable process
+  tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a
+  fixed steering message; a stopped evaluation returns invalid with the reason. The guard
+  can be turned off with `memory_guard: false`.
+
+## Long unattended runs
+
+- **Transient errors**: Pi's native retry, same account and model, up to 12 attempts with
+  exponential back-off from 10 s capped at 15 minutes (about 96 minutes in total), enough to
+  ride out network outages (`agents.py`, the `retry` settings). Each attempt counts against
+  `model_calls`.
+- **Quota exhaustion**: providers with switchable accounts list them as `auth_file` +
+  `auth_fallbacks`. On a usage-limit error the run switches to the next account and resends
+  the same request in the same native session. When every account is exhausted, the
+  affected roles wait for the reset time or retry every `quota_retry_seconds`; waiting counts
+  against the wall-clock budget. Events record the account directory name only.
+- **Token refresh** (`providers/codex.py`): only the access token enters a role's Pi home,
+  never the refresh token. On an authentication failure the host rereads the account file and
+  restarts the role once in its native session. When the token cannot cover the remaining
+  budget, a minimal host-side Pi call (no tools, no session) refreshes it under a file lock.
+- **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): a closed
+  or interrupted run continues in a *new* directory; the source is never modified. Sessions,
+  request history, evaluations and budgets are carried over. Evaluations are reused only when
+  the candidate fingerprint still matches. Resumed roles get one fixed message that the job
+  was interrupted, then their normal pending notification. Time extensions are recorded
+  cumulatively in `state.json`.
+
+## Relay across runs
+
+A run ends with its outputs, raw trajectories and delivery; the harness does not rewrite task
+material. The task layer carries progress forward between runs. In the VEC bundle:
+
+- `examples/vec/build_baseline.py` packages a reviewed experiment as a new **baseline
+  package**. It records the source run, experiment, scores and review. A model then rewrites
+  the docstrings and method notes for first-time readers. The tool rejects the rewrite unless
+  the Python AST, docstrings aside, is unchanged.
+- The next run's prepare script mounts that package as `/materials/baseline`, and closeout
+  findings become task notes and role guidance.
+- `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
+  export of the source, task, runtime, model snapshots, deployment script and validation
+  logs. It never submits a job and never copies credentials.
+
+## Events, accounting and audit
+
+- **Events** (`harness/events.py`): every line of `events.jsonl` has a UTC `timestamp` and a
+  `type`. Lifecycle pairs (`planning_*`, `worker_*`, `generation_*`, `scoring_*`, `review_*`,
+  `delivery_*`, …) carry `status` and error type. Every host message is stored with its request
+  line and the role's system prompt. Any model request can therefore be rebuilt from
+  the event, the request file and the role trajectory. Event writing is best-effort and never
+  changes a run's outcome.
+- **Accounting**: each completed model request logs Pi's usage (input, output, cache read and
+  write, reasoning), cost and the runtime's price table. `harness audit` sums them per role,
+  experiment and model. Cache hit rate is `cacheRead / (input + cacheRead + cacheWrite)` over
+  measured requests; missing usage is reported as unknown, never as zero. Costs are API-
+  equivalent list prices, which subscription accounts do not actually pay.
+- <a id="offline-audit"></a>**Offline audit** (`harness/audit.py`, `harness/plugins/generic.py`):
+  `python -m researchrelay.harness audit --run RUN [--plugin FILE ...]` writes a new
+  timestamped report directory and never runs candidates, scorers or models. The generic
+  plugin reports per-experiment scores and repairs, stage timings and concurrency, model
+  latency, provider-error classes, tool usage, writes outside a role's workspace and
+  continuation accounting. Task plugins add domain statistics; `examples/vec/vec_audit.py`
+  adds paired-seed gains, parent lineage, source diffs and checks on whether reviewers ran
+  the candidate.
+- **Evidence export** (`evidence.py`, `examples/vec/evidence.py`): secret scanning and redaction
+  for archived files. Known secrets come from the environment, provider credential files and
+  Pi logins, plus token-shaped patterns. The VEC packager additionally replaces home
+  directories, user and project names, emails and team IDs. It rescans the finished package
+  and refuses to finish while any hit remains.
+
+## Dashboard
+
+`python -m researchrelay.dashboard` serves a read-only page on `127.0.0.1` for live and
+finished runs: score and timeline per experiment, sessions with the system prompt as actually
+sent, model usage and cost, events and the effective mounts of every role
+(`src/researchrelay/dashboard/`). `--snapshot DIR` writes a single self-contained HTML file
+with host paths removed, which is how the screenshots in the README were made.
+
+## Files of a run
+
+| Path | Contents |
+|---|---|
+| `state.json`, `result.json` | status, history, selection, budgets, quota waits |
+| `events.jsonl` | typed lifecycle events |
+| `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
+| `work/` | the shared research tree above |
+| `experiments/NNN/attempt-K/` | per-attempt links to task, evaluation, review; `snapshot/` copy before each formal repair |
+| `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |
+| `agents/<role>/` | per-role Pi home, logs, host bookkeeping, mount snapshot |
+| `sessions/` | native Pi sessions, kept outside the shared tree |
+| `delivery/` | the published delivery, present only after finish approval |

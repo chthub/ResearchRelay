@@ -1,0 +1,214 @@
+# Writing a task
+
+A task is a directory with a `task.json`, the public inputs, a locked evaluator and
+optionally a baseline and role guidance. You do not need plugins or adapters, and the core
+needs no changes. This guide uses [`examples/toy`](../examples/toy/) as the worked
+example: improve a curve-fitting program until its held-out R² reaches 0.95.
+
+```bash
+python examples/toy/prepare.py --out /tmp/toy           # writes /tmp/toy/task.json and data
+researchrelay harness check --task /tmp/toy/task.json   # validates the task; no model calls
+```
+
+## `task.json`
+
+Relative paths resolve against the directory that holds `task.json`. Unknown fields are
+rejected (`harness/task.py`, `Task.load`).
+
+| Field | Meaning |
+|---|---|
+| `name` | letters, digits, `_` or `-` |
+| `instructions` | objective, constraints and the candidate program's contract, shown to every role |
+| `inputs` | name → file or directory. Public: read-only for every role and every candidate program |
+| `outputs` | files a worker must leave in its output directory, usually the program |
+| `delivery_outputs` | files the final generation must produce; requires `evaluator.finalize`. Defaults to `outputs` |
+| `documentation_files` | globs under the output directory (e.g. `METHOD.md`) that are ignored when deciding whether a repaired candidate changed |
+| `baseline` | fixed starting candidate, mounted read-only at `/materials/baseline`, scored once per run |
+| `role_instructions` | role → text, for `planner`, `worker`, `experiment_reviewer`, `finish_reviewer`; each role sees only its own |
+| `evaluator.directory` | trusted scorer code, mounted only into the scoring sandbox at `/inputs/evaluator` |
+| `evaluator.command` | fixed scorer argv |
+| `evaluator.private_inputs` | name → file or directory that only the scorer can read, e.g. held-out answers |
+| `evaluator.generate` | argv that runs the candidate on the public inputs during development |
+| `evaluator.finalize` | argv that runs the selected candidate once for delivery |
+| `evaluator.delivery_inputs` | name → input used only by `finalize`; a name shared with `inputs` replaces it |
+| `evaluator.parameters` | public JSON passed to candidate programs and the scorer; must not hold secrets |
+
+Public inputs may not contain or sit inside a private input, and the reverse is also refused.
+
+The toy task ([`examples/toy/task.json`](../examples/toy/task.json)):
+
+```json
+{
+  "name": "toy_curve_fit",
+  "instructions": "Improve predict.py ... write OUTPUT_DIRECTORY/predictions.csv ...",
+  "inputs": {"train": "public/train.csv", "query": "public/query.csv"},
+  "outputs": ["predict.py"],
+  "delivery_outputs": ["predictions.csv"],
+  "documentation_files": ["METHOD.md"],
+  "baseline": "baseline",
+  "evaluator": {
+    "directory": "evaluator",
+    "command": ["/opt/venv/bin/python", "-I", "/inputs/evaluator/score.py"],
+    "generate": ["/opt/venv/bin/python", "-I", "/inputs/candidate/predict.py"],
+    "finalize": ["/opt/venv/bin/python", "-I", "/inputs/candidate/predict.py"],
+    "private_inputs": {"answers": "private/answers.csv"},
+    "delivery_inputs": {"query": "delivery/query.csv"},
+    "parameters": {"target_r2": 0.95}
+  }
+}
+```
+
+`/opt/venv` inside every sandbox is the runtime's `runtime_env` Python environment, mounted
+read-only.
+
+## The program contract
+
+The harness appends two arguments to every argv:
+
+| Program | Arguments | Runs with |
+|---|---|---|
+| `generate`, `finalize` | `/inputs/request/request.json /work/output` | candidate, public inputs (plus `delivery_inputs` for `finalize`) |
+| `command` (scorer) | `/inputs/request/request.json /work/result.json` | evaluator directory, generated outputs, private inputs |
+
+The request names everything by sandbox path:
+
+```json
+{
+  "candidate": "/inputs/candidate",
+  "inputs": {"train": "/inputs/data/train", "query": "/inputs/data/query"},
+  "phase": "development",
+  "parameters": {"target_r2": 0.95},
+  "generated": "/inputs/generated",
+  "private_inputs": {"answers": "/inputs/private/answers"}
+}
+```
+
+`generated` appears only in a scoring request that followed a generation, and
+`private_inputs` only in scoring requests. `phase` is `development` or `delivery`. None of
+these sandboxes has network access, model credentials or research tools.
+
+Without `generate`, the scorer reads the worker's files directly. Use `generate` whenever
+candidate code has to run, so that code never executes next to the truth. The toy scorer
+([`evaluator/score.py`](../examples/toy/evaluator/score.py)) only reads `predictions.csv`.
+
+## The evaluator result
+
+The scorer writes one JSON object:
+
+```json
+{"valid": true, "score": 0.97, "passed": true,
+ "metrics": {"r2": 0.97, "rmse": 0.19}, "feedback": "held-out R^2 0.9700 (target 0.95)"}
+```
+
+- `valid`: the candidate could be evaluated and could be delivered. Invalid results have
+  `score: null` and `passed: false`. Return invalid for candidate faults such as malformed
+  output. A scorer crash is an infrastructure error and stops the run.
+- `score`: a finite number, higher is better, shown to the planner and reviewers.
+- `passed`: the evaluator's own verdict that the goal is met.
+- `metrics`, `feedback`: anything that helps roles diagnose. Lists longer than 16 items are
+  summarized in role requests, with a path to the full file.
+
+The harness does not rank candidates by `score` or stop when `passed` is true. The planner
+selects the delivery explicitly, and the finish reviewer decides `goal_met`.
+
+### Gating improvements
+
+Noisy tasks should decide in the scorer what counts as an improvement, because only the
+scorer sees the truth. One pattern, from
+[`examples/vec/t1_score.py`](../examples/vec/t1_score.py):
+
+1. Score candidate and baseline on the same paired draws: seeds, subsamples or folds.
+2. Report the per-pair gains and a confidence interval in `metrics`.
+3. Set a flag such as `effective_improvement` only when the interval's lower bound is above
+   zero. Report the baseline's score for candidates that fail the gate, so noise never looks
+   like progress.
+4. Say in the role guidance that reviewers and the planner must use that flag.
+
+## Role guidance
+
+The generic role prompts in [`config/harness-roles/`](../config/harness-roles/) define
+permissions, communication and response formats only. Domain knowledge belongs in
+`role_instructions`: what good experiments look like, which controls matter, what reviewers
+must verify. The toy `prepare.py` reads
+[`role-instructions/<role>.md`](../examples/toy/role-instructions/) and embeds them into
+`task.json`. Changing the Markdown later does not affect a prepared or running task.
+
+After each run, update this guidance with what the run taught. That is how progress carries
+from one run to the next, together with promoting the best reviewed candidate to the next
+baseline.
+
+## Runtime and running
+
+Models and resources live in a separate runtime file, reusable across tasks. Start from
+[`config/harness-runtime.example.json`](../config/harness-runtime.example.json):
+
+| Field | Meaning |
+|---|---|
+| `provider`, `model`, `thinking` | default model for all roles; `roles.<role>` overrides any field per role |
+| `snapshot` | Pi `models.json` with the model descriptor (`researchrelay model-snapshot` writes one) |
+| `runtime_env`, `node_modules` | Python environment for sandboxes; Pi installation |
+| `cpus`, `max_workers` | total CPUs; parallel experiment limit (each gets a disjoint CPU subset) |
+| `seconds`, `candidates`, `model_calls` | wall-clock, experiment and model-call budgets |
+| `max_worker_retries` | formal repairs per experiment after the first attempt (default 1) |
+| `default_tools`, `extensions`, `skills` | Pi tools and extensions given to roles |
+| `auth_file`, `auth_fallbacks`, `quota_retry_seconds` | billing accounts and quota waiting, for providers that support accounts |
+| `network`, `network_allowlist` | `logged_proxy` (default) and optional host allowlist |
+| `memory_guard` | stop the largest process before the job's memory limit (default true) |
+
+```bash
+researchrelay harness prepare --task /tmp/toy/task.json --runtime runtime.json   # prints the plan
+researchrelay harness run --task /tmp/toy/task.json --runtime runtime.json \
+  --out runs/toy-1 --approve
+researchrelay harness status --run runs/toy-1
+researchrelay harness audit --run runs/toy-1
+```
+
+`check` and `prepare` read no credentials and call no model. `run` refuses to start without
+`--approve` and always needs a new output directory. `researchrelay harness freeze` builds a
+sealed launch package from a git commit: [`examples/local/`](../examples/local/) launches it on
+the current machine, [`examples/slurm/`](../examples/slurm/) submits it to a Slurm cluster.
+
+To see the whole loop without a model, run the toy end-to-end test. A scripted fake Pi plays
+every role in real sandboxes:
+
+```bash
+PYTHONPATH=src:tests python -m pytest tests/test_toy_example.py --full-suite
+```
+
+## Adding a model provider
+
+Providers are plugins in [`src/researchrelay/providers/`](../src/researchrelay/providers/).
+The core looks a provider up by the runtime's `provider` name and uses only the `Provider`
+interface (`providers/base.py`):
+
+| Member | Purpose |
+|---|---|
+| `name`, `default_model` | registry key and default for `model-snapshot` |
+| `harness` | the role runner may use it; requires Pi-side request accounting |
+| `proxied` | the endpoint is reached only through the logged proxy |
+| `accounts` | `auth_file` / `auth_fallbacks` name switchable billing accounts |
+| `sandbox_env` | credential variable names the provider may pass into a role sandbox |
+| `secret_files()` | host credential files that evidence scans must search for |
+| `endpoint_hosts(config, models)` | hosts the proxy must allow for model traffic |
+| `acquire(stack, run, private, config, resources, on_refresh)` | fill `ProviderResources` for one role instance, registering every cleanup on `stack` first |
+| `snapshot(out, profile_dir=, model=, catalog=)` | write a Pi `models.json` holding one model, with keys replaced by environment references |
+
+`ProviderResources` is what a role instance receives: a proxy or model socket, secrets to
+export into the sandbox, and optional `refresh` (reloadable authentication), `quota` (parse
+a usage-limit error into a reset time), `auth_file` and `covers` (whether an account can
+serve until a deadline). The core handles account switching and waiting generically through
+these hooks.
+
+The three built-in providers show the range:
+
+- [`glm.py`](../src/researchrelay/providers/glm.py) (~100 lines): a local OpenAI-compatible
+  endpoint on host loopback, relayed into the sandbox over a Unix socket. The token is read
+  from a private file and passed as one environment variable.
+- [`codex.py`](../src/researchrelay/providers/codex.py): subscription accounts through Pi OAuth.
+  It is proxied, has switchable accounts, parses usage-limit errors and refreshes access
+  tokens without the refresh token ever entering a sandbox.
+- [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API behind the logged
+  proxy. It supports model snapshots but is not enabled for harness roles (`harness = False`).
+
+Register a new provider by adding it to `_register_builtins` in `providers/__init__.py`, or
+by calling `providers.register(MyProvider())` before the CLI runs.

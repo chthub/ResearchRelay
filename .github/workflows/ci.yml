@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System packages (sandbox and agent prerequisites)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap ripgrep
+          # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor; the role and
+          # evaluator sandboxes are unprivileged bwrap namespaces.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / true
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.7.9"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Python environment
+        run: uv sync --locked --extra scoring --python 3.12
+
+      - name: Node packages
+        run: npm ci --ignore-scripts
+
+      - name: Lint
+        run: uvx ruff@0.16.8 check src examples tests
+
+      - name: Type check
+        run: uvx basedpyright@1.40.1 --level error src
+
+      - name: Tests
+        run: PYTHONPATH=src:tests .venv/bin/python -m pytest -p no:cacheprovider --full-suite -rs

@@ -1,0 +1,128 @@
+"""Pi command line, read-only extension/skill mounts and per-role Pi home extras."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from ..agentbox import PROXY_URL
+from ..common import RelayError, load_json, write_json
+
+PROJECT = Path(__file__).resolve().parents[3]
+BUILTIN_EXTENSIONS = {"codemode", "tool_search"}
+# The assembled task goes into Pi's system prompt from this read-only file.
+TASK_IN_SANDBOX = "/task.md"
+# Always loaded: rejects nohup/setsid/disown/background `&` that the bash tool cannot track.
+NO_DETACH_EXTENSION = PROJECT / "pi-extensions/no-detach"
+# Host copies of the extension's fixed tool errors (REJECTION and WAIT_REJECTION in its index.ts).
+DETACH_REJECTION = (
+    "Rejected: nohup, setsid, disown and a background `&` start processes that this tool does not "
+    "track; they are killed when the run ends and their output never reaches you. Run the command "
+    "with the bash tool's background: true instead (`a & b & wait` inside one command is allowed)."
+)
+WAIT_REJECTION = (
+    "Rejected: waiting with sleep. Results of background jobs arrive automatically as "
+    "messages; do other work or end your turn."
+)
+
+
+def _extension_mounts(config: dict) -> list[tuple[Path, str, str]]:
+    """(host dir, sandbox dir, path Pi loads) for each configured extension."""
+    mounts = []
+    for index, item in enumerate(config["extensions"]):
+        host = Path(item["mount"]).expanduser().resolve()
+        inside = f"/opt/ext/{index}"
+        mounts.append((host, inside, f"{inside}/{item['load']}".rstrip("/.")))
+    return mounts
+
+
+def install_pi_home_extras(run: Path, config: dict) -> None:
+    """Per-role copies of the web-search config and a writable LSP root over read-only servers."""
+    for host, _, load in _extension_mounts(config):
+        if not host.is_dir():
+            raise RelayError(f"Extension directory missing: {host}")
+    agent_home = run / "work/home/.pi/agent"
+    agent_home.mkdir(parents=True)
+    if config["web_search_config"]:
+        web = load_json(Path(config["web_search_config"]).expanduser())
+        if config["network"] == "logged_proxy":
+            # The sandbox has no DNS: route fetches through the logging proxy explicitly and let
+            # it resolve names (it only connects to public addresses).
+            web["proxy"] = PROXY_URL
+            web["ssrf"] = {**web.get("ssrf", {}), "trustEnvProxy": True}
+        for target in (run / "pi-home/web-search.json", agent_home / "web-search.json"):
+            write_json(target, web)
+    if config["lsp_dir"]:
+        lsp = Path(config["lsp_dir"]).expanduser().resolve()
+        local = agent_home / "lsp"
+        for folder in ("logs", "pids", "cache", "registry"):
+            (local / folder).mkdir(parents=True)
+        shutil.copyfile(lsp / "lsp.lock.json", local / "lsp.lock.json")
+        # bin/ holds absolute symlinks into lsp/packages, mounted read-only at its host path.
+        shutil.copytree(lsp / "bin", local / "bin", symlinks=True)
+
+
+def _skill_mounts(config: dict) -> list[tuple[Path, str]]:
+    """(host dir, sandbox dir) for each configured skill, at /opt/skills/<directory name>."""
+    mounts = [(Path(item).expanduser().resolve(), "") for item in config.get("skills", [])]
+    names = [host.name for host, _ in mounts]
+    if len(set(names)) != len(names):
+        raise RelayError("Skill directory names must be unique")
+    for host, _ in mounts:
+        if not (host / "SKILL.md").is_file():
+            raise RelayError(f"Skill directory without SKILL.md: {host}")
+    return [(host, f"/opt/skills/{host.name}") for host, _ in mounts]
+
+
+def read_only_mounts(config: dict) -> list[tuple[Path, str]]:
+    mounts = [(host, inside) for host, inside, _ in _extension_mounts(config)]
+    mounts.append((NO_DETACH_EXTENSION, "/opt/relay/ext/no-detach"))
+    rg = shutil.which("rg")
+    if rg is None:
+        raise RelayError("Missing agent prerequisite: rg (ripgrep)")
+    mounts.append((Path(rg).resolve(strict=True), "/opt/relay/bin/rg"))
+    mounts += _skill_mounts(config)
+    if config["lsp_dir"]:
+        lsp = Path(config["lsp_dir"]).expanduser().resolve()
+        mounts.append((lsp, str(lsp)))
+    return mounts
+
+
+def pi_args(config: dict) -> list[str]:
+    return [
+        "--mode",
+        "rpc",
+        "--provider",
+        config["provider"],
+        "--model",
+        config["model"],
+        "--thinking",
+        config["thinking"],
+        "--session-dir",
+        "/pi/sessions",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-approve",
+        "--offline",
+        # Pi reads the file when the argument names one; argv then shows only the path.
+        "--append-system-prompt",
+        TASK_IN_SANDBOX,
+        # codemode and tool_search are built-in extensions, which --no-extensions turns off;
+        # load the requested ones explicitly and enable their tools.
+        *(
+            arg
+            for tool in config["default_tools"]
+            if tool.lstrip("+") in BUILTIN_EXTENSIONS
+            for arg in ("-e", "builtin:" + tool.lstrip("+"))
+        ),
+        *(["--tools", ",".join(config["default_tools"])] if config["default_tools"] else []),
+        *(arg for _, _, load in _extension_mounts(config) for arg in ("-e", load)),
+        "-e",
+        "/opt/relay/ext/no-detach/index.ts",
+        # --no-skills stops discovery; skills named with --skill are still loaded.
+        *(arg for _, inside in _skill_mounts(config) for arg in ("--skill", inside)),
+    ]

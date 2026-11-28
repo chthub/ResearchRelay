@@ -1,0 +1,626 @@
+"""Event-controlled scheduler tests; native cases use fake Pi in real namespaces, no models."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+import time
+from collections import deque
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+from typing import Callable
+
+import pytest
+
+from researchrelay.harness import agents as agent_module
+from researchrelay.harness.agents import PiAgents
+from researchrelay.harness.engine import Harness, Limits
+from researchrelay.harness.role_runtime import RuntimeRegistry, live_namespace_members
+from researchrelay.harness.task import Evaluation, Evaluator, Task
+from researchrelay.runtime.providers import ProviderResources
+
+PROJECT = Path(__file__).parents[1]
+RUNTIME = PROJECT / ".venv"
+FIXTURE = PROJECT / "tests/fixtures/harness_parallel/fake_pi.cjs"
+
+
+class Trace:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.rows: list[tuple[str, str, int, int]] = []
+
+    def add(self, phase: str, label: str) -> None:
+        with self.lock:
+            self.rows.append((phase, label, time.monotonic_ns(), threading.get_ident()))
+
+    def when(self, phase: str, label: str) -> int:
+        return next(stamp for event, name, stamp, _ in self.rows if (event, name) == (phase, label))
+
+    def labels(self, phase: str) -> list[str]:
+        return [name for event, name, _, _ in self.rows if event == phase]
+
+
+class GatedAgents:
+    def __init__(self, proposals: list[dict], labels: list[str], trace: Trace, *, gated=True):
+        self.proposals = deque(proposals)
+        self.planner_requests: list[dict] = []
+        self.trace = trace
+        self.model_calls = 0
+        self.started = {label: threading.Event() for label in labels}
+        self.finished = {label: threading.Event() for label in labels}
+        self.release = {label: threading.Event() for label in labels}
+        self.review_started = {label: threading.Event() for label in labels}
+        self.reviewed = {label: threading.Event() for label in labels}
+        self.review_release = {label: threading.Event() for label in labels}
+        for event in self.review_release.values():
+            event.set()
+        if not gated:
+            for event in self.release.values():
+                event.set()
+        self.active = 0
+        self.peak = 0
+        self.closed = threading.Event()
+        self.fail: set[str] = set()
+        self.batch_sizes: list[int] = []
+
+    def assumption(self):
+        return nullcontext()
+
+    def begin_worker_batch(self, count: int) -> None:
+        self.trace.add("batch", str(count))
+        self.batch_sizes.append(count)
+
+    def _work(self, label: str, request: dict, workspace: Path, deadline: float) -> dict:
+        if not self.release[label].wait(max(0, min(4, deadline - time.monotonic()))):
+            raise TimeoutError(f"Test gate not released: {label}")
+        if label in self.fail:
+            raise RuntimeError(f"worker {label} failed")
+        if self.closed.is_set():
+            raise RuntimeError(f"worker {label} cancelled by close")
+        output = workspace / "output"
+        output.mkdir(exist_ok=True)
+        (output / "answer.txt").write_text(label)
+        return {"summary": label}
+
+    def act(self, role, request, *, inputs, materials, workspace, deadline, on_question=None):
+        with self.trace.lock:
+            self.model_calls += 1
+        if role == "worker" or request.get("scope") == "result":
+            assert "execution" not in request
+        if role == "planner":
+            self.planner_requests.append(request)
+            self.trace.add("planner", str(len(self.proposals)))
+            return (
+                self.proposals.popleft()
+                if self.proposals
+                else {"stop": True, "experiments": [], "selection": 1}
+            )
+        if role != "worker":
+            label = request.get("instruction", "finish")
+            self.trace.add("review_" + request["scope"], label)
+            if request["scope"] == "result":
+                self.review_started[label].set()
+                if not self.review_release[label].wait(4):
+                    raise TimeoutError(f"Test review gate not released: {label}")
+                self.trace.add("review_done", label)
+                self.reviewed[label].set()
+            return {
+                "verdict": "approve",
+                "feedback": "synthetic check",
+                **({"implementation": "as_planned"} if role == "experiment_reviewer" else {}),
+            }
+        label = request["instruction"]
+        with self.trace.lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            self.trace.add("worker_start", label)
+            self.started[label].set()
+        try:
+            return self._work(label, request, workspace, deadline)
+        finally:
+            with self.trace.lock:
+                self.active -= 1
+                self.trace.add("worker_end", label)
+                self.finished[label].set()
+
+    def close(self) -> None:
+        self.trace.add("agents_close", "all")
+        self.closed.set()
+        for event in (*self.release.values(), *self.review_release.values()):
+            event.set()
+
+
+class OrderedEvaluator:
+    def __init__(self, trace: Trace, *, passed: set[str] | None = None):
+        self.trace = trace
+        self.passed = passed or set()
+        self.closed = False
+        self.evaluated: list[str] = []
+
+    def evaluate(self, candidate: Path) -> Evaluation:
+        label = (candidate / "answer.txt").read_text()
+        self.trace.add("evaluate", label)
+        self.evaluated.append(label)
+        return Evaluation(True, 1.0, label in self.passed)
+
+    def restore_evaluation(self, candidate: Path, evaluation: Evaluation) -> None:
+        self.trace.add("restore_evaluation", (candidate / "answer.txt").read_text())
+
+    def deliver(self, candidate: Path, destination: Path) -> dict[str, Path]:
+        self.trace.add("deliver", (candidate / "answer.txt").read_text())
+        destination.mkdir()
+        shutil.copyfile(candidate / "answer.txt", destination / "answer.txt")
+        return {}
+
+    def close(self) -> None:
+        self.trace.add("evaluator_close", "all")
+        self.closed = True
+
+
+def proposal(*experiments: str) -> dict:
+    return {
+        "stop": False,
+        "experiments": [{"instruction": label, "parent": 0} for label in experiments],
+    }
+
+
+def harness(
+    tmp_path: Path,
+    agents: GatedAgents,
+    evaluator: OrderedEvaluator,
+    *,
+    candidates: int,
+    workers: int,
+) -> Harness:
+    task = Task(
+        "parallel",
+        "Synthetic scheduling",
+        {},
+        ("answer.txt",),
+        Evaluator(tmp_path, ("/unused/trusted-scorer",)),
+    )
+    instance = Harness(
+        task,
+        tmp_path / "run",
+        agents=agents,
+        evaluator=evaluator,
+        limits=Limits(candidates=candidates, max_workers=workers),
+        deadline=time.monotonic() + 15,
+    )
+    original = instance._record
+
+    def record(phase: str, **fields) -> None:
+        with instance.lock:
+            agents.trace.add("record", phase)
+            original(phase, **fields)
+
+    instance._record = record
+    return instance
+
+
+def controlled(instance: Harness, agents: GatedAgents, control: Callable[[], None]) -> dict:
+    errors: list[BaseException] = []
+
+    def supervise() -> None:
+        try:
+            control()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            for event in (*agents.release.values(), *agents.review_release.values()):
+                event.set()
+
+    supervisor = threading.Thread(target=supervise, daemon=True)
+    supervisor.start()
+    try:
+        result = instance.run()
+    finally:
+        for event in (*agents.release.values(), *agents.review_release.values()):
+            event.set()
+        supervisor.join(timeout=5)
+    assert not supervisor.is_alive(), "Test supervisor did not terminate"
+    assert not errors, str(errors)
+    return result
+
+
+def wait(event: threading.Event) -> None:
+    assert event.wait(3), "Expected worker transition did not occur"
+
+
+def assert_closed(result: dict, agents: GatedAgents, evaluator: OrderedEvaluator) -> None:
+    assert result["shutdown_confirmed"]
+    assert agents.closed.is_set() and evaluator.closed and agents.active == 0
+
+
+def test_parallel_pipeline_evaluates_and_reviews_before_peer_worker_finishes(tmp_path: Path):
+    trace = Trace()
+    agents = GatedAgents([proposal("A", "B")], ["A", "B"], trace)
+    evaluator = OrderedEvaluator(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=2, workers=2)
+    main = threading.get_ident()
+
+    def control():
+        wait(agents.started["A"])
+        wait(agents.started["B"])
+        assert not agents.finished["A"].is_set() and not agents.finished["B"].is_set()
+        assert not evaluator.evaluated
+        agents.release["B"].set()
+        wait(agents.reviewed["B"])
+        assert evaluator.evaluated == ["B"]
+        assert not agents.finished["A"].is_set()
+        agents.release["A"].set()
+
+    result = controlled(instance, agents, control)
+    assert result["status"] == "completed"
+    assert agents.peak == 2 and evaluator.evaluated == ["B", "A"]
+    assert trace.when("review_done", "B") < trace.when("worker_end", "A")
+    assert trace.when("evaluate", "A") > trace.when("worker_end", "A")
+    assert all(
+        thread != main
+        for event, _, _, thread in trace.rows
+        if event in {"worker_start", "evaluate", "review_result"}
+    )
+    assert all(
+        thread == main
+        for event, _, _, thread in trace.rows
+        if event in {"planner", "review_finish"}
+    )
+    assert not trace.labels("review_design")
+    assert [item["instruction"] for item in result["history"]] == ["A", "B"]
+    assert all("execution" not in item for item in result["history"])
+    dispatches = [
+        json.loads(line)
+        for line in (instance.directory / "events.jsonl").read_text().splitlines()
+        if json.loads(line)["type"] == "experiment_dispatch"
+    ]
+    assert len(dispatches) == 2 and all("execution" not in event for event in dispatches)
+    assert result["selection"]["instruction"] == "A"
+    assert agents.batch_sizes and agents.batch_sizes[-1] == 1
+    assert json.loads((instance.directory / "result.json").read_text()) == result
+    phases = [
+        event["phase"]
+        for line in (instance.directory / "events.jsonl").read_text().splitlines()
+        if (event := json.loads(line))["type"] == "phase_snapshot"
+    ]
+    assert phases == trace.labels("record")
+    assert_closed(result, agents, evaluator)
+
+
+def test_single_submission_per_turn_waits_for_parent_result(tmp_path: Path):
+    trace = Trace()
+    agents = GatedAgents([proposal(label) for label in "ABC"], list("ABC"), trace)
+    evaluator = OrderedEvaluator(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=3, workers=3)
+
+    def control():
+        for index, label in enumerate("ABC"):
+            wait(agents.started[label])
+            for later in "ABC"[index + 1 :]:
+                assert not agents.started[later].wait(0.03)
+            agents.release[label].set()
+            wait(agents.finished[label])
+
+    result = controlled(instance, agents, control)
+    assert agents.peak == 1 and evaluator.evaluated == list("ABC")
+    for left, right in zip("AB", "BC", strict=True):
+        assert trace.when("worker_start", right) > trace.when("review_result", left)
+    assert len(agents.planner_requests) == 4
+    assert agents.planner_requests[-1]["remaining_candidates"] == 0
+    for index, request in enumerate(agents.planner_requests):
+        assert [item["instruction"] for item in request["history"]] == list("ABC"[:index])
+        if index:
+            latest = request["history"][-1]
+            assert latest["accepted"] and latest["review"]["verdict"] == "approve"
+            assert latest["evaluation"]["score"] == 1.0
+            assert trace.when("planner", str(3 - index)) > trace.when(
+                "review_done", "ABC"[index - 1]
+            )
+    assert_closed(result, agents, evaluator)
+
+
+def test_old_execution_fields_are_ignored_and_whole_batch_finishes_before_replanning(
+    tmp_path: Path,
+):
+    trace = Trace()
+    legacy = proposal(*"ABCDE")
+    for item, mode in zip(
+        legacy["experiments"], ["parallel", "parallel", "serial", "serial", "parallel"], strict=True
+    ):
+        item["execution"] = mode
+    agents = GatedAgents([legacy], list("ABCDE"), trace)
+    evaluator = OrderedEvaluator(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=6, workers=2)
+
+    def control():
+        wait(agents.started["A"])
+        wait(agents.started["B"])
+        agents.release["A"].set()
+        wait(agents.started["C"])
+        assert not agents.finished["B"].is_set()
+        agents.release["C"].set()
+        wait(agents.started["D"])
+        assert not agents.finished["B"].is_set()
+        agents.release["D"].set()
+        wait(agents.started["E"])
+        agents.release["E"].set()
+        wait(agents.reviewed["E"])
+        assert len(agents.planner_requests) == 1
+        agents.release["B"].set()
+
+    result = controlled(instance, agents, control)
+    assert sorted(evaluator.evaluated) == list("ABCDE") and agents.peak == 2
+    assert trace.when("worker_start", "C") < trace.when("worker_end", "B")
+    planner_rows = [stamp for event, _, stamp, _ in trace.rows if event == "planner"]
+    assert len(planner_rows) == 2 and planner_rows[1] > max(
+        trace.when("review_done", label) for label in "ABCDE"
+    )
+    assert all("execution" not in item for item in result["history"])
+    assert_closed(result, agents, evaluator)
+
+
+def test_parallel_limit_keeps_slot_until_review_then_refills_without_waiting_for_peer(
+    tmp_path: Path,
+):
+    trace = Trace()
+    agents = GatedAgents([proposal(*"ABCD")], list("ABCD"), trace)
+    evaluator = OrderedEvaluator(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=4, workers=2)
+    agents.review_release["B"].clear()
+
+    def control():
+        wait(agents.started["A"])
+        wait(agents.started["B"])
+        assert not agents.started["C"].is_set() and not agents.started["D"].is_set()
+        agents.release["B"].set()
+        wait(agents.review_started["B"])
+        assert agents.finished["B"].is_set() and evaluator.evaluated == ["B"]
+        assert not agents.started["C"].wait(0.03) and not agents.started["D"].is_set()
+        agents.review_release["B"].set()
+        wait(agents.started["C"])
+        assert trace.when("worker_start", "C") > trace.when("review_done", "B")
+        assert not agents.started["D"].is_set() and not agents.finished["A"].is_set()
+        agents.release["C"].set()
+        wait(agents.started["D"])
+        assert not agents.finished["A"].is_set()
+        agents.release["A"].set()
+        agents.release["D"].set()
+
+    result = controlled(instance, agents, control)
+    assert agents.peak == 2 and sorted(evaluator.evaluated) == list("ABCD")
+    assert [item["instruction"] for item in result["history"]] == list("ABCD")
+    assert_closed(result, agents, evaluator)
+
+
+@pytest.mark.parametrize(
+    "after_first_batch", [False, True], ids=["total-budget", "remaining-budget"]
+)
+def test_candidate_budget_rejects_whole_batch_without_truncating(
+    tmp_path: Path, after_first_batch: bool
+):
+    trace = Trace()
+    proposals = [proposal("A"), proposal("B", "C")] if after_first_batch else [proposal(*"ABC")]
+    agents = GatedAgents(proposals, list("ABC"), trace, gated=False)
+    evaluator = OrderedEvaluator(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=2, workers=2)
+    result = instance.run()
+    assert result["status"] == "interrupted"
+    expected = ["A"] if after_first_batch else []
+    assert trace.labels("worker_start") == expected and evaluator.evaluated == expected
+    assert not (instance.directory / "delivery").exists()
+    assert (
+        "budget" in result["error"]["message"].lower()
+        or "remaining" in result["error"]["message"].lower()
+    )
+    assert_closed(result, agents, evaluator)
+
+
+def test_passed_does_not_end_research_and_planner_explicitly_selects(tmp_path: Path):
+    trace = Trace()
+    agents = GatedAgents([proposal("A", "B", "C")], list("ABC"), trace)
+    evaluator = OrderedEvaluator(trace, passed={"A"})
+    instance = harness(tmp_path, agents, evaluator, candidates=5, workers=2)
+
+    def control():
+        wait(agents.started["A"])
+        wait(agents.started["B"])
+        agents.release["B"].set()
+        wait(agents.finished["B"])
+        agents.release["A"].set()
+        wait(agents.started["C"])
+        agents.release["C"].set()
+
+    result = controlled(instance, agents, control)
+    assert sorted(evaluator.evaluated) == list("ABC")
+    assert result["goal_met"] and result["selection"]["instruction"] == "A"
+    assert (instance.directory / "delivery/answer.txt").read_text() == "A"
+    assert len(trace.labels("planner")) == 2
+    assert_closed(result, agents, evaluator)
+
+
+def test_worker_failure_closes_evaluator_before_agents_and_joins_blocked_peer(tmp_path: Path):
+    trace = Trace()
+    agents = GatedAgents([proposal("A", "B")], ["A", "B"], trace)
+    agents.fail.add("A")
+    evaluating, evaluation_release = threading.Event(), threading.Event()
+
+    class BlockingEvaluator(OrderedEvaluator):
+        def evaluate(self, candidate: Path) -> Evaluation:
+            result = super().evaluate(candidate)
+            evaluating.set()
+            assert evaluation_release.wait(4), "Evaluator must close before pipeline join"
+            return result
+
+        def close(self) -> None:
+            super().close()
+            evaluation_release.set()
+
+    evaluator = BlockingEvaluator(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=2, workers=2)
+
+    def control():
+        wait(agents.started["A"])
+        wait(agents.started["B"])
+        agents.release["B"].set()
+        wait(evaluating)
+        agents.release["A"].set()
+        wait(agents.finished["A"])
+        wait(agents.closed)
+
+    result = controlled(instance, agents, control)
+    assert result["status"] == "interrupted" and not result["delivered"]
+    assert "worker A failed" in result["error"]["message"]
+    assert evaluator.evaluated == ["B"] and not (instance.directory / "delivery").exists()
+    assert trace.when("evaluator_close", "all") < trace.when("agents_close", "all")
+    assert_closed(result, agents, evaluator)
+
+
+def test_default_single_worker_limit_runs_one_assumption_at_a_time(
+    tmp_path: Path,
+):
+    trace = Trace()
+    agents = GatedAgents([proposal("A", "B")], ["A", "B"], trace)
+    evaluator = OrderedEvaluator(trace)
+    assert Limits().max_workers == 1
+    instance = harness(tmp_path, agents, evaluator, candidates=2, workers=Limits().max_workers)
+
+    def control():
+        wait(agents.started["A"])
+        assert not agents.started["B"].wait(0.03)
+        agents.release["A"].set()
+        wait(agents.started["B"])
+        assert evaluator.evaluated == ["A"]
+        agents.release["B"].set()
+
+    result = controlled(instance, agents, control)
+    assert agents.peak == 1 and evaluator.evaluated == ["A", "B"]
+    assert trace.when("worker_start", "B") > trace.when("review_done", "A")
+    assert_closed(result, agents, evaluator)
+
+
+class NativeWorkers(GatedAgents):
+    def __init__(self, backend: PiAgents, trace: Trace, *, fail: bool):
+        super().__init__([proposal("A", "B")], ["A", "B"], trace, gated=False)
+        self.backend, self.native_fail = backend, fail
+        self.native_inputs: dict[str, Path] = {}
+
+    def assumption(self):
+        return self.backend.assumption()
+
+    def begin_worker_batch(self, count: int) -> None:
+        super().begin_worker_batch(count)
+        self.backend.begin_worker_batch(count)
+
+    def _work(self, label: str, request: dict, workspace: Path, deadline: float) -> dict:
+        mode = ("bad" if label == "A" else "hang") if self.native_fail else "success"
+        return self.backend.act(
+            "worker",
+            {**request, "parallel_mode": mode},
+            inputs=self.native_inputs,
+            materials={},
+            workspace=workspace,
+            deadline=deadline,
+        )
+
+    def close(self) -> None:
+        self.backend.close()
+        super().close()
+
+
+def native_backend(tmp_path: Path, monkeypatch):
+    project = tmp_path / "project"
+    prompts = project / "config/harness-roles"
+    prompts.mkdir(parents=True)
+    (prompts / "common.md").write_text("Synthetic parallel acceptance; never call a real model")
+    for role in agent_module.REQUIRED:
+        (prompts / f"{role}.md").write_text(f"You are {role}")
+    for relative in (
+        "pi-extensions/harness-accounting/index.ts",
+        "pi-extensions/research-tools/accounting.ts",
+        "src/researchrelay/netfwd.py",
+        "src/researchrelay/harness/pi_boot.py",
+    ):
+        target = project / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PROJECT / relative, target)
+    modules = tmp_path / "node_modules"
+    cli = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+    cli.parent.mkdir(parents=True)
+    shutil.copyfile(FIXTURE, cli)
+    released = []
+
+    @contextmanager
+    def provider(run, config, **kwargs):
+        try:
+            yield ProviderResources()
+        finally:
+            released.append(run)
+
+    monkeypatch.setattr(agent_module, "PROJECT", project)
+    monkeypatch.setattr(agent_module, "provider_runtime", provider)
+    backend = PiAgents(
+        tmp_path / "native-roles",
+        config={
+            "provider": "openai-codex",
+            "model": "gpt-6.1-sol",
+            "thinking": "high",
+            "max_workers": 2,
+            "snapshot": {"providers": {"openai-codex": {"models": [{"id": "gpt-6.1-sol"}]}}},
+        },
+        runtime_env=RUNTIME,
+        node_modules=modules,
+        cpus=2,
+        deadline=time.monotonic() + 15,
+        max_model_calls=20,
+    )
+    return backend, released
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fail", [False, True], ids=["native-overlap", "native-peer-close"])
+def test_real_namespaces_overlap_and_close_without_real_models(
+    tmp_path: Path, monkeypatch, fail: bool
+):
+    backend, released = native_backend(tmp_path, monkeypatch)
+    trace = Trace()
+    agents = NativeWorkers(backend, trace, fail=fail)
+    signals = tmp_path / "signals"
+    signals.mkdir()
+    agents.native_inputs = {"signals": signals}
+    evaluator = OrderedEvaluator(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=2, workers=2)
+    handles = []
+    both_live = threading.Event()
+    lock = threading.Lock()
+    launch = RuntimeRegistry.launch
+
+    def capture_launch(self, action, context):
+        handle = launch(self, action, context)
+        with lock:
+            handles.append(handle)
+            if sum(item.process.poll() is None for item in handles) == 2:
+                both_live.set()
+        return handle
+
+    monkeypatch.setattr(RuntimeRegistry, "launch", capture_launch)
+
+    def control():
+        wait(both_live)  # Gate opens only after two real namespaces are simultaneously alive.
+        (signals / "go").write_text("release")
+
+    try:
+        result = controlled(instance, agents, control)
+        assert both_live.is_set() and len(handles) == 2
+        assert len(released) == 2 and not backend._sessions
+        for handle in handles:
+            assert handle.receipt is not None and handle.process.poll() is not None
+            assert not live_namespace_members(handle.receipt.namespace_inode)
+        assert_closed(result, agents, evaluator)
+        if fail:
+            assert result["status"] == "interrupted" and not result["delivered"]
+            assert not evaluator.evaluated and not (instance.directory / "delivery").exists()
+        else:
+            assert result["status"] == "completed" and sorted(evaluator.evaluated) == ["A", "B"]
+            assert (instance.directory / "delivery/answer.txt").read_text() == "A"
+    finally:
+        backend.close()

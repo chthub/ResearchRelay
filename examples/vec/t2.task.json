@@ -1,0 +1,81 @@
+{
+  "name": "vec_t2",
+  "instructions": "Implement predict.py REQUEST_JSON OUTPUT_DIRECTORY. Use only request.inputs and request.parameters; write the named H5AD forecasts with exact phase-specific panel gene order. phase=delivery uses delivery_board and delivery input overrides. See README.md in this example.",
+  "inputs": {
+    "panels": "/REPLACE/public/T2/panel",
+    "training": "/REPLACE/public/T2/training",
+    "embryo_reference": "/REPLACE/public/T2/embryo_reference_development.h5ad",
+    "heart_reference": "/REPLACE/public/T2/heart_reference_development.h5ad"
+  },
+  "documentation_files": ["sources.json"],
+  "outputs": [
+    "predict.py"
+  ],
+  "delivery_outputs": [
+    "embryo.h5ad",
+    "heart.h5ad"
+  ],
+  "evaluator": {
+    "directory": ".",
+    "command": [
+      "/opt/venv/bin/python",
+      "-B",
+      "/inputs/evaluator/score.py"
+    ],
+    "private_inputs": {
+      "embryo_truth": "/REPLACE/private/T2/embryo_truth.h5ad",
+      "heart_truth": "/REPLACE/private/T2/heart_truth.h5ad"
+    },
+    "generate": [
+      "/opt/venv/bin/python",
+      "-B",
+      "/inputs/candidate/predict.py"
+    ],
+    "finalize": [
+      "/opt/venv/bin/python",
+      "-B",
+      "/inputs/candidate/predict.py"
+    ],
+    "delivery_inputs": {
+      "embryo_reference": "/REPLACE/public/T2/embryo_reference_delivery.h5ad",
+      "heart_reference": "/REPLACE/public/T2/heart_reference_delivery.h5ad"
+    },
+    "parameters": {
+      "panel_input": "panels",
+      "cases": [
+        {
+          "board": "T2:embryo:val_interp",
+          "delivery_board": "T2:embryo:test_interp",
+          "reference": "embryo_reference",
+          "truth": "embryo_truth",
+          "prediction": "embryo.h5ad"
+        },
+        {
+          "board": "T2:heart:val_extrap",
+          "delivery_board": "T2:heart:test_extrap",
+          "reference": "heart_reference",
+          "truth": "heart_truth",
+          "prediction": "heart.h5ad"
+        }
+      ],
+      "sampling": {
+        "fraction": 0.1,
+        "seeds": [
+          1000,
+          1001,
+          1002,
+          1003,
+          1004,
+          1005,
+          1006,
+          1007,
+          1008,
+          1009
+        ],
+        "split_half": true,
+        "half_seed": 0,
+        "metric_seed": 0
+      }
+    }
+  }
+}

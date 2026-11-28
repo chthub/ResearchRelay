@@ -1,0 +1,261 @@
+"""Only task I/O and evaluator protocol are domain-dependent."""
+
+import importlib
+import json
+from pathlib import Path
+
+import pytest
+
+from researchrelay.common import RelayError
+from researchrelay.harness.task import (
+    RESPONSE_FIELDS,
+    Evaluation,
+    Task,
+    parse_experiments,
+    read_json,
+)
+
+EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
+
+
+def task_file(tmp_path, **changes):
+    value = json.loads(EXAMPLE.read_text())
+    value["inputs"] = {"numbers": str(EXAMPLE.parent / "numbers.txt")}
+    value["evaluator"]["directory"] = str(EXAMPLE.parent / "evaluator")
+    value["evaluator"]["private_inputs"] = {
+        "expected": str(EXAMPLE.parent / "private/expected.txt")
+    }
+    value.update(changes)
+    path = tmp_path / "task.json"
+    path.write_text(json.dumps(value))
+    return path
+
+
+@pytest.mark.parametrize(
+    "legacy", [{}, {"execution": "serial"}, {"execution": "parallel"}, {"execution": "unknown"}]
+)
+def test_experiments_keep_instruction_and_parent(legacy):
+    assert parse_experiments(
+        {"stop": False, "experiments": [{"instruction": "Sum", "parent": 0, **legacy}]}, remaining=1
+    ) == [{"instruction": "Sum", "parent": 0}]
+
+
+@pytest.mark.parametrize("parent", [None, True, False, -1, "0", 0.0, [], {}, 1, 3, 5])
+def test_parent_requires_zero_or_an_existing_submitted_number(parent):
+    with pytest.raises(RelayError, match="parent must be an integer"):
+        parse_experiments(
+            {"stop": False, "experiments": [{"instruction": "Sum", "parent": parent}]},
+            submitted={2, 4},
+        )
+
+
+def test_parent_is_required_and_cannot_reference_another_entry_in_the_batch():
+    with pytest.raises(RelayError, match="parent must be an integer"):
+        parse_experiments({"stop": False, "experiments": [{"instruction": "Sum"}]})
+    with pytest.raises(RelayError, match="parent must be an integer"):
+        parse_experiments({"stop": False, "experiments": [
+            {"instruction": "First", "parent": 0}, {"instruction": "Second", "parent": 1}
+        ]})
+
+
+@pytest.mark.parametrize("parent", [0, 2, 4])
+def test_parent_accepts_exact_submitted_numbers(parent):
+    item = {"instruction": "Sum", "parent": parent}
+    assert parse_experiments(
+        {"stop": False, "experiments": [item]}, submitted={2, 4}
+    ) == [item]
+
+
+def test_example_has_only_public_paths_in_agent_context():
+    task = Task.load(EXAMPLE)
+    assert task.inputs["numbers"].is_file()
+    assert task.public_view() == {
+        "name": "sum",
+        "instructions": task.instructions,
+        "inputs": {"numbers": "/inputs/data/numbers"},
+        "outputs": ["answer.txt"],
+        "delivery_outputs": ["answer.txt"],
+    }
+    assert "expected" not in json.dumps(task.public_view())
+
+
+@pytest.mark.parametrize("name", ["../escape", "/absolute", "a/../b", "a//b", "a\\b", ""])
+def test_output_names_cannot_escape(tmp_path, name):
+    with pytest.raises(RelayError):
+        Task.load(task_file(tmp_path, outputs=[name]))
+
+
+def test_role_instructions_are_optional_and_positional_construction_is_compatible():
+    task = Task.load(EXAMPLE)
+    assert task.role_instructions == {}
+    assert task.public_view("worker")["role_instruction"] == ""
+    assert "role_instruction" not in task.public_view()
+    old_style = Task(
+        task.name, task.instructions, task.inputs, task.outputs, task.evaluator, (), None
+    )
+    assert old_style.role_instructions == {}
+
+
+def test_documentation_file_globs_are_optional_and_public(tmp_path):
+    assert Task.load(EXAMPLE).documentation_files == ()
+    assert "documentation_files" not in Task.load(EXAMPLE).public_view()
+    patterns = ["sources.json", "notes/*.json"]
+    task = Task.load(task_file(tmp_path, documentation_files=patterns))
+    assert task.documentation_files == tuple(patterns)
+    assert task.public_view()["documentation_files"] == patterns
+    assert task.public_view("worker")["documentation_files"] == patterns
+
+
+@pytest.mark.parametrize("patterns", [None, "sources.json", [5], ["../sources.json"]])
+def test_documentation_files_require_relative_glob_list(tmp_path, patterns):
+    with pytest.raises(RelayError):
+        Task.load(task_file(tmp_path, documentation_files=patterns))
+
+
+def test_task_view_only_includes_the_requested_role_guidance(tmp_path):
+    guidance = {role: f"Unique task guidance for {role}" for role in RESPONSE_FIELDS}
+    task = Task.load(task_file(tmp_path, role_instructions=guidance))
+    assert task.role_instructions == guidance
+    assert "role_instructions" not in task.public_view()
+    assert not any(text in json.dumps(task.public_view()) for text in guidance.values())
+    for role, text in guidance.items():
+        view = task.public_view(role)
+        assert view == task.public_view() | {"role_instruction": text}
+        assert not any(
+            other in json.dumps(view) for name, other in guidance.items() if name != role
+        )
+        assert view["instructions"] == task.instructions
+    assert task.public_view("unspecified")["role_instruction"] == ""
+
+
+@pytest.mark.parametrize("guidance", [{}, {"worker": "Implement from the given baseline"}])
+def test_role_instruction_gaps_are_empty(tmp_path, guidance):
+    task = Task.load(task_file(tmp_path, role_instructions=guidance))
+    assert task.public_view("planner")["role_instruction"] == ""
+
+
+@pytest.mark.parametrize(
+    "guidance", [None, [], "worker.md", {"unknown_role": "text"}, {"worker": 5}]
+)
+def test_role_instructions_use_known_roles_and_text(tmp_path, guidance):
+    with pytest.raises(RelayError, match="role_instructions"):
+        Task.load(task_file(tmp_path, role_instructions=guidance))
+
+
+@pytest.mark.parametrize("name", ["prepare_t2", "prepare_t3"])
+def test_vec_smoke_preparation_embeds_shared_role_files_only(tmp_path, monkeypatch, name):
+    example = EXAMPLE.parents[2] / "vec"
+    monkeypatch.syspath_prepend(str(example))
+    prepare = importlib.import_module(name).prepare
+    root = tmp_path / "inputs"
+    root.mkdir()
+    # Preparation reads only metadata; even these placeholder data paths stay unopened.
+    path = prepare(root, tmp_path / "prepared")
+    value = json.loads(path.read_text())
+    guidance = value["role_instructions"]
+    assert set(guidance) == set(RESPONSE_FIELDS)
+    for role in RESPONSE_FIELDS:
+        assert guidance[role] == (example / "role-instructions" / f"{role}.md").read_text()
+    assert "two genuinely different methods" not in json.dumps(value)
+    assert "meaningful_improvement" not in json.dumps(guidance)
+    assert "actual output_directory" in guidance["worker"]
+    assert "exact implementation" in guidance["experiment_reviewer"]
+
+
+def test_unknown_domain_fields_do_not_silently_change_the_workflow(tmp_path):
+    with pytest.raises(RelayError, match="Unknown task fields"):
+        Task.load(task_file(tmp_path, target_stage="E99"))
+
+
+def test_public_directory_cannot_expose_private_truth(tmp_path):
+    with pytest.raises(RelayError, match="private"):
+        Task.load(task_file(tmp_path, inputs={"all": str(EXAMPLE.parent)}))
+
+
+def test_program_contract_only_gives_worker_public_program_io(tmp_path):
+    value = json.loads(task_file(tmp_path).read_text())
+    value["delivery_outputs"] = ["final.txt"]
+    value["evaluator"].update(
+        generate=["/opt/venv/bin/python", "/inputs/candidate/predict.py"],
+        finalize=["/opt/venv/bin/python", "/inputs/candidate/predict.py"],
+        delivery_inputs={"delivery_numbers": str(EXAMPLE.parent / "numbers.txt")},
+        parameters={"target": "a new domain", "seed": 7},
+    )
+    path = tmp_path / "task.json"
+    path.write_text(json.dumps(value))
+    task = Task.load(path)
+    public = task.public_view("worker")
+    assert public["execution_contract"] == {
+        "request": {
+            "candidate": "/inputs/candidate",
+            "inputs": {"numbers": "/inputs/data/numbers"},
+            "phase": "development or delivery",
+            "parameters": {"target": "a new domain", "seed": 7},
+        },
+        "delivery_inputs": {"delivery_numbers": "/inputs/data/delivery_numbers"},
+    }
+    assert public["outputs"] == ["answer.txt"]
+    assert public["delivery_outputs"] == ["final.txt"]
+    assert "private_inputs" not in json.dumps(public)
+    assert "expected.txt" not in json.dumps(public)
+    assert "/opt/venv/bin/python" not in json.dumps(public)
+    for role in (None, "planner", "experiment_reviewer", "finish_reviewer"):
+        assert "execution_contract" not in task.public_view(role)
+    # Display filtering leaves the host's execution commands untouched.
+    assert task.evaluator.generate == tuple(value["evaluator"]["generate"])
+    assert task.evaluator.finalize == tuple(value["evaluator"]["finalize"])
+
+
+@pytest.mark.parametrize("selection", [None, True, -1, "1"])
+def test_stopped_planner_requires_explicit_selection(selection):
+    with pytest.raises(RelayError, match="select"):
+        parse_experiments({"stop": True, "experiments": [], "selection": selection})
+
+
+def test_planner_explicit_selection_and_new_tasks_are_separate():
+    assert parse_experiments({"stop": True, "experiments": [], "selection": 0}) == []
+    assert parse_experiments({"stop": True, "experiments": [], "selection": 3}) == []
+    with pytest.raises(RelayError, match="only when stop"):
+        parse_experiments({"stop": False, "selection": 1, "experiments": []})
+    with pytest.raises(RelayError, match="nonempty"):
+        parse_experiments({"stop": False, "instruction": "old implicit task"})
+
+
+def test_separate_delivery_files_need_explicit_generation(tmp_path):
+    with pytest.raises(RelayError, match="finalize"):
+        Task.load(task_file(tmp_path, delivery_outputs=["final.txt"]))
+
+
+@pytest.mark.parametrize("score", [None, True, float("nan"), float("inf"), "3", 10**1000])
+def test_valid_scores_are_finite_numbers(score):
+    with pytest.raises(RelayError):
+        Evaluation.parse({"valid": True, "score": score})
+
+
+def test_evaluator_owns_arbitrary_metrics_and_goal():
+    result = Evaluation.parse(
+        {
+            "valid": True,
+            "score": -0.1,
+            "passed": False,
+            "metrics": {"latency": 3, "accuracy": 0.99, "per_dataset": [1, 2]},
+        }
+    )
+    assert result.score == -0.1
+    assert result.metrics["latency"] == 3
+    assert not result.passed
+    assert Evaluation.parse(result.to_dict()) == result
+
+
+def test_invalid_candidate_never_passes_or_receives_a_score():
+    for value in ({"valid": False, "score": 0}, {"valid": False, "passed": True}):
+        with pytest.raises(RelayError):
+            Evaluation.parse(value)
+    assert not Evaluation.parse({"valid": False, "score": None}).valid
+
+
+def test_nonfinite_json_is_rejected_at_file_boundary(tmp_path):
+    path = tmp_path / "bad.json"
+    path.write_text('{"score": NaN}')
+    with pytest.raises(RelayError, match="Non-finite"):
+        read_json(path)

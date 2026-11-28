@@ -1,0 +1,27 @@
+{
+  "name": "toy_curve_fit",
+  "instructions": "Improve predict.py, a one-dimensional regression predictor. It is run as predict.py REQUEST_JSON OUTPUT_DIRECTORY: fit y from x using request.inputs.train (CSV columns x,y) and write OUTPUT_DIRECTORY/predictions.csv with header y and one prediction per row of request.inputs.query (CSV column x), in the same order. Use only request.inputs and request.parameters. The evaluator scores R^2 on held-out answers that no role can read; the goal is R^2 >= request.parameters.target_r2. Delivery runs the same predict.py on a new query set.",
+  "inputs": {
+    "train": "public/train.csv",
+    "query": "public/query.csv"
+  },
+  "outputs": ["predict.py"],
+  "delivery_outputs": ["predictions.csv"],
+  "documentation_files": ["METHOD.md"],
+  "baseline": "baseline",
+  "evaluator": {
+    "directory": "evaluator",
+    "command": ["/opt/venv/bin/python", "-I", "/inputs/evaluator/score.py"],
+    "generate": ["/opt/venv/bin/python", "-I", "/inputs/candidate/predict.py"],
+    "finalize": ["/opt/venv/bin/python", "-I", "/inputs/candidate/predict.py"],
+    "private_inputs": {
+      "answers": "private/answers.csv"
+    },
+    "delivery_inputs": {
+      "query": "delivery/query.csv"
+    },
+    "parameters": {
+      "target_r2": 0.95
+    }
+  }
+}

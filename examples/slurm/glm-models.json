@@ -1,0 +1,26 @@
+{
+  "providers": {
+    "glm-local": {
+      "api": "openai-completions",
+      "apiKey": "$RELAY_GLM_TOKEN",
+      "baseUrl": "http://127.0.0.1:18080/v1",
+      "compat": {
+        "maxTokensField": "max_tokens",
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": false,
+        "supportsStore": false
+      },
+      "models": [
+        {
+          "contextWindow": 210000,
+          "cost": {"cacheRead": 0, "cacheWrite": 0, "input": 0, "output": 0},
+          "id": "glm-5.3-flash-local",
+          "input": ["text"],
+          "maxTokens": 32000,
+          "name": "GLM-5.3-Flash (local)",
+          "reasoning": true
+        }
+      ]
+    }
+  }
+}

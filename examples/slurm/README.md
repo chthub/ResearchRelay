@@ -1,0 +1,20 @@
+# Slurm deployment template (optional)
+
+The core harness does not depend on Slurm. `researchrelay harness freeze` renders the launch
+script from the deployment template given by `--template-dir`, and uses this directory by
+default. This template was used on an HPC cluster with Slurm. For another cluster or
+scheduler, copy the directory and adapt it.
+
+| File | Purpose |
+|---|---|
+| `template.json` | script template and package script name, deployment defaults (account, partition, time, memory), required fields, pre-seal checks (`bash -n`, `sbatch --test-only`, offline `--startup-check`) and the submit command |
+| `slurm.sbatch.in` | sbatch template; `@FIELD@` / `@FIELD_Q@` are replaced from the deployment settings |
+| `launch.py` | launcher copied into every frozen package; a real start requires `SLURM_JOB_ID`, `--startup-check` is offline |
+| `providers.json` | deployment-side provider defaults: model descriptor files and pre-launch commands (for example a local GLM tunnel check) |
+| `glm-models.json` | model descriptor for a local GLM endpoint (`apiKey` is the `$RELAY_GLM_TOKEN` reference) |
+| `compare_packages.py` | file-by-file comparison of two frozen packages |
+| `slurm_audit.py` | audit plugin: queries `sacct` for a run's job IDs |
+
+`account` and `partition` have no defaults and must be given for your cluster. The
+`~/bin/glm-pi` command in `providers.json` is a site-specific helper; change it or drop the
+provider.

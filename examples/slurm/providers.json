@@ -1,0 +1,6 @@
+{
+  "glm-local": {
+    "snapshot": "glm-models.json",
+    "preflight": ["~/bin/glm-pi", "--version"]
+  }
+}

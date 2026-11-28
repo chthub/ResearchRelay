@@ -1,0 +1,191 @@
+// Flow-only fake Pi in the real namespace. No provider, credentials or real model.
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+let config = {provider:process.argv[process.argv.indexOf('--provider')+1],
+  model:process.argv[process.argv.indexOf('--model')+1]};
+let budget;
+let role;
+const emit = record => process.stdout.write(JSON.stringify(record) + '\n');
+const entry = (customType, data) => emit({type: 'entry_appended', entry: {customType,
+  data: {instance_id: config.instance_id, ...data}}});
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const save = (name, value) => fs.writeFileSync(path.join(process.cwd(), name), JSON.stringify(value));
+const trace = (stage, data = {}) => fs.appendFileSync('question_trace.jsonl',
+  JSON.stringify({stage, at: Date.now(), instance_id: config.instance_id, ...data}) + '\n');
+const plannerAnswer = (experiment, instruction, question) =>
+  `Reply to experiment ${experiment} worker:\n${instruction}\nQuestion: ${question}\nUse the public numbers only.`;
+const flag = name => process.argv[process.argv.indexOf(name) + 1];
+const explicitSession = process.argv.includes('--session') ? flag('--session') : null;
+const session = explicitSession
+  ? {directory: flag('--session-dir'), file: explicitSession}
+  : process.argv.includes('--session-id')
+    ? {directory: flag('--session-dir'), id: flag('--session-id')} : null;
+const sessionFile = explicitSession || (session && `${session.directory}/${session.id}.fake-memory.json`);
+let memory = [], used = 0, pendingQuestion;
+if (session) {
+  fs.mkdirSync(session.directory, {recursive: true});
+  if (fs.existsSync(sessionFile)) memory = explicitSession
+    ? fs.readFileSync(sessionFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+        .filter(entry => entry.type === 'message').map(entry => entry.message.content)
+    : JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+}
+const candidateProgram = offset => `import json,sys\nfrom pathlib import Path\nrequest=json.loads(Path(sys.argv[1]).read_text())\nname='final_numbers' if request['phase']=='delivery' else 'numbers'\nvalues=Path(request['inputs'][name]).read_text().split()\noutput=Path(sys.argv[2])\n(output/'prediction.txt').write_text(str(sum(map(int,values))+${offset})+'\\n')\n`;
+readline.createInterface({input: process.stdin}).on('line', async line => {
+  const command = JSON.parse(line);
+  const reply = data => emit({type: 'response', id: command.id, command: command.type, success: true, data});
+  if (command.type === 'get_state') {
+    reply({model: {provider: config.provider, id: config.model}, thinkingLevel: 'high'}); return;
+  }
+  if (command.type === 'get_commands') {
+    reply({commands: [{name: '__harness_ready', source: 'extension', sourceInfo: {
+      path: '/opt/harness/harness-accounting/index.ts'}}]}); return;
+  }
+  if (command.message?.startsWith('/__harness_ready ')) {
+    const control = JSON.parse(command.message.slice('/__harness_ready '.length));
+    config = control.config || config; role = config.role; budget = control.budget;
+    entry('harness_ready', {}); reply({disposition: 'handled'}); return;
+  }
+  if (command.message?.startsWith('/__harness_answer ')) {
+    const answer = JSON.parse(command.message.slice('/__harness_answer '.length));
+    if (answer.call_id !== pendingQuestion.call_id) throw Error('Answer sent to wrong worker');
+    trace('answer_handled', answer); reply({disposition: 'handled'});
+    await pause(350);
+    trace('tool_execution_end', answer);
+    emit({type: 'tool_execution_end', toolName: 'ask_planner', toolCallId: answer.call_id,
+      result: {content: [{type: 'text', text: answer.answer}]}, isError: false});
+    pendingQuestion.resolve(answer.answer); pendingQuestion = undefined; return;
+  }
+  if (command.type !== 'prompt') {reply({}); return;}
+  if (used >= budget.max_calls || Date.now() >= budget.deadline_ms) {
+    entry('harness_budget_exhausted', {}); reply({disposition: 'started'});
+    emit({type: 'agent_settled'}); return;
+  }
+  reply({disposition: 'started'}); emit({type: 'agent_start'});
+  let call_id = 'flow_call_' + (++used);
+  entry('research_model_call', {phase: 'start', call_id});
+  const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const request = Object.assign({}, ...requests);
+  const affinity = fs.readFileSync('/proc/self/status', 'utf8').match(/^Cpus_allowed_list:\s+(.+)$/m)[1];
+  const observation = {request, role, session, affinity, remembered_findings: memory};
+  fs.appendFileSync('observed_requests.jsonl', JSON.stringify(observation) + '\n');
+  fs.appendFileSync('observed_messages.jsonl', JSON.stringify(command) + '\n');
+  fs.writeFileSync(`observed_${role}_prompt.md`, fs.readFileSync('/task.md'));
+  const start = Date.now();
+  const asks = request.task.instructions.includes('Ask the planner');
+  const parallel = request.task.instructions.includes('parallel batch');
+  const extension = request.task.instructions.includes('Extend previous worker');
+  const toy = request.task.name === 'toy_curve_fit';  // examples/toy end-to-end test
+  let response;
+  if (role === 'planner' && request.fake_planner_unanswered && request.completed_experiments?.length) {
+    entry('research_model_call', {phase: 'end', call_id, outcome: 'failed'});
+    emit({type: 'message_end', message: {role: 'assistant', stopReason: 'error',
+      errorMessage: 'Synthetic planner interruption before writing response'}});
+    emit({type: 'agent_settled'});
+    return;
+  }
+  if (role === 'planner' && request.mode === 'answer_question') {
+    if (fs.readFileSync(`/work/worker_reviewer${request.experiment}/question.md`, 'utf8').trim() !== request.question)
+      throw Error('Shared question does not match notification');
+    trace('planner_answer_start', {experiment: request.experiment, question: request.question, affinity});
+    response = {answer: plannerAnswer(request.experiment, request.instruction, request.question)};
+  } else if (role === 'planner' && request.fake_planner_response) {
+    response = request.fake_planner_response;
+  } else if (role === 'planner') {
+    const done = [...new Map(requests.flatMap(r => r.completed_experiments || []).map(r => [r.number, r])).values()];
+    if (done.length && (!extension || done.length >= 2)) {
+      response = {stop: true, experiments: [], selection: done.find(x => x.accepted)?.number ?? 0};
+    } else if (extension && done.length) {
+      response = {stop: false, experiments: [{parent: 1, instruction:
+        'Read /work/worker_reviewer1/output/answer.txt and extend that implementation.'}]};
+    } else response = {stop: false, experiments: parallel ? [
+      {parent: 0, instruction: 'Compute the sum independently as experiment A.'},
+      {parent: 0, instruction: 'Compute the sum independently as experiment B.'}
+    ] : [{parent: 0, instruction: toy ? 'Raise the baseline polynomial degree to 5.'
+      : 'Implement the public sum task.'}]};
+  } else if (role === 'worker') {
+    if (asks) {
+      entry('research_model_call', {phase: 'end', call_id, outcome: 'success'});
+      const toolCallId = config.instance_id + '_question';
+      const question = 'Which input should I use for ' + request.instruction;
+      const answer = await new Promise(resolve => {
+        pendingQuestion = {call_id: toolCallId, resolve};
+        trace('question', {call_id: toolCallId, question, instruction: request.instruction, affinity});
+        entry('harness_question', {call_id: toolCallId, question});
+      });
+      if (answer !== plannerAnswer(request.number, request.instruction, question)) throw Error('Incomplete answer');
+      const shared = fs.readFileSync(`/work/planner/worker${request.number}_reply.md`, 'utf8').trim();
+      if (shared !== answer.trim()) throw Error('Shared answer missing');
+      trace('worker_continued', {call_id: toolCallId, answer}); await pause(700);
+      const refreshed = budget;
+      if (used >= refreshed.max_calls) throw Error('Continuation exceeded allowance');
+      call_id = 'flow_call_' + (++used); entry('research_model_call', {phase: 'start', call_id});
+    } else if (parallel) await pause(request.number === 2 ? 2500 : 100);
+    if (!fs.existsSync('worker_intervals.jsonl')) fs.writeFileSync('worker_intervals.jsonl', '');
+    fs.appendFileSync('worker_intervals.jsonl', JSON.stringify({start, end: Date.now(), affinity,
+      instance_id: config.instance_id, attempt: fs.readFileSync('worker_intervals.jsonl', 'utf8').trim().split('\n').filter(Boolean).length, number: request.number}) + '\n');
+    if (request.repair && !fs.existsSync('review.json'))
+      throw Error('Reviewer feedback not in shared pair directory');
+    if (extension && request.number === 2) {
+      const source = request.parent_output_directory + '/answer.txt';
+      const parent = fs.readFileSync(source, 'utf8');
+      let readonly = false;
+      try {fs.appendFileSync(source, 'bad');} catch {readonly = true;}
+      if (!readonly) throw Error('Peer candidate was writable');
+      save('parent_access.json', {source, parent, readonly});
+    }
+    if (toy) {
+      const source = fs.readFileSync(request.parent_output_directory + '/predict.py', 'utf8');
+      if (!source.includes('\nDEGREE = 1\n')) throw Error('Unexpected toy baseline');
+      fs.writeFileSync(path.join(request.output_directory, 'predict.py'),
+        source.replace('\nDEGREE = 1\n', '\nDEGREE = 5\n'));
+      fs.writeFileSync(path.join(request.output_directory, 'METHOD.md'), 'Degree-5 fit.\n');
+    } else if (request.task.outputs.includes('solve.py')) {
+      fs.writeFileSync(path.join(request.output_directory, 'solve.py'), candidateProgram(request.repair ? 0 : 1));
+    } else {
+      const values = fs.readFileSync(request.task.inputs.numbers, 'utf8').trim().split(/\s+/).map(Number);
+      const offset = !asks && parallel && !request.repair && request.number === 1 ? 1 : 0;
+      fs.writeFileSync(path.join(request.output_directory, 'answer.txt'), String(values.reduce((a,b) => a+b, 0) + offset) + '\n');
+    }
+    response = {summary: request.repair ? 'Fixed off-by-one implementation.' : 'Implemented the sum task.'};
+  } else if (role === 'experiment_reviewer') {
+    if (request.task.instructions.includes('Request one delivery repair')) {
+      const stage = {source_readable: fs.existsSync(request.current_candidate + '/solve.py'),
+        delivery_output_present: fs.existsSync(request.current_candidate + '/prediction.txt'),
+        generation_records_present: fs.existsSync('/materials/generation_request'),
+        delivery_input_present: fs.existsSync('/inputs/data/final_numbers')};
+      if (!stage.source_readable || stage.delivery_output_present || stage.generation_records_present ||
+        stage.delivery_input_present || request.delivery_execution) throw Error('Result review has final-only materials');
+      save('observed_result_stage.json', stage);
+    }
+    if (parallel) await pause(150);
+    response = !request.evaluation.passed || request.task.instructions.includes('Always request revision')
+      ? {verdict: 'revise', feedback: 'Fix the off-by-one implementation; preserve the design.', implementation: 'incomplete'}
+      : {verdict: 'approve', feedback: 'Evaluated output accepted.', implementation: 'as_planned'};
+  } else {
+    if (request.delivery_execution.kind === 'generated') {
+      const file = request.delivery_execution.request;
+      const generation_request = JSON.parse(fs.readFileSync(file, 'utf8'));
+      let readonly = true;
+      try {fs.appendFileSync(file, 'bad'); readonly = false;} catch {}
+      save('observed_delivery.json', {generation_request, readonly,
+        private_truth_visible: fs.existsSync('/inputs/private/expected')});
+    }
+    response = request.task.instructions.includes('Request one delivery repair') && !request.prior_findings
+      ? {verdict: 'revise', feedback: 'Clarify source evidence while preserving the evaluated method.', goal_met: false}
+      : {verdict: 'approve', feedback: 'Delivery accepted.', goal_met: request.selection.evaluation.passed};
+  }
+  if (session) {
+    memory.push(response.feedback ?? response.answer ?? 'planned batch');
+    if (explicitSession) {
+      if (!fs.existsSync(sessionFile)) fs.writeFileSync(sessionFile,
+        JSON.stringify({type:'session',version:3,id:'flow-worker',cwd:process.cwd()}) + '\n');
+      fs.appendFileSync(sessionFile, JSON.stringify({type:'message',id:'fake-'+memory.length,
+        parentId:null,message:{role:'user',content:command.message}}) + '\n');
+    } else fs.writeFileSync(sessionFile, JSON.stringify(memory));
+  }
+  fs.appendFileSync('process_intervals.jsonl', JSON.stringify({role, start, end: Date.now(), affinity}) + '\n');
+  entry('research_model_call', {phase: 'end', call_id, outcome: 'success'});
+  fs.writeFileSync(request.response_path, JSON.stringify(response));
+  emit({type: 'agent_end'}); emit({type: 'agent_settled'});
+});

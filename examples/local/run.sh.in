@@ -1,0 +1,41 @@
+#!/bin/bash
+# Local launch of a frozen ResearchRelay package, without a batch scheduler.
+# Read: @PACKAGE@/{launch.py,deployment.json,runtime.template.json,task/task.json,source/}.
+# Write: @OUTPUT_ROOT@/@RUN_PREFIX@-<run id>/ (run id: $RELAY_RUN_ID, default local-<UTC time>).
+# Uses the runtime's CPU budget (@CPUS@ CPUs); the run's wall-clock budget is its only time limit.
+# Success: final line '@JOB_NAME@ complete', output/_SUCCESS and closed result.json.
+# Failure: outputs are preserved; never overwritten or resumed automatically.
+# Stop with Ctrl-C or SIGTERM: the harness shuts the roles down and keeps what it has.
+
+set -Eeuo pipefail
+umask 077
+ROOT_DIR=@REPO_Q@
+LAUNCH_DIR=@PACKAGE_Q@
+PYTHON_BIN=@PYTHON_Q@
+cd "${ROOT_DIR}"
+if [[ ! -x "${PYTHON_BIN}" ]]; then
+    printf 'ERROR: interpreter missing: %s\n' "${PYTHON_BIN}" >&2
+    exit 2
+fi
+for INPUT_PATH in launch.py deployment.json runtime.template.json task/task.json source-commit.txt source.patch source/src/researchrelay/harness/cli.py; do
+    if [[ ! -f "${LAUNCH_DIR}/${INPUT_PATH}" ]]; then
+        printf 'ERROR: required input missing: %s\n' "${LAUNCH_DIR}/${INPUT_PATH}" >&2
+        exit 2
+    fi
+done
+if [[ "${1:-}" != "--startup-check" ]]; then
+    export RELAY_RUN_ID="${RELAY_RUN_ID:-local-$(date -u +%Y%m%dT%H%M%SZ)}"
+    OUTPUT_DIR=@OUTPUT_ROOT_Q@/@RUN_PREFIX@-${RELAY_RUN_ID}
+    [[ ! -e "${OUTPUT_DIR}" ]] || { printf 'ERROR: output exists: %s\n' "${OUTPUT_DIR}" >&2; exit 2; }
+fi
+export PYTHONUNBUFFERED=1
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="${LAUNCH_DIR}/source/src"
+export OMP_NUM_THREADS=@CPUS@
+export MKL_NUM_THREADS=@CPUS@
+export OPENBLAS_NUM_THREADS=@CPUS@
+export MPLCONFIGDIR="${TMPDIR:-/tmp}/mpl-${RELAY_RUN_ID:-startup}"
+mkdir -p "${MPLCONFIGDIR}"
+stamp() { printf '[%s] [@JOB_NAME@] %s\n' "$(date -Is)" "$*" >&2; }
+stamp "status=started host=$(hostname)"
+exec "${PYTHON_BIN}" -B "${LAUNCH_DIR}/launch.py" "$@"

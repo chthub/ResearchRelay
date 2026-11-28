@@ -1,0 +1,22 @@
+{
+  "provider": "openai-codex",
+  "model": "gpt-6.1-sol",
+  "thinking": "high",
+  "snapshot": "/absolute/path/to/models.json",
+  "runtime_env": "/absolute/path/to/python-environment",
+  "node_modules": "/absolute/path/to/node_modules",
+  "cpus": 2,
+  "max_workers": 2,
+  "max_worker_retries": 1,
+  "seconds": 3600,
+  "candidates": 10,
+  "model_calls": 200,
+  "default_tools": [
+    "read",
+    "write",
+    "edit",
+    "bash"
+  ],
+  "extensions": [],
+  "skills": []
+}

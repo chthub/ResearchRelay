@@ -1,0 +1,15 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font: 400 var(--fs-14)/1.5 var(--font-ui); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p { margin: 0; }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mono { font-family: var(--font-mono); }
+.num { font-variant-numeric: tabular-nums; }
+.dim { color: var(--ink-3); }
+.mid { color: var(--ink-2); }
+/* The page width cap keeps tables and charts in proportion on wide screens; it is not a text line length. */
+.shell { max-width: 1480px; margin: 0 auto; padding: 0 var(--sp-6); }
+@media (max-width: 720px) { .shell { padding: 0 var(--sp-4); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

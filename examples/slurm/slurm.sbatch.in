@@ -1,0 +1,55 @@
+#!/bin/bash
+#SBATCH --job-name=@JOB_NAME@
+#SBATCH --account=@ACCOUNT@
+#SBATCH --partition=@PARTITION@
+#SBATCH --time=@TIME@
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=@CPUS@
+#SBATCH --mem=@MEM@
+#SBATCH --no-requeue
+#SBATCH --chdir=@REPO@
+#SBATCH --output=@LOG_DIR@/@JOB_NAME@_%j.out
+#SBATCH --error=@LOG_DIR@/@JOB_NAME@_%j.err
+
+# CPU-only; never self-submits.
+# Read: @PACKAGE@/{launch.py,deployment.json,runtime.template.json,task/task.json,source/}.
+# Inputs, roles, model descriptors, baseline and budgets: @PACKAGE@/README.md.
+# Write: @OUTPUT_ROOT@/@RUN_PREFIX@-<jobid>/; logs above.
+# Stages: offline configuration check; research/evaluation/review; delivery/closure.
+# Runtime prints UTC progress and remaining budget every 300s; wall clock is a cap,
+# not a measured estimate. No timing estimate is available for new research work.
+# Success: final line '@JOB_NAME@ complete', output/_SUCCESS and closed result.json.
+# Failure: preserve outputs; never overwrite/resume. Re-submission needs new approval.
+
+set -Eeuo pipefail
+umask 077
+ROOT_DIR=@REPO_Q@
+LAUNCH_DIR=@PACKAGE_Q@
+PYTHON_BIN=@PYTHON_Q@
+if [[ ! -x "${PYTHON_BIN}" ]]; then
+    printf 'ERROR: interpreter missing: %s\n' "${PYTHON_BIN}" >&2
+    exit 2
+fi
+for INPUT_PATH in launch.py deployment.json runtime.template.json task/task.json source-commit.txt source.patch source/src/researchrelay/harness/cli.py; do
+    if [[ ! -f "${LAUNCH_DIR}/${INPUT_PATH}" ]]; then
+        printf 'ERROR: required input missing: %s\n' "${LAUNCH_DIR}/${INPUT_PATH}" >&2
+        exit 2
+    fi
+done
+if [[ "${1:-}" != "--startup-check" ]]; then
+    [[ -n "${SLURM_JOB_ID:-}" ]] || { printf 'ERROR: Slurm required\n' >&2; exit 2; }
+    OUTPUT_DIR=@OUTPUT_ROOT_Q@/@RUN_PREFIX@-${SLURM_JOB_ID}
+    [[ ! -e "${OUTPUT_DIR}" ]] || { printf 'ERROR: output exists: %s\n' "${OUTPUT_DIR}" >&2; exit 2; }
+fi
+export PYTHONUNBUFFERED=1
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="${LAUNCH_DIR}/source/src"
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+export MPLCONFIGDIR="${TMPDIR:-/tmp}/mpl-${SLURM_JOB_ID:-startup}"
+mkdir -p "${MPLCONFIGDIR}"
+stamp() { printf '[%s] [@JOB_NAME@] %s\n' "$(date -Is)" "$*" >&2; }
+stamp "status=started host=$(hostname)"
+exec "${PYTHON_BIN}" -B "${LAUNCH_DIR}/launch.py" "$@"

@@ -1,0 +1,17 @@
+{
+  "script": "slurm.sbatch.in",
+  "output": "@JOB_NAME@.sbatch",
+  "settings": {
+    "account": "",
+    "partition": "",
+    "time": "01:00:00",
+    "mem": "8G"
+  },
+  "required": ["account", "partition"],
+  "checks": [
+    ["bash-n", ["bash", "-n", "@SCRIPT@"]],
+    ["sbatch-test-only", ["sbatch", "--test-only", "@SCRIPT@"]],
+    ["startup-check", ["bash", "@SCRIPT@", "--startup-check"]]
+  ],
+  "submit": "mkdir -p @LOG_DIR_Q@ && sbatch @SCRIPT_Q@"
+}

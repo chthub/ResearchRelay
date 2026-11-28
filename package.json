@@ -1,0 +1,12 @@
+{
+  "name": "researchrelay",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.4.0"
+  },
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,531 @@
+"""Actual CLI -> PiAgents -> bwrap -> evaluator; fake Pi, zero model requests."""
+
+import dataclasses
+import json
+import os
+import shutil
+import signal
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from researchrelay import memguard
+from researchrelay.harness import agents, cli
+from researchrelay.harness.requests import HOST_FIELDS, request_records
+from researchrelay.harness.role_runtime import RuntimeRegistry
+from researchrelay.runtime.providers import ProviderResources
+
+PROJECT = Path(__file__).parents[1]
+FIXTURES = PROJECT / "tests/fixtures/harness_flow"
+pytestmark = pytest.mark.integration
+
+
+def _json(path, value):
+    path.write_text(json.dumps(value))
+
+
+def prepare(
+    tmp_path,
+    monkeypatch,
+    *,
+    instructions="",
+    generated=False,
+    parallel=False,
+    calls=30,
+    candidates=1,
+    baseline=False,
+    memory_guard=True,
+):
+    modules = tmp_path / "node_modules"
+    fake = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+    fake.parent.mkdir(parents=True)
+    shutil.copyfile(FIXTURES / "fake_pi.cjs", fake)
+    task = tmp_path / "task"
+    shutil.copytree(PROJECT / "examples/harness/sum", task)
+    value = json.loads((task / "task.json").read_text())
+    value["instructions"] += " " + instructions
+    if baseline:
+        reference = tmp_path / "baseline"
+        reference.mkdir()
+        (reference / "answer.txt").write_text("42\n")
+        value["baseline"] = str(reference)
+    value["role_instructions"] = {role: f"Only {role} guidance." for role in cli.ROLES}
+    shutil.copyfile(FIXTURES / "score.py", task / "evaluator/evaluate.py")
+    if generated:
+        (task / "numbers.txt").write_text("1\n2\n3\n")
+        (task / "private/expected.txt").write_text("6\n")
+        (task / "final-numbers.txt").write_text("10\n20\n30\n")
+        program = ["/opt/venv/bin/python", "-I", "/inputs/candidate/solve.py"]
+        value["outputs"] = ["solve.py"]
+        value["delivery_outputs"] = ["prediction.txt"]
+        value["evaluator"].update(
+            generate=program,
+            finalize=program,
+            delivery_inputs={"final_numbers": str(task / "final-numbers.txt")},
+        )
+    _json(task / "task.json", value)
+    snapshot = tmp_path / "models.json"
+    _json(snapshot, {"providers": {"openai-codex": {"models": [{"id": "gpt-6.1-sol"}]}}})
+    runtime = tmp_path / "runtime.json"
+    _json(
+        runtime,
+        {
+            "provider": "openai-codex",
+            "model": "gpt-6.1-sol",
+            "thinking": "high",
+            "snapshot": str(snapshot),
+            "runtime_env": sys.prefix,
+            "node_modules": str(modules),
+            "cpus": 2 if parallel else 1,
+            "max_workers": 2 if parallel else 1,
+            "memory_guard": memory_guard,
+            "seconds": 40,
+            "candidates": candidates,
+            "model_calls": calls,
+        },
+    )
+    handles, launches, released = [], [], []
+
+    @contextmanager
+    def provider(run, config, **kwargs):
+        assert config["provider"] == "openai-codex"
+        try:
+            yield ProviderResources()
+        finally:
+            released.append(run)
+
+    launch = RuntimeRegistry.launch
+
+    def capture(self, action, context):
+        for previous in handles:
+            if previous.context.workspace == context.workspace:
+                assert previous.receipt is not None and previous.process.poll() is not None
+        handle = launch(self, action, context)
+        handles.append(handle)
+        launches.append((context, handle, time.time() * 1000, os.sched_getaffinity(0)))
+        return handle
+
+    monkeypatch.setattr(agents, "provider_runtime", provider)
+    monkeypatch.setattr(RuntimeRegistry, "launch", capture)
+    out = tmp_path / "run"
+    args = cli.parser().parse_args(
+        [
+            "run",
+            "--task",
+            str(task / "task.json"),
+            "--runtime",
+            str(runtime),
+            "--out",
+            str(out),
+            "--approve",
+        ]
+    )
+    result = cli.dispatch(args)
+    assert result["shutdown_confirmed"], result
+    assert handles and all(h.receipt is not None and h.process.poll() is not None for h in handles)
+    assert json.loads((out / "result.json").read_text()) == result
+    assert cli.dispatch(cli.parser().parse_args(["status", "--run", str(out)])) == result
+    assert not (out / "candidates").exists()
+    assert "best" not in result
+    for context, *_ in launches:
+        if context.principal.run_id != "harness":
+            continue
+        targets = {mount.target for mount in context.mounts}
+        assert {p for p in targets if p.startswith("/materials/host/")} == {
+            "/materials/host/request.jsonl"
+        }
+        assert "/opt/harness/harness-accounting" in {target for _, target in context.extra_ro}
+    events = [json.loads(line) for line in (out / "events.jsonl").read_text().splitlines()]
+    assert all(e["timestamp"].endswith("+00:00") for e in events)
+    messages = [e for e in events if e["type"] == "host_message"]
+    assert messages and all(e["message"] == e["command"]["message"] for e in messages)
+    assert not any(e["message"].startswith("/__harness_ready") for e in messages)
+    assert all(e["system_prompt"] and e["request_line"] for e in messages)
+    assert {"planner", "worker"} <= {e["role"] for e in messages}
+    for e in messages:
+        assert (out / "agents" / e["instance"] / "host/prompt.md").read_text() == e["system_prompt"]
+        rows = request_records(Path(e["request_path"]))
+        assert rows[e["request_line"] - 1] == e["request"]
+        context = {}
+        for row in rows[: e["request_line"]]:
+            context.update(row)
+        assert context["workspace"].startswith("/work/")
+        if e["role"] == "worker":
+            assert e["experiment"] == context["number"]
+    types = {e["type"] for e in events}
+    assert "model_request" in types
+    if result["status"] == "completed":
+        assert {"scoring_start", "scoring_end"} <= types
+        if generated:
+            assert {"generation_start", "generation_end"} <= types
+    observations = [
+        json.loads(line)
+        for path in (out / "work").rglob("observed_requests.jsonl")
+        for line in path.read_text().splitlines()
+    ]
+    for observed in observations:
+        req, role = observed["request"], observed["role"]
+        assert req["task"]["role_instruction"] == f"Only {role} guidance."
+        assert "private_inputs" not in json.dumps(req)
+        assert req["workspace"].startswith("/work/")
+        assert req["response_path"].startswith(req["workspace"] + "/")
+        if role == "worker":
+            assert observed["session"]["file"] == "/pi/shared-sessions/worker.jsonl"
+        if role in ("planner", "experiment_reviewer"):
+            assert observed["session"]["directory"] == "/pi/shared-sessions"
+    from researchrelay.harness.plugins.generic import audit
+
+    audit_dir = tmp_path / "audit"
+    audit_dir.mkdir()
+    audit_report = audit(out, audit_dir)
+    assert audit_report["totals"]["requests"] == result["model_calls"]
+    return result, out, events, observations, launches, released, args
+
+
+@pytest.mark.parametrize("mode", ["sum-success", "generated-repair", "retries-exhausted"])
+def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
+    generated = mode == "generated-repair"
+    exhausted = mode == "retries-exhausted"
+    instructions = (
+        "Request one delivery repair."
+        if generated
+        else "Always request revision."
+        if exhausted
+        else ""
+    )
+    calls = 10 if generated else 6 if exhausted else 5
+    result, out, events, observations, launches, released, args = prepare(
+        tmp_path, monkeypatch, instructions=instructions, generated=generated, calls=calls
+    )
+    assert result["model_calls"] == calls, result
+    assert len(released) == calls
+    assert cli.exit_code(args, result) == (1 if exhausted else 0)
+    if exhausted:
+        assert result["status"] == "interrupted"  # No valid candidate/baseline for selection=0.
+        assert not result["delivered"] and result["selection"] is None
+    else:
+        assert result["status"] == "completed" and result["delivered"] and result["goal_met"]
+        assert result["selection"]["number"] == 1
+        delivered = out / "delivery" / ("prediction.txt" if generated else "answer.txt")
+        assert delivered.read_text().strip() == ("60" if generated else "42")
+    assert len(result["history"]) == 1  # Repairs overwrite the current experiment result.
+    latest = result["history"][0]
+    pair = out / "work/worker_reviewer1"
+    assert Path(latest["candidate"]) == pair / "output"
+    assert latest["attempt"] == (2 if generated else 1 if exhausted else 0)
+    reviews = [e["latest"] for e in events if e["phase"] == "reviewed"]
+    assert len(reviews) == (3 if generated else 2 if exhausted else 1)
+    assert len({r["candidate"] for r in reviews}) == 1  # Same physical folder on every repair.
+    assert (pair / "review.json").is_file() and (pair / "evaluation.json").is_file()
+    assert json.loads((pair / "review.json").read_text())["verdict"] == (
+        "revise" if exhausted else "approve"
+    )
+    planner = [o for o in observations if o["role"] == "planner"]
+    assert "remaining_candidates" in planner[-1]["request"]
+    assert "history" not in planner[-1]["request"]
+    assert len(planner[-1]["request"]["completed_experiments"]) == 1
+    completed = planner[-1]["request"]["completed_experiments"][0]
+    assert completed["score"] == latest["evaluation"]["score"]
+    assert completed["review"]["verdict"] == latest["review"]["verdict"]
+    assert (
+        completed["implementation"]
+        == latest["review"]["implementation"]
+        == ("incomplete" if exhausted else "as_planned")
+    )
+    assert any(
+        f"Implementation: {completed['implementation']}." in e["message"]
+        for e in events
+        if e["type"] == "host_message" and e["role"] == "planner"
+    )
+    assert (
+        sorted(p.name for p in (out / "agents").iterdir())
+        == ["finish_reviewer", "planner", "worker_reviewer1-reviewer", "worker_reviewer1-worker"]
+        if not exhausted
+        else sorted(p.name for p in (out / "agents").iterdir())
+        == ["planner", "worker_reviewer1-reviewer", "worker_reviewer1-worker"]
+    )
+    for request in (out / "agents").glob("*/host/request.jsonl"):
+        rows = request_records(request)
+        assert all(not HOST_FIELDS.intersection(row) for row in rows)
+        assert all("task" not in row for row in rows[1:])
+        if request.parents[1].name.endswith(("-worker", "-reviewer")):
+            assert len(rows) == latest["attempt"] + 1
+        if request.parents[1].name.endswith("-reviewer") and len(rows) > 1:
+            assert rows[1]["incremental"] and rows[1]["prior_findings"]["verdict"] == "revise"
+    if generated:
+        final_rows = request_records(out / "agents/finish_reviewer/host/request.jsonl")
+        assert len(final_rows) == 2 and final_rows[1]["prior_findings"]["verdict"] == "revise"
+        assert "selection" not in final_rows[1] and "task" not in final_rows[1]
+        assert final_rows[1]["evaluation_path"] == "/work/worker_reviewer1/evaluation.json"
+        final_obs = [o for o in observations if o["role"] == "finish_reviewer"]
+        assert len(final_obs[1]["remembered_findings"]) == 1
+    if generated or exhausted:
+        requests = [o for o in observations if o["role"] == "worker"]
+        assert requests[1]["request"]["repair"]["verdict"] == "revise"
+        assert requests[0]["request"]["workspace"] == requests[1]["request"]["workspace"]
+        assert requests[1]["request"]["evaluation_path"] == "/work/worker_reviewer1/evaluation.json"
+        for index, observation in enumerate(requests):
+            assert len(observation["remembered_findings"]) == index
+        worker_messages = [
+            e
+            for e in events
+            if e["type"] == "host_message"
+            and e["role"] == "worker"
+            and e["request"].get("repair")
+            and not e["message"].startswith("/")
+        ]
+        assert len(worker_messages) == len(requests) - 1
+        for event in worker_messages:
+            req = event["request"]
+            assert req["repair"]["feedback"] in event["message"]
+            assert "/work/worker_reviewer1/review.json" in event["message"]
+            assert req["evaluation_path"] in event["message"]
+            assert "without changing the hypothesis" in event["message"]
+            assert "interrupted" not in event["message"]
+        if generated:
+            assert len(requests) == 3  # Ordinary repair, then final implementation repair.
+            assert "Clarify source evidence" in worker_messages[-1]["message"]
+        review_obs = [o for o in observations if o["role"] == "experiment_reviewer"]
+        assert review_obs[0]["remembered_findings"] == []
+        assert review_obs[1]["remembered_findings"] == [reviews[0]["review"]["feedback"]]
+    if generated:
+        development = [
+            e["latest"]["evaluation"]["metrics"]["absolute_error"]
+            for e in events
+            if e["phase"] == "reviewed"
+        ]
+        assert development == [1, 0, 0]  # Overwrite is followed by an actual fresh score.
+        staged = json.loads((out / "work/finish_reviewer/observed_delivery.json").read_text())
+        assert staged["generation_request"]["phase"] == "delivery"
+        assert staged["readonly"] and not staged["private_truth_visible"]
+        assert json.loads((pair / "observed_result_stage.json").read_text()) == {
+            "source_readable": True,
+            "delivery_output_present": False,
+            "generation_records_present": False,
+            "delivery_input_present": False,
+        }
+        assert [e["phase"] for e in events].count("generating_delivery") == 2
+    assert all(context.shared_workspace == out / "work" for context, *_ in launches if context.rpc)
+
+
+@pytest.mark.parametrize("questions", [False, True], ids=["repair", "worker-questions"])
+def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeypatch, questions):
+    calls = 11 if questions else 9
+    result, out, events, observations, launches, released, _ = prepare(
+        tmp_path,
+        monkeypatch,
+        instructions="parallel batch." + (" Ask the planner." if questions else ""),
+        parallel=True,
+        calls=calls,
+        candidates=2,
+    )
+    assert result["status"] == "completed" and result["model_calls"] == calls, result
+    assert len(released) == 9  # Two questions resume workers within the existing processes.
+    assert len(result["history"]) == 2 and all(r["accepted"] for r in result["history"])
+    assert (out / "delivery/answer.txt").read_text().strip() == "42"
+    intervals = [
+        json.loads(line)
+        for p in (out / "work").glob("worker_reviewer*/worker_intervals.jsonl")
+        for line in p.read_text().splitlines()
+    ]
+    first = {item["number"]: item for item in intervals if item["attempt"] == 0}
+    assert first[1]["start"] < first[2]["end"] and first[2]["start"] < first[1]["end"]
+    cpu_sets = {}
+    for context, _, _, cpus in launches:
+        if context.rpc and context.principal.role in ("worker", "experiment_reviewer"):
+            cpu_sets.setdefault(context.workspace.name, cpus)
+            assert cpu_sets[context.workspace.name] == cpus
+        if not context.rpc:
+            assert set(json.loads((context.workspace / "observed_cpus.json").read_text())) == cpus
+    assert cpu_sets["worker_reviewer1"].isdisjoint(cpu_sets["worker_reviewer2"])
+    if not questions:
+        first_review = next(
+            t for c, _, t, _ in launches if c.principal.role == "experiment_reviewer"
+        )
+        assert first_review < first[2]["end"]  # No batch barrier before scoring/review.
+        assert len(intervals) == 3
+        assert result["history"][0]["attempt"] == 1
+        return
+    traces = [
+        json.loads(line)
+        for p in (out / "work").rglob("question_trace.jsonl")
+        for line in p.read_text().splitlines()
+    ]
+    starts = sorted(
+        [t for t in traces if t["stage"] == "planner_answer_start"], key=lambda t: t["at"]
+    )
+    assert len(starts) == 2
+    for start in starts:
+        q = next(
+            t for t in traces if t["stage"] == "question" and t["question"] == start["question"]
+        )
+        sequence = {t["stage"]: t for t in traces if t.get("call_id") == q["call_id"]}
+        assert sequence["tool_execution_end"]["at"] >= sequence["answer_handled"]["at"] + 300
+        assert sequence["worker_continued"]["answer"] == sequence["tool_execution_end"]["answer"]
+        number = start["experiment"]
+        assert (out / f"work/worker_reviewer{number}/question.md").read_text().strip() == q[
+            "question"
+        ]
+        assert (out / f"work/planner/worker{number}_reply.md").read_text().strip() == sequence[
+            "worker_continued"
+        ]["answer"].strip()
+    first_q = next(
+        t for t in traces if t["stage"] == "question" and t["question"] == starts[0]["question"]
+    )
+    first_end = next(
+        t["at"]
+        for t in traces
+        if t["stage"] == "tool_execution_end" and t["call_id"] == first_q["call_id"]
+    )
+    assert first_end < starts[1]["at"] < first[starts[0]["experiment"]]["end"]
+    assert len([e for e in events if e["phase"] == "worker_question"]) == 2
+    assert len([e for e in events if e["phase"] == "worker_answer"]) == 2
+    rows = request_records(out / "agents/planner/host/request.jsonl")
+    assert [row["mode"] for row in rows] == ["plan", "answer_question", "answer_question", "plan"]
+    assert {row["experiment"] for row in rows if row["mode"] == "answer_question"} == {1, 2}
+    assert "history" not in json.dumps(rows)
+    assert "task" in rows[0] and all("task" not in row for row in rows[1:])
+
+
+def test_new_worker_reads_previous_worker_folder_without_session_reuse(tmp_path, monkeypatch):
+    result, out, _, observations, _, _, _ = prepare(
+        tmp_path, monkeypatch, instructions="Extend previous worker.", candidates=2, calls=8
+    )
+    assert result["status"] == "completed" and len(result["history"]) == 2, result
+    workers = [o for o in observations if o["role"] == "worker"]
+    assert len(workers) == 2 and all(o["remembered_findings"] == [] for o in workers)
+    expected = {"parent": 1, "parent_output_directory": "/work/worker_reviewer1/output"}
+    for role in ("worker", "experiment_reviewer"):
+        request = next(
+            o["request"] for o in observations
+            if o["role"] == role and o["request"].get("number") == 2
+        )
+        assert {key: request[key] for key in expected} == expected
+    assert {key: result["history"][1][key] for key in expected} == expected
+    assert (out / "sessions/worker_reviewer1/worker.jsonl").is_file()
+    assert (out / "sessions/worker_reviewer2/worker.jsonl").is_file()
+    access = json.loads((out / "work/worker_reviewer2/parent_access.json").read_text())
+    assert access == {
+        "source": "/work/worker_reviewer1/output/answer.txt",
+        "parent": "42\n",
+        "readonly": True,
+    }
+    assert (
+        result["selection"]["number"] == 1
+    )  # Explicit choice, despite the second valid candidate.
+
+
+@pytest.fixture
+def readable_guard(tmp_path, monkeypatch):
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    (cgroup / "memory.stat").write_text("anon 0\nshmem 0\n")
+    monkeypatch.setattr(memguard, "memory_cgroups", lambda: [(cgroup, 10**12)])
+    started = []
+    start = memguard.MemoryGuard.start_for
+
+    def capture(cls, roots):
+        guard = start(roots)
+        assert guard is not None
+        started.append(guard)
+        return guard
+
+    monkeypatch.setattr(memguard.MemoryGuard, "start_for", classmethod(capture))
+    return started
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_guard_enabled_disabled_real_sandbox_flow(tmp_path, monkeypatch, readable_guard, enabled):
+    result, _, _, _, _, _, _ = prepare(tmp_path, monkeypatch, memory_guard=enabled)
+    assert result["status"] == "completed" and result["delivered"]
+    assert len(readable_guard) == int(enabled)
+    for guard in readable_guard:
+        assert guard._stop.is_set() and not guard._thread.is_alive()
+        assert guard.root() == ()
+
+
+@pytest.mark.parametrize("stage", ["generation", "scoring"])
+def test_guard_killed_evaluation_repairs_and_run_continues(
+    tmp_path, monkeypatch, readable_guard, stage
+):
+    launch = RuntimeRegistry.launch
+    killed = []
+    selected = False
+
+    def interrupt(self, action, context):
+        nonlocal selected
+        is_scoring = "/inputs/evaluator/evaluate.py" in context.command
+        target = (
+            context.principal.run_id.startswith("evaluator_")
+            and not selected
+            and is_scoring == (stage == "scoring")
+        )
+        if target:
+            selected = True
+            # Keep one synthetic execution alive long enough for a deterministic SIGKILL.
+            context = dataclasses.replace(
+                context,
+                command=(
+                    "/opt/venv/bin/python",
+                    "-c",
+                    "import time; time.sleep(30)",
+                ),
+            )
+        handle = launch(self, action, context)
+        if target:
+            poll = handle.poll
+            assert handle.process is not None
+            root_pid = handle.process.pid
+
+            def stop_candidate():
+                assert root_pid in readable_guard[0].root()
+                procs = memguard.snapshot(root=root_pid)
+                victim = next(
+                    (
+                        p
+                        for p in procs.values()
+                        if p.argv[:3]
+                        == ("/opt/venv/bin/python", "-c", "import time; time.sleep(30)")
+                    ),
+                    None,
+                )
+                if victim is not None and not killed:
+                    os.kill(victim.pid, signal.SIGKILL)
+                    killed.append(victim.pid)
+                    readable_guard[0].events.put(
+                        {
+                            "root": root_pid,
+                            "pid": victim.pid,
+                            "sandbox_pid": victim.nspid,
+                            "command": victim.command,
+                            "process_gb": 5.0,
+                            "cgroup_gb": 90.0,
+                            "limit_gb": 100.0,
+                            "killed": True,
+                            "killed_pids": [victim.pid],
+                            "reason": "killed largest process",
+                        }
+                    )
+                return poll()
+
+            monkeypatch.setattr(handle, "poll", stop_candidate)
+        return handle
+
+    monkeypatch.setattr(RuntimeRegistry, "launch", interrupt)
+    result, out, events, _, _, _, _ = prepare(tmp_path, monkeypatch, generated=True)
+    assert len(killed) == 1
+    assert result["status"] == "completed" and result["delivered"], result
+    assert result["history"][0]["evaluation"]["valid"]
+    evaluations = [
+        json.loads(p.read_text())
+        for p in out.glob("experiments/001/attempt-*/snapshot/evaluation.json")
+    ]
+    assert any(not e["valid"] and "memory protection" in e["feedback"] for e in evaluations)
+    rows = [e for e in events if e["type"] == "memory_guard"]
+    assert len(rows) == 1
+    assert rows[0]["role"] == "evaluator" and rows[0]["experiment"] == 1
+    assert rows[0]["stage"] == stage and not rows[0]["delivered"]
+    assert readable_guard[0]._stop.is_set() and not readable_guard[0]._thread.is_alive()

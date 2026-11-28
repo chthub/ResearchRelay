@@ -1,0 +1,25 @@
+"""Engineering wait ceilings in seconds; never extend authorized research deadlines.
+
+Polling intervals, explicit experiment/scorer budgets and operator-supplied short
+limits are separate. Long waits preserve unknown commit outcomes: no auto-retry.
+"""
+
+OWNER_WAIT_SECONDS = 300.0
+MATERIAL_IO_SECONDS = 180.0
+NAMESPACE_STARTUP_SECONDS = 30.0
+ROLE_PREFLIGHT_SECONDS = 120.0
+STARTUP_HANDOFF_SECONDS = 30.0
+ROLE_LAUNCH_SECONDS = NAMESPACE_STARTUP_SECONDS + ROLE_PREFLIGHT_SECONDS + STARTUP_HANDOFF_SECONDS
+REGISTRY_LOCK_SECONDS = ROLE_LAUNCH_SECONDS
+FORWARDER_STARTUP_SECONDS = 30.0
+PROCESS_STOP_SECONDS = 60.0
+PROCESS_REAP_SECONDS = 30.0
+SHUTDOWN_SECONDS = 120.0
+CLEANUP_SECONDS = 300.0
+PROTOCOL_GRACE_SECONDS = 10.0
+RPC_FRAME_SECONDS = 120.0
+RPC_REQUEST_SECONDS = 300.0
+# Mirrored by ResearchClient's default; client includes the server's entire wait.
+RPC_CLIENT_SECONDS = RPC_REQUEST_SECONDS + 2 * RPC_FRAME_SECONDS + 60.0
+NETWORK_CONNECT_SECONDS = 120.0
+API_READ_SECONDS = 300.0
