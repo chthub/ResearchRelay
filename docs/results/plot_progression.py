@@ -52,9 +52,8 @@ for mode, c in THEMES.items():
         dev = [
             (datetime.fromisoformat(r["date"]), float(r["score"]))
             for r in rows
-            if r["task"] == task and r["kind"] == "dev"
+            if r["task"] == task and r["kind"] == "dev" and r["note"] != "not adopted"
         ]
-        # keep the running best per day so the ladder shows adopted baselines
         xs, ys = zip(*dev)
         ax.step(
             xs,
@@ -96,7 +95,7 @@ for mode, c in THEMES.items():
                     (e, t) != (d, s) and abs((e - d).days) < 2 and abs(t - s) < 3
                     for e, t, _ in tests
                 )
-                off = {"embryo": (-4, -14), "heart": (0, -13)}.get(
+                off = {"embryo": (-4, -20), "heart": (0, -13)}.get(
                     label, (-22 if earlier else -9, 0)
                 )
                 ha = "center" if label in ("embryo", "heart") else "right"
@@ -146,7 +145,7 @@ for mode, c in THEMES.items():
             lw=2,
             marker="o",
             ms=5,
-            label="local development score of each adopted baseline",
+            label="local development score: adopted baselines and final T1 delivery",
         ),
         Line2D(
             [],
@@ -167,7 +166,7 @@ for mode, c in THEMES.items():
             ms=7,
             mec=c["test"],
             mew=1.6,
-            label="earlier test attempt",
+            label="other test attempt",
         ),
     ]
     fig.legend(

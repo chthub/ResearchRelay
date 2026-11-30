@@ -16,7 +16,7 @@ and did not design the prediction methods.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/results/score-progression-dark.png">
-  <img alt="Development score of each adopted baseline and official hidden-test scores for the three challenge tasks" src="docs/results/score-progression-light.png">
+  <img alt="Development scores of the adopted baselines and the final T1 delivery, with official hidden-test scores, for the three challenge tasks" src="docs/results/score-progression-light.png">
 </picture>
 
 ## Results at a glance
@@ -28,26 +28,25 @@ and did not design the prediction methods.
 | Model calls / tokens | 123,458 calls · 9.6 B tokens (7.7 B cache reads) |
 | Longest unattended run | 36 h budget, 40 experiments, 3 parallel workers |
 | API-equivalent cost | ~$1,400 at list prices; actually paid as consumer subscriptions |
-| Final standing | _to be filled in after the results announcement (2026-12-11)_ |
+| Final standing | _to be filled in after the results announcement (2026-12-12)_ |
 
-Local development scores rose steadily on every task (T1 56.5 → 75.9, T2 60.1 → 67.1,
-T3 51.3 → 73.5). How much of that carried to the hidden test depended on how far the
-test setting moved away from development:
+Development scores rose on every task. The hidden test is a different setting from
+development, and how much carried over depended on the board. Each board allowed two test
+submissions (first → second); every development score belongs to the same delivery as the
+test score in its row:
 
 | Board | Test vs development setting | Development | Hidden test |
 |---|---|---:|---:|
-| T1 expression forecast | 2-day instead of 1-day horizon | 75.9 | 68.1 → 68.2 |
-| T2 embryo interpolation | same kind of interpolation | 70.9 | 66.9 |
-| T2 heart extrapolation | 2-day horizon, shifting composition | 64.2 | 37.9 → 50.2 |
-| T3 knockout response | unseen gene | 73.5 | 46.5 → 54.2 |
+| T1 expression forecast | 2-day instead of 1-day horizon | 74.7 → 75.9 | 68.1 → **68.2** |
+| T2 embryo interpolation | same kind of interpolation | 70.9 → 73.0 | **66.9** → 66.2 |
+| T2 heart extrapolation | 2-day horizon, shifting composition | 64.2 → 64.2 | 37.9 → **50.2** |
+| T3 knockout response | unseen gene | 73.5 → 50.9 | 46.5 → **54.2** |
 
-Pre-submission test estimates — the planners' own and the public backtests they ran —
-missed the official scores by up to 14 points in either direction. The second attempts on
-T2 heart and T3 recovered by delivering more conservative predictions — a concrete,
-measured case of autonomous agents over-fitting the evaluator they are given. Once the
-first official T1 score was handed back to the agents as an anchor, their next T1 estimate
-(68.15) landed within 0.1 of the official result (68.22). See [docs/results](docs/results/)
-for the full record.
+A higher development score did not always mean a higher test score, so check results on
+data that resembles your real use before relying on them. The second T2 heart and T3
+submissions recovered by making more conservative predictions and ended near the copy
+baseline. [docs/results](docs/results/) has every submission, the agents' own estimates and
+what these numbers can and cannot show.
 
 ## What a run looks like
 
@@ -70,7 +69,7 @@ baseline and whether the reviewer found its claimed contribution supported</summ
 | Design choice | What it buys | Where |
 |---|---|---|
 | **Sealed evaluator** — truth is mounted only into a host-side scoring sandbox | Agents cannot read, leak or overfit to held-out labels by inspection | `src/researchrelay/harness/evaluator.py` |
-| **Paired comparison against a fixed baseline** — identical seeds for candidate and baseline; on T1 a gain whose 95% interval includes zero is scored as no gain | Noise-chasing does not count as progress | task evaluators, e.g. `examples/vec/t1_score.py` |
+| **Paired comparison against a fixed baseline** — identical seeds for candidate and baseline; on T1 a gain whose 95% interval includes zero is scored as no gain | Differences within seed-to-seed variation on T1 do not count as progress | task evaluators, e.g. `examples/vec/t1_score.py` |
 | **Separated roles with independent review** — planner, workers, per-experiment reviewer, finish reviewer | Every accepted result has a second model checking source, method and claims | `src/researchrelay/harness/agents.py`, role instructions |
 | **Relay across runs** — the best reviewed result becomes the next baseline; closeout findings become task notes | Progress compounds over dozens of runs instead of restarting | baseline packages, task notes |
 | **Built to run unattended** — quota-aware account rotation, token refresh, resume after crashes or network loss | 18–36 h runs on consumer subscriptions | `src/researchrelay/harness/agents.py`, `src/researchrelay/providers/` |
@@ -94,9 +93,8 @@ papers describe them:
 
 What the combination adds:
 
-- **Acceptance is a statistical test, not a maximum.** With hundreds of scored attempts,
-  keeping the best single score mostly selects noise. Here candidate and fixed baseline are
-  scored on identical seeds in a sandbox the agents cannot read; on T1 a gain whose paired
+- **Candidates are compared on paired seeds.** Candidate and fixed baseline are scored on
+  identical seeds in a sandbox the agents cannot read; on T1 a gain whose paired
   95% interval includes zero is scored as no gain, and on T2/T3 the reviewers judge the
   paired per-seed rows.
 - **A result is accepted only after a second model reviews it** against the worker's
@@ -106,7 +104,7 @@ What the combination adds:
   18–36-hour runs build on each other. (The AI Scientist's growing idea archive is the
   nearest analogue in the papers above.)
 - **Development and hidden-test scores are reported side by side** for every official
-  submission, including the two that transferred badly.
+  submission, including the ones that transferred badly.
 - **It runs on consumer subscriptions**, rotating accounts on quota limits and resuming
   after crashes, so a single person can operate it.
 
