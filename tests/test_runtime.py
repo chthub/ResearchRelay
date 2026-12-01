@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from researchrelay.common import RelayError, load_json, write_json
-from researchrelay.providers import codex, deepseek, glm
+from researchrelay.providers import claude, codex, deepseek, glm
 from researchrelay.runtime import providers
 from researchrelay.runtime.rpc import RpcTransport
 from researchrelay.runtime.state import PiState
@@ -183,6 +183,7 @@ def provider_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(glm, "TcpRelay", FakeService)
     monkeypatch.setattr(glm, "glm_token", lambda: "synthetic-glm-secret")
     monkeypatch.setattr(deepseek, "deepseek_key", lambda: "synthetic-deepseek-secret")
+    monkeypatch.setattr(claude, "claude_key", lambda: "synthetic-claude-secret")
     monkeypatch.setattr(
         codex,
         "codex_auth",
@@ -205,7 +206,7 @@ def provider_fixture(tmp_path, monkeypatch):
     assert not FakeService.active
 
 
-@pytest.mark.parametrize("provider", ["glm-local", "deepseek", "openai-codex"])
+@pytest.mark.parametrize("provider", ["glm-local", "deepseek", "openai-codex", claude.NAME])
 @pytest.mark.parametrize("fail", [False, True])
 def test_provider_lifecycle_clears_auth_secrets_sockets_on_all_exits(
     provider_fixture, provider, fail
@@ -224,10 +225,11 @@ def test_provider_lifecycle_clears_auth_secrets_sockets_on_all_exits(
                 assert not resources.secrets
             else:
                 assert resources.refresh is None and not load_json(run / "pi-home/auth.json")
-                if provider == "deepseek":
+                if provider in {deepseek.NAME, claude.NAME}:
                     assert not resources.secrets
                     saved = load_json(run / "pi-home/models.json")["providers"][provider]
-                    assert saved["apiKey"] == deepseek.PLACEHOLDER_KEY
+                    api = claude if provider == claude.NAME else deepseek
+                    assert saved["apiKey"] == api.PLACEHOLDER_KEY
                 else:
                     assert resources.secrets == {glm.KEY_ENV: "synthetic-glm-secret"}
             if fail:

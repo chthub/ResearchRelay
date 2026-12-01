@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import http.client
+import json
 import socketserver
 import threading
 import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from .agentbox import MODEL_PORT
 from .common import load_json, utc_now, write_json
 from .host_timeouts import NETWORK_CONNECT_SECONDS
 from .netproxy import record_network
+
+if TYPE_CHECKING:
+    from .providers.claude_spend import ClaudeSpend
 
 CHUNK_SIZE = 64 * 1024
 HOP_HEADERS = {
@@ -62,11 +67,17 @@ class _Handler(BaseHTTPRequestHandler):
         # BaseHTTPRequestHandler would log the request target and parsing errors.
         pass
 
-    def _reply(self, status: int) -> None:
+    def _reply(self, status: int, error: str | None = None) -> None:
         self.send_response_only(status)
         self.send_header("Connection", "close")
-        self.send_header("Content-Length", "0")
+        body = b""
+        if error is not None:
+            body = json.dumps({"type": "error", "error": {"message": error}}).encode()
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if body:
+            self.wfile.write(body)
 
     def _forward(self) -> None:
         started = time.monotonic()
@@ -84,12 +95,14 @@ class _Handler(BaseHTTPRequestHandler):
         }
         responded = False
         upstream = None
+        spend = relay.spend
+        usage = None
         try:
             if self.headers.get("Upgrade", "").lower() == "websocket":
                 entry.update(method=self.command, http_status=426)
                 self._reply(426)
                 return
-            if self.command != "POST" or self.path != relay.path:
+            if self.command != "POST" or self.path not in relay.paths:
                 entry["http_status"] = 404
                 self._reply(404)
                 return
@@ -104,39 +117,79 @@ class _Handler(BaseHTTPRequestHandler):
                 entry["http_status"] = 400
                 self._reply(400)
                 return
-            entry["status"] = "error"
             remaining = int(lengths[0])
+            body = None
+            if spend is not None:
+                if remaining > spend.max_request_bytes:
+                    entry["http_status"] = 413
+                    self._reply(413)
+                    return
+                # A capped relay can only price its configured model from the runtime snapshot.
+                body = self.rfile.read(remaining)
+                if len(body) != remaining or not spend.matches_model(body):
+                    entry["http_status"] = 400
+                    self._reply(400, "A capped Anthropic request must match the role model.")
+                    return
+                try:
+                    reached = spend.reached()
+                except OSError:
+                    entry.update(http_status=503, reason="spend_ledger_unavailable")
+                    self._reply(503, "The local Anthropic spend ledger is unavailable.")
+                    return
+                if reached:
+                    entry.update(http_status=403, reason="spend_cap_reached")
+                    self._reply(403, "The local spend cap of this Anthropic key has been reached.")
+                    return
+            entry["status"] = "error"
             headers_to_drop = _hop_headers(self.headers.get("Connection", "")) | {
                 "authorization",
+                "x-api-key",
                 "host",
                 "content-length",
                 "expect",
             }
             upstream = relay.connect()
-            upstream.putrequest("POST", relay.path, skip_accept_encoding=True)
+            upstream.putrequest("POST", self.path, skip_accept_encoding=True)
+            if spend is not None:
+                headers_to_drop.add("accept-encoding")
+                upstream.putheader("Accept-Encoding", "identity")
             for name, value in self.headers.items():
                 if name.lower() not in headers_to_drop:
                     upstream.putheader(name, value)
-            upstream.putheader("Authorization", "Bearer " + relay.credential())
+            credential = relay.credential()
+            if relay.credential_header == "Authorization":
+                credential = "Bearer " + credential
+            upstream.putheader(relay.credential_header, credential)
             upstream.putheader("Content-Length", str(remaining))
             upstream.connect()
             # Limit TCP/TLS setup, then let Pi and the role deadline bound the stream.
             assert upstream.sock is not None
             upstream.sock.settimeout(None)
+            if spend is not None:
+                usage = spend.observe()
             upstream.endheaders()
-            while remaining:
-                chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
-                if not chunk:
-                    raise ConnectionError
-                upstream.send(chunk)
-                remaining -= len(chunk)
-                entry["bytes_up"] += len(chunk)
+            if body is not None:
+                upstream.send(body)
+                entry["bytes_up"] = len(body)
+            else:
+                while remaining:
+                    chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
+                    if not chunk:
+                        raise ConnectionError
+                    upstream.send(chunk)
+                    remaining -= len(chunk)
+                    entry["bytes_up"] += len(chunk)
 
             # Keep the sandbox request-read timeout out of the response path.
             self.connection.settimeout(None)
             with upstream.getresponse() as response:
                 responded = True
                 entry["http_status"] = response.status
+                if usage is not None:
+                    usage.start(
+                        response.status, response.getheader("Content-Type", ""),
+                        response.getheader("Content-Encoding", ""),
+                    )
                 # Use standard reason phrases. HTTPException and upstream status text may
                 # contain raw headers; never print either or pass them to the role.
                 self.send_response_only(response.status)
@@ -151,10 +204,17 @@ class _Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 if has_body:
                     while chunk := response.read1(CHUNK_SIZE):
+                        if usage is not None:
+                            usage.feed(chunk)
                         self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                         entry["bytes_down"] += len(chunk)
                     if response.length:
                         raise ConnectionError
+                if usage is not None:
+                    if not usage.finish(complete=True):
+                        entry["spend_error"] = "ledger_write_failed"
+                    usage = None
+                if has_body:
                     self.wfile.write(b"0\r\n\r\n")
             entry["status"] = "ok"
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
@@ -164,6 +224,8 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             if upstream is not None:
                 upstream.close()
+            if usage is not None and not usage.finish(complete=False):
+                entry["spend_error"] = "ledger_write_failed"
             entry["seconds"] = round(time.monotonic() - started, 3)
             record_network(relay.log_path, entry)
 
@@ -178,14 +240,19 @@ class ModelRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         socket_path: Path,
         log_path: Path,
         host: str,
-        path: str,
+        path: str | tuple[str, ...],
         credential: Callable[[], str],
+        *,
+        credential_header: Literal["Authorization", "x-api-key"] = "Authorization",
+        spend: ClaudeSpend | None = None,
     ):
         log_path.touch(exist_ok=True)
         self.log_path = log_path
         self.host = host
-        self.path = path
+        self.paths = (path,) if isinstance(path, str) else path
         self.credential = credential
+        self.credential_header = credential_header
+        self.spend = spend
         super().__init__(str(socket_path), _Handler)
         socket_path.chmod(0o600)
 

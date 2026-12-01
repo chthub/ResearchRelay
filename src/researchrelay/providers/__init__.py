@@ -54,9 +54,9 @@ def secret_files() -> Mapping[str, str]:
 
 
 def _register_builtins() -> None:
-    from . import codex, deepseek, glm
+    from . import claude, codex, deepseek, glm
 
-    for module in (codex, glm, deepseek):
+    for module in (codex, glm, deepseek, claude):
         register(module.PROVIDER)
 
 

@@ -82,6 +82,9 @@ class Provider:
     accounts: ClassVar[bool] = False
     sandbox_env: ClassVar[frozenset[str]] = frozenset()
 
+    def validate_role(self, role: str, config: dict) -> None:
+        """Validate the effective role config offline, without credentials or model calls."""
+
     def secret_files(self) -> Mapping[str, str]:
         """Host credential files (path -> label) that evidence scans search for."""
         return {}
