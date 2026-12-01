@@ -341,6 +341,8 @@ def restricted_sandbox_command(
     }
     if gpus:
         environment["PYTHONUNBUFFERED"] = "1"
+        # The sandbox has no passwd entry; PyTorch's compile cache calls getpass.getuser().
+        environment["USER"] = environment["LOGNAME"] = "agent"
         if driver_library_dir is not None:
             environment["LD_LIBRARY_PATH"] = "/opt/relay-gpu/lib"
     if proxy_socket is not None:
