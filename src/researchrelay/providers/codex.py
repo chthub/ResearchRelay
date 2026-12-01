@@ -1,15 +1,15 @@
-"""OpenAI Codex subscription accounts through Pi's OAuth login, reached via the logged proxy.
+"""OpenAI Codex subscription accounts through Pi OAuth and a host-side model relay.
 
-Only the host access token enters a role's Pi home, never the refresh token. Pi on the host
-owns OAuth refresh; this module only asks a minimal host Pi process to refresh when the access
-token cannot cover the run. Billing accounts are Pi auth files (``auth_file`` and
-``auth_fallbacks``); quota errors switch accounts run-wide.
+Pi on the host owns OAuth refresh. Billing accounts are Pi auth files (``auth_file``
+and ``auth_fallbacks``); quota errors switch accounts run-wide.
 """
 
 from __future__ import annotations
 
+import base64
 import copy
 import fcntl
+import json
 import logging
 import math
 import os
@@ -26,14 +26,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..common import RelayError, load_json, write_json
-from .base import MODEL_FIELDS, Provider, ProviderQuota, ProviderResources, snapshot_host
+from ..modelrelay import ModelRelay, route_model
+from .base import MODEL_FIELDS, Provider, ProviderQuota, ProviderResources
 
 NAME = "openai-codex"
 MODEL = "gpt-6.1-sol"
 AUTH_FILE_ENV = "RELAY_CODEX_AUTH_FILE"
 DEFAULT_AUTH_FILE = "~/.pi/agent/auth.json"
-# Pi's built-in codex transport default when a custom snapshot omits baseUrl.
-DEFAULT_URL = "https://chatgpt.com/backend-api"
+UPSTREAM_HOST = "chatgpt.com"
+BASE_PATH = "/backend-api"
+RESPONSES_PATH = BASE_PATH + "/codex/responses"
 _LOG = logging.getLogger(__name__)
 
 
@@ -45,23 +47,34 @@ def default_auth_file() -> str:
     return os.environ.get(AUTH_FILE_ENV, DEFAULT_AUTH_FILE)
 
 
-def codex_auth(valid_for_seconds: int, auth_file: str | None = None) -> dict:
-    """Only access token, never the host refresh token; no refresh requests.
-
-    Require the existing one-hour margin beyond the whole run budget.
-    """
-    path = Path(auth_file or default_auth_file()).expanduser()
+def _access_entry(path: Path) -> dict:
+    """Read host-only access credentials, without returning a refresh token."""
     if path.stat().st_mode & 0o077:
         raise RelayError("Codex auth file permissions are too broad")
     entry = load_json(path).get(NAME, {})
     if entry.get("type") != "oauth" or not entry.get("access") or not entry.get("accountId"):
         raise RelayError("No openai-codex OAuth login in the auth file")
+    return {key: entry[key] for key in ("type", "access", "accountId", "expires")}
+
+
+def codex_auth(valid_for_seconds: int, auth_file: str | None = None) -> dict:
+    """Require the existing one-hour margin beyond the whole run budget."""
+    entry = _access_entry(Path(auth_file or default_auth_file()).expanduser())
     if entry["expires"] / 1000 < time.time() + valid_for_seconds + 3600:
         raise _CodexTokenExpiry(
             "Codex access token expires too soon for this run; log in again on the host"
         )
-    fields = ("type", "access", "accountId", "expires")
-    return {NAME: {**{key: entry[key] for key in fields}, "refresh": ""}}
+    return {NAME: {**entry, "refresh": ""}}
+
+
+def _sandbox_auth(entry: dict) -> dict:
+    # Pi 1.4.0 uses atob on the middle segment and requires a refresh string for OAuth.
+    claims = {"https://api.openai.com/auth": {"chatgpt_account_id": entry["accountId"]}}
+    payload = base64.b64encode(json.dumps(claims, separators=(",", ":")).encode()).decode()
+    return {NAME: {
+        "type": "oauth", "access": f"e30.{payload.rstrip('=')}.placeholder", "refresh": "",
+        "expires": entry["expires"], "accountId": entry["accountId"],
+    }}
 
 
 def _refresh_pi_command(config: dict) -> list[str]:
@@ -283,11 +296,7 @@ class CodexProvider(Provider):
     name = NAME
     default_model = MODEL
     harness = True
-    proxied = True
     accounts = True
-
-    def endpoint_hosts(self, config: dict, models: dict) -> list[str]:
-        return [snapshot_host(config, models, DEFAULT_URL)]
 
     def acquire(
         self,
@@ -302,22 +311,29 @@ class CodexProvider(Provider):
         wait = config.get("auth_refresh_wait_seconds", 60)
         if type(wait) not in {int, float} or not math.isfinite(wait) or wait < 0:
             raise RelayError("auth_refresh_wait_seconds must be finite and nonnegative")
-        resources.auth_file = (
-            Path(config.get("auth_file") or default_auth_file()).expanduser().resolve()
-        )
+        auth_file = Path(config.get("auth_file") or default_auth_file()).expanduser().resolve()
+        resources.auth_file = auth_file
         resources.quota = codex_quota
         resources.covers = account_covers
         run_deadline = time.monotonic() + config["run_seconds"]
         entry = codex_auth_with_refresh(
-            config["run_seconds"], str(resources.auth_file), config=config,
+            config["run_seconds"], str(auth_file), config=config,
             deadline=run_deadline, on_refresh=on_refresh,
         )
         resources.refresh = _CodexAuthRefresh(
-            entry, str(resources.auth_file), run_deadline, wait, config, on_refresh
+            entry, str(auth_file), run_deadline, wait, config, on_refresh
         )
         # Register cleanup before writing: partial write failures also clear auth.
         stack.callback(write_json, auth, {}, exclusive=False)
-        write_json(auth, entry, exclusive=False)
+        write_json(auth, _sandbox_auth(entry[NAME]), exclusive=False)
+        route_model(run, NAME, BASE_PATH)
+        resources.model_socket = private / "m.sock"
+        # A quota switch relaunches the role with a new auth_file and a new relay.
+        # Within a launch, read the selected file for every request (including after refresh).
+        stack.enter_context(ModelRelay(
+            resources.model_socket, run / "logs/network.jsonl", UPSTREAM_HOST, RESPONSES_PATH,
+            lambda: _access_entry(auth_file)["access"],
+        ))
 
     def snapshot(
         self, out: Path, *, profile_dir: Path | None, model: str | None, catalog: Path | None

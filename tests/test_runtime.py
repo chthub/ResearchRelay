@@ -186,7 +186,10 @@ def provider_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(
         codex,
         "codex_auth",
-        lambda *_: {"openai-codex": {"type": "oauth", "access": "synthetic", "refresh": ""}},
+        lambda *_: {"openai-codex": {
+            "type": "oauth", "access": "synthetic", "refresh": "",
+            "accountId": "synthetic-account", "expires": 1,
+        }},
     )
     monkeypatch.setattr(providers, "network_hosts", lambda *args: None)
 
@@ -214,12 +217,19 @@ def test_provider_lifecycle_clears_auth_secrets_sockets_on_all_exits(
         with providers.provider_runtime(run, config) as resources:
             assert resources.proxy_socket is not None and resources.proxy_socket.exists()
             private = resources.proxy_socket.parent
+            assert resources.model_socket is not None and resources.model_socket.exists()
             if provider == "openai-codex":
                 entry = load_json(run / "pi-home/auth.json")[provider]
-                assert entry["access"] == "synthetic" and entry["refresh"] == ""
+                assert entry["access"].endswith(".placeholder") and entry["refresh"] == ""
+                assert not resources.secrets
             else:
-                assert resources.refresh is None
-                assert resources.secrets and not load_json(run / "pi-home/auth.json")
+                assert resources.refresh is None and not load_json(run / "pi-home/auth.json")
+                if provider == "deepseek":
+                    assert not resources.secrets
+                    saved = load_json(run / "pi-home/models.json")["providers"][provider]
+                    assert saved["apiKey"] == deepseek.PLACEHOLDER_KEY
+                else:
+                    assert resources.secrets == {glm.KEY_ENV: "synthetic-glm-secret"}
             if fail:
                 raise RuntimeError("synthetic startup/run failure")
     except RuntimeError:
@@ -396,11 +406,8 @@ def test_provider_instances_have_independent_lifetimes(provider_fixture):
     assert not one.secrets
 
 
-@pytest.mark.parametrize("provider,network", [("unknown", "none"), ("deepseek", "none")])
-def test_provider_rejects_unsupported_or_unproxied_without_loading_credentials(
-    provider_fixture, provider, network
-):
-    run, config = provider_fixture(provider=provider, network=network)
+def test_provider_rejects_unsupported_without_loading_credentials(provider_fixture):
+    run, config = provider_fixture(provider="unknown", network="none")
     with pytest.raises(RelayError):
         with providers.provider_runtime(run, config):
             pytest.fail("unreachable")
@@ -411,14 +418,11 @@ def test_defaults_and_network_hosts():
     assert providers.network_hosts({}, {}) is None
     assert providers.network_hosts({"provider": "glm-local", "network_allowlist": []}, {}) == []
     config = {"provider": "openai-codex", "model": "m", "network_allowlist": ["pypi.org"]}
-    assert providers.network_hosts(config, {"providers": {"openai-codex": {}}}) == [
-        "pypi.org",
-        "chatgpt.com",
-    ]
+    assert providers.network_hosts(config, {"providers": {"openai-codex": {}}}) == ["pypi.org"]
     config["provider"] = "deepseek"
     assert providers.network_hosts(
         config, {"providers": {"deepseek": {"baseUrl": "https://api.deepseek.com/v1"}}}
-    ) == ["pypi.org", "api.deepseek.com"]
+    ) == ["pypi.org"]
 
 
 def test_codex_auth_drops_refresh_token_and_needs_long_validity(tmp_path, monkeypatch):

@@ -51,7 +51,7 @@ def named_secrets(extra_files: Mapping[str, str] | None = None) -> list[tuple[st
             continue
         if len(value) >= 12:
             found.append((label, value.encode()))
-    # Pi OAuth logins (OAuth providers copy the access token into each role's Pi home).
+    # Scan for host Pi OAuth credentials, including in evidence from older runs.
     try:
         logins = load_json(Path(PI_AUTH_FILE).expanduser())
     except (OSError, ValueError):

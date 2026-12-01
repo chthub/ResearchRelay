@@ -13,9 +13,11 @@ from threading import Event, Thread
 
 import pytest
 
+from researchrelay.common import write_json
 from researchrelay.harness import agents
 from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, AgentError, PiAgents
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
+from researchrelay.providers import codex, deepseek
 from researchrelay.runtime import providers
 from researchrelay.runtime.providers import ProviderResources
 
@@ -50,7 +52,7 @@ def setup(tmp_path, monkeypatch):
 
     @contextmanager
     def provider(run, config, **kwargs):
-        if config.get("auth_file"):
+        if config.get("auth_file") or config["provider"] == deepseek.NAME:
             with providers.provider_runtime(run, config, **kwargs) as resources:
                 yield resources
             released.append(run)
@@ -555,7 +557,7 @@ def test_auth_failure_reloads_host_file_and_relaunches_same_native_session(
     finally:
         thread.join(timeout=11)
     assert updated.is_set()
-    assert result["auth_reloaded"] and result["refresh_hidden"]
+    assert result["account_id"] == "synthetic-account" and result["refresh_hidden"]
     assert result["session_prompts"] == 2 and runner.model_calls == 2
     prompts = [json.loads(line) for line in (work / "fake.prompts.jsonl").read_text().splitlines()]
     assert len(prompts) == len(handles) == 2
@@ -621,7 +623,9 @@ def test_quota_recovery(
     work = tmp_path / "shared/work"
     result = act(runner, work, quota_failures=failures, number=7)
     assert result["summary"] == "done" and result["refresh_hidden"]
-    assert result["auth_reloaded"] == (fallback and failures == 1)
+    assert result["account_id"] == (
+        "synthetic-alternate-account" if fallback and failures == 1 else "synthetic-account"
+    )
     assert result["session_prompts"] == failures + 1
     assert len(handles) == failures + 1 and runner.model_calls == failures + 1
     assert len({h.process.pid for h in handles}) == failures + 1
@@ -1512,6 +1516,59 @@ def test_relocated_boot_and_forwarder_with_model_socket(setup, tmp_path, monkeyp
         "/materials/host/request.jsonl"
     }
     assert runner.model_calls == 1  # fake provider event, no model IO
+
+
+@pytest.mark.parametrize("provider", [codex.NAME, deepseek.NAME])
+def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, provider):
+    make, _ = setup
+    runner = make()
+    real = "synthetic-role-only-secret"
+    refresh = "synthetic-role-only-refresh"
+    host_file = tmp_path / "host-credentials"
+    model = codex.MODEL if provider == codex.NAME else deepseek.MODEL
+    upstream = (
+        f"https://{codex.UPSTREAM_HOST}{codex.BASE_PATH}"
+        if provider == codex.NAME else deepseek.URL
+    )
+    runner.config.update(
+        provider=provider, model=model,
+        snapshot={"providers": {provider: {
+            "baseUrl": upstream, "models": [{"id": model, "baseUrl": upstream}],
+        }}},
+    )
+    if provider == codex.NAME:
+        write_json(host_file, {provider: {
+            "type": "oauth", "access": real, "refresh": refresh, "accountId": "fake-account",
+            "expires": (time.time() + 86400) * 1000,
+        }})
+        runner.config["auth_file"] = str(host_file)
+        monkeypatch.setenv("OPENAI_API_KEY", real)
+    else:
+        host_file.write_text(real)
+        host_file.chmod(0o600)
+        monkeypatch.setenv(deepseek.KEY_FILE_ENV, str(host_file))
+        monkeypatch.setenv(deepseek.KEY_ENV, real)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", real)
+
+    result = act(runner, tmp_path / "shared/work", sandbox_credential_probe=str(host_file))
+    visible = result["sandbox_credentials"]
+    assert not visible["host_file_visible"] and not visible["env_has_test_secret"]
+    serialized = json.dumps(visible)
+    assert real not in serialized and refresh not in serialized
+    assert deepseek.KEY_ENV not in visible["env"] and "DEEPSEEK_API_KEY" not in visible["env"]
+    saved = visible["models"]["providers"][provider]
+    base_url = f"http://127.0.0.1:{agents.MODEL_PORT}"
+    if provider == codex.NAME:
+        base_url += codex.BASE_PATH
+        auth = visible["auth"][provider]
+        assert auth["access"].endswith(".placeholder") and not auth["refresh"]
+        assert result["account_id"] == "fake-account"
+        assert "OPENAI_API_KEY" not in visible["env"]
+    else:
+        assert saved["apiKey"] == deepseek.PLACEHOLDER_KEY and not visible["auth"]
+    assert saved["baseUrl"] == saved["models"][0]["baseUrl"] == base_url
+    paths = json.loads(next(runner.root.glob("*-worker/host/paths.json")).read_text())["paths"]
+    assert "/run/relay-model.sock" in {entry["target"] for entry in paths}
 
 
 def _cpu_set(value):

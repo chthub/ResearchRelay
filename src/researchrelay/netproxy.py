@@ -1,7 +1,7 @@
 """Host-side logged proxy for sandboxed tools. Public hosts only; every connection recorded.
 
-The sandbox has no route of its own. Its only path out is this proxy on a Unix socket,
-so the log lists every host contacted. HTTPS is logged by host and port, plain HTTP by URL.
+The sandbox has no route of its own. Tools use this proxy on a Unix socket.
+HTTPS is logged by host and port, plain HTTP by URL.
 """
 
 from __future__ import annotations
@@ -22,6 +22,13 @@ from .host_timeouts import NETWORK_CONNECT_SECONDS
 HEADER_LIMIT = 64 * 1024
 CONNECT_TIMEOUT = NETWORK_CONNECT_SECONDS
 HOP_HEADERS = {b"connection", b"keep-alive", b"proxy-connection", b"proxy-authorization"}
+_LOG_LOCK = threading.Lock()
+
+
+def record_network(log_path: Path, entry: dict) -> None:
+    """Append a network record; model relays share the role's proxy log."""
+    with _LOG_LOCK, log_path.open("a") as handle:
+        handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
 class Blocked(Exception):
@@ -147,7 +154,7 @@ class Handler(socketserver.BaseRequestHandler):
             entry["reason"] = f"{type(error).__name__}: {error}"
         finally:
             entry["seconds"] = round(time.monotonic() - started, 3)
-            self.server.record(entry)
+            record_network(self.server.log_path, entry)
 
 
 def host_allowed(host: str, allowlist: list[str] | None) -> bool:
@@ -166,13 +173,8 @@ class LoggedProxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     def __init__(self, socket_path: Path, log_path: Path, allowlist: list[str] | None = None):
         self.allowlist = allowlist
         self.log_path = log_path
-        self._log_lock = threading.Lock()
         super().__init__(str(socket_path), Handler)
         socket_path.chmod(0o600)
-
-    def record(self, entry: dict) -> None:
-        with self._log_lock, self.log_path.open("a") as handle:
-            handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
     def __enter__(self) -> LoggedProxy:
         self.log_path.touch(exist_ok=True)

@@ -77,7 +77,7 @@ composed by a model.
 |---|---|---|---|
 | Generation (`evaluator.generate`, `finalize`) | candidate, public inputs (delivery adds `delivery_inputs`), request | no | no |
 | Scoring (`evaluator.command`) | evaluator directory, generated outputs, `private_inputs`, request | **yes** | no |
-| Research roles | public inputs, `/materials/baseline`, shared `/work` | never | logged proxy only |
+| Research roles | public inputs, `/materials/baseline`, shared `/work` | never | model socket and optional logged proxy |
 
 The scorer receives `/inputs/request/request.json` and writes `/work/result.json`. Candidate
 code never executes in the process that holds the truth: tasks that need to run candidate code
@@ -139,16 +139,17 @@ installation and global configuration untouched.
   owns one PID namespace and its shutdown, and records a closure receipt when its process tree
   is gone. The actual bind arguments and CPU set of every role launch are saved to
   `agents/<instance>/host/paths.json` for audit.
-- **Network** (`netproxy.py`, `netfwd.py`): a role sandbox has no route of its own. Its only
-  way out is a host-side proxy on a Unix socket (`network: "logged_proxy"`, the default); any
-  other setting leaves it with no network. The proxy refuses private and loopback addresses and logs every connection
-  to `logs/network.jsonl`: HTTPS by host and port, plain HTTP by URL. An optional
-  `network_allowlist` narrows egress to the listed hosts plus the provider's model endpoints
-  (`runtime/providers.py`); providers marked `proxied` must use the logged proxy.
-- **Credentials**: a role's private Pi home is mounted at `/pi`, outside the shared `/work`
-  tree. For subscription providers it holds the run's access token, never the refresh
-  token; key-based providers pass one environment variable instead. Research prompts do not
-  mention `/pi`, and evidence export redacts every known token.
+- **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`): a role sandbox has no route of
+  its own. Codex and DeepSeek reach their fixed HTTPS endpoints through a host-side model
+  relay on a Unix socket; local GLM uses its existing model socket. Tools reach public hosts
+  through a separate proxy when `network: "logged_proxy"` (the default) is enabled.
+  `network_allowlist` restricts the proxy's destinations. The proxy and credential relay
+  share the role's `logs/network.jsonl`. Model relay records include upstream host, time
+  and body byte counts, without headers or payloads.
+- **Credentials**: Codex OAuth tokens and the DeepSeek API key stay on the host. Pi gets
+  placeholders in its private `/pi` config, outside the shared `/work` tree. The relay
+  inserts the real credential when forwarding each request. Local GLM still receives its
+  gateway token in an environment variable. Evidence export redacts known tokens.
 - **Memory** (`memguard.py`): roles and evaluations share the job's memory limit. When
   anonymous and shared memory reach 90% of it, the guard stops the largest killable process
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a
@@ -166,10 +167,11 @@ installation and global configuration untouched.
   the same request in the same native session. When every account is exhausted, the
   affected roles wait for the reset time or retry every `quota_retry_seconds`; waiting counts
   against the wall-clock budget. Events record the account directory name only.
-- **Token refresh** (`providers/codex.py`): only the access token enters a role's Pi home,
-  never the refresh token. On an authentication failure the host rereads the account file and
-  restarts the role once in its native session. When the token cannot cover the remaining
-  budget, a minimal host-side Pi call (no tools, no session) refreshes it under a file lock.
+- **Token refresh** (`providers/codex.py`): the relay reads the current access token from the
+  active account file for every request. On an authentication failure the host rereads the
+  account file and restarts the role once in its native session. When the token cannot cover
+  the remaining budget, a minimal host-side Pi call (no tools, no session) refreshes it under
+  a file lock.
 - **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): a closed
   or interrupted run continues in a *new* directory; the source is never modified. Sessions,
   request history, evaluations and budgets are carried over. Evaluations are reused only when

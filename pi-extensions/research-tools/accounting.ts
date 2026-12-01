@@ -11,7 +11,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  */
 export function installAccounting(
   pi: ExtensionAPI, instance_id: string, supplied?: typeof OpenAIStream,
-  provider: "glm-local" | "openai-codex" = "glm-local",
+  provider: "glm-local" | "openai-codex" | "deepseek" = "glm-local",
 ): void {
   // Pi bundles map root extension imports, not every pi-ai subpath. Resolve the
   // version-locked, readonly runtime file explicitly with native Node 22 ESM

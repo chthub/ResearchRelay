@@ -1,9 +1,4 @@
-"""DeepSeek's public API through the logged proxy, with one model from Pi's bundled catalog.
-
-The snapshot copies one catalog entry and names the key variable, which only the host
-controller sets (Pi's built-in provider would otherwise read DEEPSEEK_API_KEY). Not wired
-into harness roles: it has no provider-attempt accounting there.
-"""
+"""DeepSeek's public API through a host-side model relay and Pi's bundled catalog."""
 
 from __future__ import annotations
 
@@ -14,11 +9,15 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from ..common import RelayError, load_json, write_json
-from .base import MODEL_FIELDS, Provider, ProviderResources, secret_line, snapshot_host
+from ..modelrelay import ModelRelay, route_model
+from .base import MODEL_FIELDS, Provider, ProviderResources, secret_line
 
 NAME = "deepseek"
 MODEL = "deepseek-flash"
-URL = "https://api.deepseek.com"
+UPSTREAM_HOST = "api.deepseek.com"
+URL = f"https://{UPSTREAM_HOST}"
+COMPLETIONS_PATH = "/chat/completions"
+PLACEHOLDER_KEY = "model-relay-placeholder"
 API = "openai-completions"
 KEY_ENV = "RELAY_DEEPSEEK_API_KEY"
 KEY_FILE_ENV = "RELAY_DEEPSEEK_KEY_FILE"
@@ -78,14 +77,10 @@ def snapshot(catalog: Path, output: Path, model_id: str = MODEL) -> dict:
 class DeepSeekProvider(Provider):
     name = NAME
     default_model = MODEL
-    proxied = True
-    sandbox_env = frozenset({KEY_ENV})
+    harness = True
 
     def secret_files(self) -> Mapping[str, str]:
         return {key_file(): "DEEPSEEK_API_KEY"}
-
-    def endpoint_hosts(self, config: dict, models: dict) -> list[str]:
-        return [snapshot_host(config, models)]
 
     def acquire(
         self,
@@ -96,7 +91,13 @@ class DeepSeekProvider(Provider):
         resources: ProviderResources,
         on_refresh: Callable[[str, bool], None] | None,
     ) -> None:
-        resources.secrets[KEY_ENV] = deepseek_key()
+        key = deepseek_key()
+        route_model(run, NAME, api_key=PLACEHOLDER_KEY)
+        resources.model_socket = private / "m.sock"
+        stack.enter_context(ModelRelay(
+            resources.model_socket, run / "logs/network.jsonl", UPSTREAM_HOST, COMPLETIONS_PATH,
+            lambda: key,
+        ))
 
     def snapshot(
         self, out: Path, *, profile_dir: Path | None, model: str | None, catalog: Path | None

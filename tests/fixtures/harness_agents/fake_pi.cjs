@@ -152,10 +152,22 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
       session_directory:sessionDirectory, session_id:sessionId, session_file:explicitSession,
       session_prompts:sessionPrompts,
       ...(questionAnswer===undefined ? {} : {answer:questionAnswer})};
-    if (request.auth_failure || request.quota_failures) {
-      const auth = JSON.parse(fs.readFileSync('/pi/auth.json', 'utf8'))['openai-codex'];
-      response.auth_reloaded = auth.access === 'synthetic-new-access';
-      response.refresh_hidden = auth.refresh === '';
+    if (request.auth_failure || request.quota_failures || request.sandbox_credential_probe) {
+      const auth = JSON.parse(fs.readFileSync('/pi/auth.json', 'utf8'));
+      if (auth['openai-codex']) {
+        const oauth = auth['openai-codex'];
+        const claims = JSON.parse(atob(oauth.access.split('.')[1]));
+        response.account_id = claims['https://api.openai.com/auth'].chatgpt_account_id;
+        response.refresh_hidden = oauth.refresh === '';
+      }
+      if (request.sandbox_credential_probe) {
+        response.sandbox_credentials = {
+          auth, models: JSON.parse(fs.readFileSync('/pi/models.json', 'utf8')),
+          env: Object.keys(process.env),
+          env_has_test_secret: Object.values(process.env).some(v => v.includes('synthetic-role-only-')),
+          host_file_visible: fs.existsSync(request.sandbox_credential_probe),
+        };
+      }
     }
     if (request.inspect) {
       response.system_prompt = fs.readFileSync('/task.md','utf8');
