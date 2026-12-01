@@ -60,7 +60,7 @@ const client = new RpcClient({
   env: {
     ...Object.fromEntries(Object.keys(process.env).map(key => [key, ''])),
     PATH:process.env.PATH, HOME:directory, PI_CODING_AGENT_DIR:directory,
-    PI_OFFLINE:'1', PI_TELEMETRY:'0',
+    PI_OFFLINE:'1',
   },
   args:['--no-session','--offline','--no-extensions','--no-mcp','--no-skills',
     '--no-prompt-templates','--no-themes','--no-context-files','--no-builtin-tools',

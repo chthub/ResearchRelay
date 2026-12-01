@@ -113,7 +113,7 @@ def test_deepseek_snapshot_rejects_other_endpoints(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "model", [None, "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"]
+    "model", [None, "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2"]
 )
 def test_anthropic_snapshot_without_credentials(tmp_path, monkeypatch, model):
     if not claude.CATALOG.is_file():
@@ -138,29 +138,6 @@ def test_anthropic_snapshot_without_credentials(tmp_path, monkeypatch, model):
             "models": [descriptor],
         }
     }
-
-
-def test_anthropic_fable_5_2_snapshot_requires_a_catalog_entry(tmp_path):
-    if not claude.CATALOG.is_file():
-        pytest.skip("Pi Anthropic catalog missing")
-    model_id = "claude-fable-5-2"
-    key = f"chat:{model_id}"
-    entries = load_json(claude.CATALOG)[claude.API]
-    catalog = claude.CATALOG
-    output = tmp_path / "fable.json"
-    if key not in entries:
-        with pytest.raises(RelayError, match=f"{model_id}.*missing"):
-            claude.snapshot(catalog, output, model_id)
-        # Exercise selection of the new ID without assuming a future vendor descriptor.
-        catalog = tmp_path / "synthetic-catalog.json"
-        entries[key] = {
-            "id": model_id, "type": "chat", "provider": claude.NAME,
-            "api": claude.API, "baseUrl": claude.URL,
-        }
-        write_json(catalog, {claude.API: entries})
-    assert claude.snapshot(catalog, output, model_id)["model"] == model_id
-    (saved,) = load_json(output)["providers"][claude.NAME]["models"]
-    assert saved == {k: v for k, v in entries[key].items() if k != "provider"}
 
 
 def test_anthropic_snapshot_rejects_other_endpoints(tmp_path):

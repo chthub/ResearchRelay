@@ -1,4 +1,4 @@
-"""Synthetic Pi 1.4.0 protocol/process tests. No model or scientific program calls."""
+"""Synthetic Pi 1.7.0 protocol/process tests. No model or scientific program calls."""
 
 import io
 import json

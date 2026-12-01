@@ -317,7 +317,6 @@ def restricted_sandbox_command(
         "TMPDIR": "/tmp",
         "CUDA_VISIBLE_DEVICES": "",
         "PI_CODING_AGENT_DIR": "/pi",
-        "PI_TELEMETRY": "0",
         "PI_SKIP_VERSION_CHECK": "1",
     }
     if proxy_socket is not None:

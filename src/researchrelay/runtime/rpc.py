@@ -1,4 +1,4 @@
-"""Pi 1.4.0 JSONL transport: bytes, correlation and bounded nonblocking pipe I/O.
+"""Pi 1.7.0 JSONL transport: bytes, correlation and bounded nonblocking pipe I/O.
 
 LF is the only delimiter. Raw stdout (including invalid records and EOF tails) is
 archived before parsing by default. Compact archival is an explicit opt-in;

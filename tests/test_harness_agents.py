@@ -1639,16 +1639,20 @@ def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("model", "thinking", "effort"),
-    [(claude.MODEL, "off", None), ("claude-fable-5-1", "minimal", "low")]
+    ("model", "thinking", "effort", "fallback_model"),
+    [
+        (claude.MODEL, "off", None, None),
+        ("claude-fable-5-1", "minimal", "low", None),
+        ("claude-fable-5-2", "minimal", "low", "claude-opus-5"),
+    ]
     + [
-        (model, level, level)
+        (model, level, level, None)
         for model in (claude.MODEL, "claude-opus-5-5", "claude-fable-5-1")
         for level in ("low", "medium", "high", "xhigh", "max")
     ],
 )
 def test_anthropic_planner_streams_through_relay_and_records_usage(
-    tmp_path, monkeypatch, model, thinking, effort
+    tmp_path, monkeypatch, model, thinking, effort, fallback_model
 ):
     key_file = tmp_path / "anthropic-key"
     key = "synthetic-anthropic-role-key"
@@ -1664,8 +1668,8 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
     received = []
     frames = [
         ("message_start", {"message": {
-            "id": "msg_test", "role": "assistant", "model": model, "content": [],
-            "usage": {"input_tokens": 10, "output_tokens": 0},
+            "id": "msg_test", "role": "assistant", "model": fallback_model or model,
+            "content": [], "usage": {"input_tokens": 10, "output_tokens": 0},
         }}),
         ("content_block_start", {"index": 0, "content_block": {"type": "text", "text": "OK"}}),
         ("content_block_stop", {"index": 0}),
@@ -1739,6 +1743,9 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
     else:
         assert body["thinking"]["type"] == "adaptive"
         assert body["messages"][-1]["output_config"]["effort"] == effort
+    if fallback_model:
+        assert body["fallbacks"] == [{"model": fallback_model}]
+        assert "server-side-fallback-2026-07-01" in headers["anthropic-beta"]
     logs = runner.root / "planner/logs"
     (relay,) = request_records(logs / "network.jsonl")
     assert relay["transport"] == "model_relay" and relay["http_status"] == 200
@@ -1754,8 +1761,14 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
     assert (call["provider"], call["model"]) == (claude.NAME, model)
     assert call["usage"]["totalTokens"] == 12
     cost = descriptor["cost"]
-    assert call["cost"]["total"] == pytest.approx((10 * cost["input"] + 2 * cost["output"]) / 1e6)
     (spend,) = request_records(ledger)
+    if fallback_model:
+        (fallback,) = descriptor["compat"]["allowedFallbackModels"]
+        assert messages[-1]["responseModel"] == fallback["model"] == fallback_model
+        assert spend["response_model"] == call["data"]["response_model"] == fallback_model
+        cost = fallback["cost"]
+    assert call["prices"] == cost
+    assert call["cost"]["total"] == pytest.approx((10 * cost["input"] + 2 * cost["output"]) / 1e6)
     assert spend["usd"] == pytest.approx(call["cost"]["total"])
     assert spend["input_tokens"] == 10 and spend["output_tokens"] == 2
     assert all(key not in path.read_text() for path in logs.iterdir() if path.is_file())

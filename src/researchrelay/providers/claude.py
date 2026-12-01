@@ -16,7 +16,7 @@ NAME = "anthropic"
 MODEL = "claude-haiku-5-5"
 UPSTREAM_HOST = "api.anthropic.com"
 URL = f"https://{UPSTREAM_HOST}"
-# Pi 1.4.0 calls beta.messages.create, not the SDK's token-count endpoint.
+# Pi 1.7.0 calls beta.messages.create, not the SDK's token-count endpoint.
 MESSAGES_PATH = "/v1/messages?beta=true"
 PLACEHOLDER_KEY = "model-relay-placeholder"
 API = "anthropic-messages"

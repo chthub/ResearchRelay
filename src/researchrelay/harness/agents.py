@@ -731,7 +731,6 @@ class PiAgents:
                 "defaultTools": config["default_tools"],
                 **({"compaction": config["compaction"]} if "compaction" in config else {}),
                 "cacheWarming": "off",
-                "enableInstallTelemetry": False,
                 "enableAnalytics": False,
                 "retry": {
                     "enabled": True,
