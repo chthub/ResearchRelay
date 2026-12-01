@@ -70,6 +70,7 @@ def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(ru
         (claude.MODEL, ("off", "low", "medium", "high", "xhigh", "max")),
         ("claude-opus-5-5", ("low", "medium", "high", "xhigh", "max")),
         ("claude-fable-5-1", ("minimal", "low", "medium", "high", "xhigh", "max")),
+        ("claude-fable-5-2", ("minimal", "low", "medium", "high", "xhigh", "max")),
     ],
 )
 @pytest.mark.parametrize("thinking", ["off", "minimal", "low", "medium", "high", "xhigh", "max"])

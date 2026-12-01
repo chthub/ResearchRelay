@@ -145,7 +145,10 @@ cp config/harness-runtime.example.json runtime.json   # set snapshot, runtime_en
 
 To use Claude instead, set the runtime's `provider` to `anthropic` and its `model` to
 `claude-haiku-5-5`. Generate the snapshot with
-`researchrelay model-snapshot --provider anthropic --out models.json`.
+`researchrelay model-snapshot --provider anthropic --out models.json`. To use a different
+Claude model, pass `--model` (for example, `--model claude-fable-5-2`) and set the same
+model in the runtime. Fable 5.2 supports `minimal`, `low`, `medium`, `high`, `xhigh`,
+and `max` thinking.
 Set `RELAY_CLAUDE_KEY_FILE` to a private file containing your Anthropic API key, or use
 `~/.config/anthropic/api-key`. The key stays on the host.
 

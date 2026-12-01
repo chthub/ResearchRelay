@@ -1,9 +1,10 @@
-// Pi 1.4 native SDK prompt preparation/projection only: never agent.prompt/model IO.
+// Pi 1.7.0 native SDK prompt preparation/projection only: never agent.prompt/model IO.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {Type} from 'typebox';
 const [root, modules, output] = process.argv.slice(2);
 let modelCalls = 0, networkCalls = 0;
 globalThis.fetch = () => { ++networkCalls; throw Error('Network forbidden in native prompt probe'); };
@@ -34,7 +35,7 @@ const loader = new api.DefaultResourceLoader({cwd, agentDir, settingsManager,
     pi.registerTool({name:'prompt_probe', label:'Prompt probe',description:'Never executed.',
       promptSnippet:'Native extension summary survives the harness projection.',
       promptGuidelines:['Use prompt_probe only in this offline prompt inspection.'],
-      parameters:ai.Type.Object({}), async execute() { throw Error('Not executed'); }});
+      parameters:Type.Object({}), async execute() { throw Error('Not executed'); }});
   }],
   appendSystemPrompt:[readFileSync(join(root,'config/harness-roles/common.md'),'utf8')+'\n\n'+
     readFileSync(join(root,'config/harness-roles/worker.md'),'utf8')],
@@ -93,7 +94,7 @@ writeFileSync(join(output,'after.txt'), ai.getSystemMessageText(after)+'\n');
 // A runtime tool change must retain newly generated summaries/rules and declarations too.
 extensionAPI.registerTool({name:'late_probe',label:'Late probe',description:'Never executed.',
   promptSnippet:'Late native tool summary.',promptGuidelines:['Keep late_probe guidance.'],
-  parameters:ai.Type.Object({}),async execute(){throw Error('Not executed');}});
+  parameters:Type.Object({}),async execute(){throw Error('Not executed');}});
 session.agent.state.messages = messages;
 const updates = await session._prepareRun({messageType:'user',prompt:'Inspect updated tools only.'});
 const updatedMessages = [...messages,...updates];

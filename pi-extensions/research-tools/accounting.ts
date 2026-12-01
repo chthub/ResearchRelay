@@ -42,11 +42,16 @@ export function installAccounting(
       const finish = (outcome: "success" | "failed" | "aborted", result?: AssistantMessage) => {
         if (completed) return;
         completed = true;
+        const fallback = model.compat && "allowedFallbackModels" in model.compat
+          ? model.compat.allowedFallbackModels?.find(entry =>
+            entry.provider === model.provider && entry.model === result?.responseModel)
+          : undefined;
         pi.appendEntry("research_model_call", {
           phase: "end", instance_id, call_id, kind, outcome,
           provider: model.provider, model: model.id,
           usage: result?.usage ?? null, cost: result?.usage?.cost ?? null,
-          prices: model.cost, price_source: "runtime_snapshot", usage_source: "provider_result",
+          ...(fallback && { response_model: fallback.model }),
+          prices: fallback?.cost ?? model.cost, price_source: "runtime_snapshot", usage_source: "provider_result",
         });
       };
       return lazyStream(model, async () => delegate(model as any, context, options), {

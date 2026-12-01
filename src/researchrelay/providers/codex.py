@@ -68,7 +68,7 @@ def codex_auth(valid_for_seconds: int, auth_file: str | None = None) -> dict:
 
 
 def _sandbox_auth(entry: dict) -> dict:
-    # Pi 1.4.0 uses atob on the middle segment and requires a refresh string for OAuth.
+    # Pi 1.7.0 uses atob on the middle segment and requires a refresh string for OAuth.
     claims = {"https://api.openai.com/auth": {"chatgpt_account_id": entry["accountId"]}}
     payload = base64.b64encode(json.dumps(claims, separators=(",", ":")).encode()).decode()
     return {NAME: {

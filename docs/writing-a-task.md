@@ -227,8 +227,8 @@ The built-in providers show the range:
 
   For a local spend cap, set `RELAY_CLAUDE_SPEND_LIMIT_USD` to a positive amount
   (for example, `100`). Leave it unset for no cap and no ledger. The relay records
-  Anthropic's reported tokens at the request model's snapshot prices, including pricing tiers,
-  in the host-only `RELAY_CLAUDE_SPEND_FILE` (default: `<key file>.spend.jsonl`).
+  Anthropic's reported tokens at the snapshot prices, including pricing tiers and the
+  price of a configured fallback model if it answered the request, in the host-only `RELAY_CLAUDE_SPEND_FILE` (default: `<key file>.spend.jsonl`).
   Use the same ledger and cap across runs that share the key. Print the recorded USD total
   with the same environment settings:
 

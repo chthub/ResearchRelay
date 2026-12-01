@@ -58,22 +58,28 @@ def _open_append(path: Path) -> TextIO:
     return os.fdopen(fd, "a", encoding="utf-8")
 
 
+def _price_table(cost: dict) -> list[tuple[int, dict[str, Decimal]]]:
+    def rates(entry: dict) -> dict[str, Decimal]:
+        return {rate: _amount(entry[rate]) for rate in TOKEN_RATES.values()}
+
+    tiers = sorted(cost.get("tiers", []), key=lambda tier: tier["inputTokensAbove"], reverse=True)
+    # The base rate matches any nonnegative input token count.
+    return [(tier["inputTokensAbove"], rates(tier)) for tier in tiers] + [(-1, rates(cost))]
+
+
 class ClaudeSpend:
     # Anthropic's Messages request limit, also in Pi's Claude model catalog.
     max_request_bytes = 32 * 1024 * 1024
 
-    def __init__(self, limit: Decimal, path: Path, model: str, cost: dict):
+    def __init__(self, limit: Decimal, path: Path, model: str, descriptor: dict):
         self.limit, self.path, self.model = limit, path, model
         self.failed = False
-        self.rates = {rate: _amount(cost[rate]) for rate in TOKEN_RATES.values()}
-        self.tiers = sorted(
-            (
-                (tier["inputTokensAbove"], {rate: _amount(tier[rate]) for rate in self.rates})
-                for tier in cost.get("tiers", [])
-            ),
-            key=lambda pair: pair[0],
-            reverse=True,
-        )
+        self.rates = _price_table(descriptor["cost"])
+        self.fallback_rates = {
+            fallback["model"]: _price_table(fallback["cost"])
+            for fallback in (descriptor.get("compat") or {}).get("allowedFallbackModels", [])
+            if fallback["provider"] == NAME
+        }
         # Check that the ledger can be opened for appending before any request is sent.
         _open_append(path).close()
 
@@ -92,11 +98,10 @@ class ClaudeSpend:
         except JSON_ERRORS:
             return False
 
-    def price(self, tokens: dict[str, int], long_cache_write: int) -> Decimal:
+    def price(self, tokens: dict[str, int], long_cache_write: int, response_model: str) -> Decimal:
         input_tokens = sum(tokens.get(key, 0) for key in TOKEN_RATES if key != "output_tokens")
-        rates = next(
-            (rates for threshold, rates in self.tiers if input_tokens > threshold), self.rates
-        )
+        table = self.fallback_rates.get(response_model, self.rates)
+        rates = next(rates for threshold, rates in table if input_tokens > threshold)
         total = sum(tokens.get(key, 0) * rates[rate] for key, rate in TOKEN_RATES.items())
         # Pi prices 1-hour cache writes at twice the input rate.
         total += long_cache_write * (2 * rates["input"] - rates["cacheWrite"])
@@ -131,7 +136,7 @@ def configured_spend(run: Path, model: str | None) -> ClaudeSpend | None:
             raise ValueError
         models = load_json(run / "pi-home/models.json")["providers"][NAME]["models"]
         (descriptor,) = [entry for entry in models if entry["id"] == model]
-        return ClaudeSpend(limit, ledger_path(), model, descriptor["cost"])
+        return ClaudeSpend(limit, ledger_path(), model, descriptor)
     except (KeyError, ValueError, TypeError):
         raise RelayError(
             "The Anthropic spend cap needs prices for the role model in its snapshot"
@@ -152,6 +157,7 @@ class ResponseUsage:
         self.data: list[bytearray] = []
         self.tokens: dict[str, int] = {}
         self.long_cache_write = 0
+        self.response_model = spend.model
 
     def start(self, status: int, content_type: str, encoding: str) -> None:
         if not 200 <= status < 300:
@@ -174,11 +180,19 @@ class ResponseUsage:
             if cache.get("ephemeral_1h_input_tokens") is not None:
                 self.long_cache_write = _token_count(cache["ephemeral_1h_input_tokens"])
 
+    def _message(self, message: object) -> None:
+        if not isinstance(message, dict):
+            raise ValueError
+        model = message.get("model")
+        if isinstance(model, str) and model in self.spend.fallback_rates:
+            self.response_model = model
+        self._update(message["usage"])
+
     def _event(self, data: bytes) -> None:
         event = json.loads(data)
         kind = event["type"]
         if kind == "message_start":
-            self._update(event["message"]["usage"])
+            self._message(event["message"])
         elif kind == "message_delta" and event.get("usage") is not None:
             # Anthropic deltas contain cumulative counts, not increments.
             self._update(event["usage"])
@@ -214,13 +228,15 @@ class ResponseUsage:
             else:
                 try:
                     if not self.stream:
-                        self._update(json.loads(self.buffer)["usage"])
+                        self._message(json.loads(self.buffer))
                     if (
                         not {"input_tokens", "output_tokens"} <= self.tokens.keys()
                         or self.long_cache_write > self.tokens.get("cache_creation_input_tokens", 0)
                     ):
                         raise ValueError
-                    amount = float(self.spend.price(self.tokens, self.long_cache_write))
+                    amount = float(
+                        self.spend.price(self.tokens, self.long_cache_write, self.response_model)
+                    )
                     if not math.isfinite(amount):
                         raise ValueError
                     usd = amount
@@ -232,6 +248,8 @@ class ResponseUsage:
             **{key: self.tokens.get(key, missing) for key in TOKEN_RATES},
             "usd": usd,
         }
+        if self.response_model != self.spend.model:
+            row["response_model"] = self.response_model
         if self.reason is not None:
             row["reason"] = self.reason
         return self.spend.append(row)
