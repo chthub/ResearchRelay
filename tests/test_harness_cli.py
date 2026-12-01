@@ -7,6 +7,7 @@ import pytest
 
 from researchrelay.common import RelayError
 from researchrelay.harness import cli
+from researchrelay.providers import claude
 
 EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
 
@@ -61,6 +62,41 @@ def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(ru
     assert "Worker repair retries | 1 per assumption" in plan
     assert cli.runtime_config(runtime)[0]["max_worker_retries"] == 1
     assert cli.runtime_config(runtime)[0]["memory_guard"] is True
+
+
+@pytest.mark.parametrize(
+    ("model", "supported"),
+    [
+        (claude.MODEL, ("off", "low", "medium", "high", "xhigh", "max")),
+        ("claude-opus-5-5", ("low", "medium", "high", "xhigh", "max")),
+        ("claude-fable-5-1", ("minimal", "low", "medium", "high", "xhigh", "max")),
+    ],
+)
+@pytest.mark.parametrize("thinking", ["off", "minimal", "low", "medium", "high", "xhigh", "max"])
+def test_offline_commands_validate_anthropic_thinking(runtime, model, supported, thinking):
+    if not claude.CATALOG.is_file():
+        pytest.skip("Pi Anthropic catalog missing")
+    config = json.loads(runtime.read_text())
+    snapshot = runtime.parent / "planner.json"
+    claude.snapshot(claude.CATALOG, snapshot, model)
+    config["roles"] = {
+        "planner": {"provider": claude.NAME, "model": model, "models": snapshot.name,
+                    "thinking": thinking},
+    }
+    runtime.write_text(json.dumps(config))
+
+    for command in ("check", "prepare"):
+        args = cli.parser().parse_args([command, "--task", str(EXAMPLE), "--runtime", str(runtime)])
+        if thinking not in supported:
+            with pytest.raises(RelayError, match=f"planner: {model} does not support.*{thinking}"):
+                cli.dispatch(args)
+        else:
+            result = cli.dispatch(args)
+            if command == "prepare":
+                assert f"| planner | anthropic/{model}; {thinking};" in result["plan"]
+                assert "| worker | openai-codex/example-model;" in result["plan"]
+            else:
+                assert result["model_calls"] == 0
 
 
 @pytest.mark.parametrize("mode", [None, "rolling", "invalid"])

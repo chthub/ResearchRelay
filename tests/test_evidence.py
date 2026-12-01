@@ -152,6 +152,15 @@ def test_deepseek_key_file_is_a_scanned_secret():
     assert deepseek.key_file() in evidence.secret_files()
 
 
+def test_anthropic_key_file_is_a_scanned_secret(tmp_path, monkeypatch):
+    from researchrelay import evidence
+    from researchrelay.providers import claude
+
+    key_file = str(tmp_path / "claude-key")
+    monkeypatch.setenv(claude.KEY_FILE_ENV, key_file)
+    assert evidence.secret_files()[key_file] == "ANTHROPIC_API_KEY"
+
+
 def test_package_checks_task_reached_the_system_prompt(tmp_path):
     run = agent_run(tmp_path)
     (run / "task.md").write_text("# Task\nPredict E9.5.\n")

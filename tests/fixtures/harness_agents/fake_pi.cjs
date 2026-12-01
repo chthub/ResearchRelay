@@ -1,4 +1,4 @@
-// Fake native Pi JSONL process. No package imports, network, real credentials or LLM.
+// Fake native Pi JSONL process with an optional loopback relay probe. No real credentials or LLM.
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -83,6 +83,18 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     }
     const call_id = 'call_' + (++used);
     entry('research_model_call', {phase:'start',call_id});
+    if (request.model_relay_probe) {
+      const provider = JSON.parse(fs.readFileSync('/pi/models.json', 'utf8')).providers[config.provider];
+      const headers = config.provider === 'anthropic'
+        ? {'x-api-key':provider.apiKey, 'anthropic-version':'2023-06-01'}
+        : {'authorization':'Bearer ' + provider.apiKey};
+      const upstream = await fetch(provider.baseUrl + request.model_relay_probe, {
+        method:'POST', headers:{...headers, 'content-type':'application/json'},
+        body:JSON.stringify({model:config.model}),
+      });
+      if (!upstream.ok) throw Error('Fake relay probe failed: ' + upstream.status);
+      await upstream.arrayBuffer();
+    }
     entry('research_model_call', {phase:'end',call_id,outcome:i===0 && request.attempts>1?'failed':'success',
       ...(request.usage_on_entry ? {provider:config.provider,model:config.model,usage:request.synthetic_usage,
         cost:request.synthetic_usage.cost,price_source:'runtime_snapshot',prices:{input:1,output:5,cacheRead:0.05,cacheWrite:1.25}} : {})});

@@ -189,6 +189,7 @@ interface (`providers/base.py`):
 | `proxied` | the endpoint is reached only through the logged proxy |
 | `accounts` | `auth_file` / `auth_fallbacks` name switchable billing accounts |
 | `sandbox_env` | credential variable names the provider may pass into a role sandbox |
+| `validate_role(role, config)` | offline validation of the effective role configuration |
 | `secret_files()` | host credential files that evidence scans must search for |
 | `endpoint_hosts(config, models)` | hosts the proxy must allow for model traffic |
 | `acquire(stack, run, private, config, resources, on_refresh)` | fill `ProviderResources` for one role instance, registering every cleanup on `stack` first |
@@ -200,7 +201,7 @@ a usage-limit error into a reset time), `auth_file` and `covers` (whether an acc
 serve until a deadline). The core handles account switching and waiting generically through
 these hooks.
 
-The three built-in providers show the range:
+The built-in providers show the range:
 
 - [`glm.py`](../src/researchrelay/providers/glm.py) (~100 lines): a local OpenAI-compatible
   endpoint on host loopback, relayed into the sandbox over a Unix socket. The token is read
@@ -211,6 +212,34 @@ The three built-in providers show the range:
 - [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API reached through the
   same host-side relay. Set `RELAY_DEEPSEEK_KEY_FILE` to the private file holding the API key.
   Role sandboxes get a placeholder key.
+- [`claude.py`](../src/researchrelay/providers/claude.py): Anthropic's Messages API. Use
+  `provider: "anthropic"` and generate the snapshot with
+  `researchrelay model-snapshot --provider anthropic --out models.json`.
+  The default is `claude-haiku-5-5`; use `--model` with any Anthropic chat model ID in your
+  installed Pi catalog. To use Claude only for the planner, set `roles.planner.provider`,
+  `roles.planner.model`, `roles.planner.snapshot` and `roles.planner.thinking`; the other roles
+  can inherit the runtime defaults.
+  Put the API key on one line in a private file (`chmod 600`). Set `RELAY_CLAUDE_KEY_FILE`
+  to that path, or use `~/.config/anthropic/api-key`. The relay supplies `x-api-key` on the
+  host; the role sees a placeholder. `harness prepare` and `harness check --runtime` report
+  thinking levels unsupported by the role's Claude snapshot (for example, `minimal` on
+  Haiku 5.5 or `off` on Opus 5.5).
+
+  For a local spend cap, set `RELAY_CLAUDE_SPEND_LIMIT_USD` to a positive amount
+  (for example, `100`). Leave it unset for no cap and no ledger. The relay records
+  Anthropic's reported tokens at the request model's snapshot prices, including pricing tiers,
+  in the host-only `RELAY_CLAUDE_SPEND_FILE` (default: `<key file>.spend.jsonl`).
+  Use the same ledger and cap across runs that share the key. Print the recorded USD total
+  with the same environment settings:
+
+  ```bash
+  .venv/bin/python -m researchrelay.providers.claude_spend
+  ```
+
+  Once the recorded total reaches the limit, the relay refuses new requests. In-flight
+  requests can finish, and their cost can take the total over the limit. Requests with
+  unreadable usage are logged as `usd: null` and do not count toward the total. The cap
+  only tracks usage through relays configured to use this ledger.
 
 Register a new provider by adding it to `_register_builtins` in `providers/__init__.py`, or
 by calling `providers.register(MyProvider())` before the CLI runs.

@@ -74,7 +74,7 @@ baseline and whether the reviewer found its claimed contribution supported</summ
 | **Relay across runs** — the best reviewed result becomes the next baseline; closeout findings become task notes | Progress compounds over dozens of runs instead of restarting | baseline packages, task notes |
 | **Built to run unattended** — quota-aware account rotation, token refresh, resume after crashes or network loss | 18–36 h runs on consumer subscriptions | `src/researchrelay/harness/agents.py`, `src/researchrelay/providers/` |
 | **Task-agnostic core** — a task is inputs + evaluator + role instructions | Same engine ran three different biology tasks; a toy task is included | `examples/toy`, `examples/vec` |
-| **Sandboxed and auditable** — bubblewrap isolation, host-only Codex and DeepSeek credentials, logged network traffic, redacted evidence export | Results can be verified by a third party | `src/researchrelay/agentbox.py`, `modelrelay.py`, `netproxy.py`, `evidence.py` |
+| **Sandboxed and auditable** — bubblewrap isolation, host-only Codex, DeepSeek and Anthropic credentials, logged network traffic, redacted evidence export | Results can be verified by a third party | `src/researchrelay/agentbox.py`, `modelrelay.py`, `netproxy.py`, `evidence.py` |
 | **Cost accounting** — tokens and API-equivalent cost per role, experiment and model | You know what each idea cost | `pi-extensions/`, `src/researchrelay/harness/plugins/generic.py` |
 
 ## How it compares
@@ -143,6 +143,12 @@ cp config/harness-runtime.example.json runtime.json   # set snapshot, runtime_en
 .venv/bin/python -m researchrelay.dashboard --runs-dir runs
 ```
 
+To use Claude instead, set the runtime's `provider` to `anthropic` and its `model` to
+`claude-haiku-5-5`. Generate the snapshot with
+`researchrelay model-snapshot --provider anthropic --out models.json`.
+Set `RELAY_CLAUDE_KEY_FILE` to a private file containing your Anthropic API key, or use
+`~/.config/anthropic/api-key`. The key stays on the host.
+
 To launch in the background from a sealed package tied to a source commit, freeze it with
 the local template: `researchrelay harness freeze --template-dir examples/local ...`
 ([details](examples/local/)). On a Slurm cluster use [`examples/slurm`](examples/slurm/)
@@ -161,7 +167,7 @@ instead. `examples/vec` contains the runtime configurations used in the challeng
 | Path | Contents |
 |---|---|
 | `src/researchrelay/harness` | run engine: roles, scheduling, evaluator, delivery, resume, events |
-| `src/researchrelay/providers` | model providers for agent roles: OpenAI Codex subscription, DeepSeek API and local GLM |
+| `src/researchrelay/providers` | model providers for agent roles: OpenAI Codex subscription, DeepSeek API, Anthropic Claude API and local GLM |
 | `src/researchrelay/dashboard` | live run dashboard |
 | `examples/toy` | minimal task: write your own task from here |
 | `examples/vec` | the Virtual Embryo Challenge task bundle (T1–T3) |

@@ -11,12 +11,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  */
 export function installAccounting(
   pi: ExtensionAPI, instance_id: string, supplied?: typeof OpenAIStream,
-  provider: "glm-local" | "openai-codex" | "deepseek" = "glm-local",
+  provider: "glm-local" | "openai-codex" | "deepseek" | "anthropic" = "glm-local",
 ): void {
   // Pi bundles map root extension imports, not every pi-ai subpath. Resolve the
   // version-locked, readonly runtime file explicitly with native Node 22 ESM
   // require support; never search the candidate workspace or a host fallback.
-  const api = provider === "openai-codex" ? "openai-codex-responses" : "openai-completions";
+  const api = provider === "openai-codex" ? "openai-codex-responses"
+    : provider === "anthropic" ? "anthropic-messages" : "openai-completions";
   const delegate: typeof OpenAIStream = supplied ?? createRequire(
     "/opt/pi/node_modules/@earendil-works/pi-ai/package.json"
   )(`/opt/pi/node_modules/@earendil-works/pi-ai/dist/api/${api}.js`).streamSimple;

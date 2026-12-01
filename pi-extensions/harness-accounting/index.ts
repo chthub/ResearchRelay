@@ -15,7 +15,7 @@ type Budget = { max_calls: number; deadline_ms: number };
 export function install(
   pi: ExtensionAPI,
   config: {
-    instance_id: string; provider: "openai-codex" | "glm-local" | "deepseek"; model: string; role?: string;
+    instance_id: string; provider: NonNullable<Parameters<typeof installAccounting>[3]>; model: string; role?: string;
   },
   readBudget: () => Budget,
   delegate?: Parameters<typeof installAccounting>[2],

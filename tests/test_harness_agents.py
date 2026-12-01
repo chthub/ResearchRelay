@@ -1,5 +1,6 @@
 """Real namespace + fake Pi JSONL acceptance; no real model or credentials."""
 
+import http.client
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
 
@@ -17,7 +19,8 @@ from researchrelay.common import write_json
 from researchrelay.harness import agents
 from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, AgentError, PiAgents
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
-from researchrelay.providers import codex, deepseek
+from researchrelay.modelrelay import ModelRelay
+from researchrelay.providers import claude, claude_spend, codex, deepseek
 from researchrelay.runtime import providers
 from researchrelay.runtime.providers import ProviderResources
 
@@ -52,7 +55,7 @@ def setup(tmp_path, monkeypatch):
 
     @contextmanager
     def provider(run, config, **kwargs):
-        if config.get("auth_file") or config["provider"] == deepseek.NAME:
+        if config.get("auth_file") or config["provider"] in {deepseek.NAME, claude.NAME}:
             with providers.provider_runtime(run, config, **kwargs) as resources:
                 yield resources
             released.append(run)
@@ -1518,18 +1521,15 @@ def test_relocated_boot_and_forwarder_with_model_socket(setup, tmp_path, monkeyp
     assert runner.model_calls == 1  # fake provider event, no model IO
 
 
-@pytest.mark.parametrize("provider", [codex.NAME, deepseek.NAME])
-def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, provider):
+@pytest.mark.parametrize("api", [codex, deepseek, claude], ids=lambda api: api.NAME)
+def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, api):
     make, _ = setup
     runner = make()
     real = "synthetic-role-only-secret"
     refresh = "synthetic-role-only-refresh"
     host_file = tmp_path / "host-credentials"
-    model = codex.MODEL if provider == codex.NAME else deepseek.MODEL
-    upstream = (
-        f"https://{codex.UPSTREAM_HOST}{codex.BASE_PATH}"
-        if provider == codex.NAME else deepseek.URL
-    )
+    provider, model = api.NAME, api.MODEL
+    upstream = f"https://{codex.UPSTREAM_HOST}{codex.BASE_PATH}" if api is codex else api.URL
     runner.config.update(
         provider=provider, model=model,
         snapshot={"providers": {provider: {
@@ -1546,16 +1546,16 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
     else:
         host_file.write_text(real)
         host_file.chmod(0o600)
-        monkeypatch.setenv(deepseek.KEY_FILE_ENV, str(host_file))
-        monkeypatch.setenv(deepseek.KEY_ENV, real)
-        monkeypatch.setenv("DEEPSEEK_API_KEY", real)
+        vendor_env = "ANTHROPIC_API_KEY" if api is claude else "DEEPSEEK_API_KEY"
+        monkeypatch.setenv(api.KEY_FILE_ENV, str(host_file))
+        monkeypatch.setenv(api.KEY_ENV, real)
+        monkeypatch.setenv(vendor_env, real)
 
     result = act(runner, tmp_path / "shared/work", sandbox_credential_probe=str(host_file))
     visible = result["sandbox_credentials"]
     assert not visible["host_file_visible"] and not visible["env_has_test_secret"]
     serialized = json.dumps(visible)
     assert real not in serialized and refresh not in serialized
-    assert deepseek.KEY_ENV not in visible["env"] and "DEEPSEEK_API_KEY" not in visible["env"]
     saved = visible["models"]["providers"][provider]
     base_url = f"http://127.0.0.1:{agents.MODEL_PORT}"
     if provider == codex.NAME:
@@ -1565,10 +1565,200 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
         assert result["account_id"] == "fake-account"
         assert "OPENAI_API_KEY" not in visible["env"]
     else:
-        assert saved["apiKey"] == deepseek.PLACEHOLDER_KEY and not visible["auth"]
+        assert saved["apiKey"] == api.PLACEHOLDER_KEY and not visible["auth"]
+        assert not {api.KEY_ENV, api.KEY_FILE_ENV, vendor_env}.intersection(visible["env"])
     assert saved["baseUrl"] == saved["models"][0]["baseUrl"] == base_url
     paths = json.loads(next(runner.root.glob("*-worker/host/paths.json")).read_text())["paths"]
     assert "/run/relay-model.sock" in {entry["target"] for entry in paths}
+
+
+def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch):
+    make, _ = setup
+    runner = make(budget=4)
+    opus = "claude-opus-5-5"
+    for api in (claude, deepseek):
+        key_file = tmp_path / f"{api.NAME}-key"
+        key_file.write_text(f"synthetic-{api.NAME}-key\n")
+        key_file.chmod(0o600)
+        monkeypatch.setenv(api.KEY_FILE_ENV, str(key_file))
+    ledger = tmp_path / "mixed-spend.jsonl"
+    monkeypatch.setenv(claude_spend.LIMIT_ENV, "1")
+    monkeypatch.setenv(claude_spend.FILE_ENV, str(ledger))
+    planner_snapshot, default_snapshot = tmp_path / "planner.json", tmp_path / "default.json"
+    claude.snapshot(claude.CATALOG, planner_snapshot, opus)
+    # Use only bundled DeepSeek model metadata; production evidence scans are not needed here.
+    entry = json.loads(deepseek.CATALOG.read_text())[deepseek.API][f"chat:{deepseek.MODEL}"]
+    write_json(default_snapshot, {"providers": {deepseek.NAME: {
+        "baseUrl": deepseek.URL, "api": deepseek.API, "models": [entry],
+    }}})
+    runner.config.update(
+        provider=deepseek.NAME, model=deepseek.MODEL, snapshot=str(default_snapshot),
+        network_allowlist=[],
+        roles={"planner": {
+            "provider": claude.NAME, "model": opus, "models": str(planner_snapshot),
+        }},
+    )
+    received = []
+    payload = b'{"usage":{"input_tokens":10,"output_tokens":2}}'
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append((
+                self.path, body["model"], self.headers["x-api-key"], self.headers["authorization"],
+            ))
+            self.send_response_only(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
+        worker = Thread(target=upstream.serve_forever)
+        worker.start()
+        try:
+            def connect(relay):
+                assert relay.host in {claude.UPSTREAM_HOST, deepseek.UPSTREAM_HOST}
+                return http.client.HTTPConnection("127.0.0.1", upstream.server_port, timeout=5)
+
+            monkeypatch.setattr(ModelRelay, "connect", connect)
+            for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
+                target = claude.MESSAGES_PATH if role == "planner" else deepseek.COMPLETIONS_PATH
+                act(runner, tmp_path / "shared" / role, role, model_relay_probe=target)
+        finally:
+            upstream.shutdown()
+            worker.join()
+
+    assert runner.model_calls == 4
+    assert received == [
+        (claude.MESSAGES_PATH, opus, "synthetic-anthropic-key", None),
+        *[(deepseek.COMPLETIONS_PATH, deepseek.MODEL, None, "Bearer synthetic-deepseek-key")] * 3,
+    ]
+    (spend,) = request_records(ledger)
+    assert spend["model"] == opus and spend["usd"] == pytest.approx(0.00008)
+
+
+@pytest.mark.parametrize(
+    ("model", "thinking", "effort"),
+    [(claude.MODEL, "off", None), ("claude-fable-5-1", "minimal", "low")]
+    + [
+        (model, level, level)
+        for model in (claude.MODEL, "claude-opus-5-5", "claude-fable-5-1")
+        for level in ("low", "medium", "high", "xhigh", "max")
+    ],
+)
+def test_anthropic_planner_streams_through_relay_and_records_usage(
+    tmp_path, monkeypatch, model, thinking, effort
+):
+    key_file = tmp_path / "anthropic-key"
+    key = "synthetic-anthropic-role-key"
+    key_file.write_text(key + "\n")
+    key_file.chmod(0o600)
+    monkeypatch.setenv(claude.KEY_FILE_ENV, str(key_file))
+    ledger = tmp_path / "spend.jsonl"
+    monkeypatch.setenv(claude_spend.LIMIT_ENV, "100")
+    monkeypatch.setenv(claude_spend.FILE_ENV, str(ledger))
+    snapshot = tmp_path / "claude.json"
+    claude.snapshot(claude.CATALOG, snapshot, model)
+    (descriptor,) = json.loads(snapshot.read_text())["providers"][claude.NAME]["models"]
+    received = []
+    frames = [
+        ("message_start", {"message": {
+            "id": "msg_test", "role": "assistant", "model": model, "content": [],
+            "usage": {"input_tokens": 10, "output_tokens": 0},
+        }}),
+        ("content_block_start", {"index": 0, "content_block": {"type": "text", "text": "OK"}}),
+        ("content_block_stop", {"index": 0}),
+        ("message_delta", {"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}}),
+        ("message_stop", {}),
+    ]
+    payload = "".join(
+        f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n" for kind, data in frames
+    ).encode()
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append((self.path, dict(self.headers.items()), body))
+            self.send_response_only(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
+        worker = Thread(target=upstream.serve_forever)
+        worker.start()
+        try:
+            def connect(relay):
+                assert relay.host == claude.UPSTREAM_HOST
+                return http.client.HTTPConnection("127.0.0.1", upstream.server_port, timeout=5)
+
+            monkeypatch.setattr(ModelRelay, "connect", connect)
+            deadline = time.monotonic() + 30
+            runner = PiAgents(
+                tmp_path / "run/agents",
+                config={
+                    "provider": claude.NAME, "model": model, "thinking": thinking,
+                    "snapshot": str(snapshot), "default_tools": [], "network_allowlist": [],
+                    "memory_guard": False,
+                },
+                runtime_env=Path(sys.prefix), node_modules=PROJECT / "node_modules",
+                cpus=1, deadline=deadline, max_model_calls=1,
+            )
+            workspace = tmp_path / "run/work/planner"
+            workspace.mkdir(parents=True)
+            reservation = runner._claim("planner", deadline)
+            try:
+                session = runner._launch(
+                    "planner", workspace, (), (str(workspace), ()), deadline, reservation,
+                    mode="plan",
+                )
+                runner._prepare_session(session, deadline)
+                runner._command(
+                    session, {"type": "prompt", "message": "Reply exactly OK, with no tools."},
+                    deadline, settle=True,
+                )
+            finally:
+                runner._release(reservation)
+                runner.close()
+        finally:
+            upstream.shutdown()
+            worker.join()
+
+    assert runner.model_calls == 1
+    ((target, raw_headers, body),) = received
+    headers = {name.lower(): value for name, value in raw_headers.items()}
+    assert target == "/v1/messages?beta=true"
+    assert headers["x-api-key"] == key and "authorization" not in headers
+    assert headers["anthropic-version"] == "2023-06-01" and headers["anthropic-beta"]
+    assert body["model"] == model and body["stream"] is True
+    if effort is None:
+        assert body["thinking"]["type"] == "disabled"
+        assert all("output_config" not in message for message in body["messages"])
+    else:
+        assert body["thinking"]["type"] == "adaptive"
+        assert body["messages"][-1]["output_config"]["effort"] == effort
+    logs = runner.root / "planner/logs"
+    (relay,) = request_records(logs / "network.jsonl")
+    assert relay["transport"] == "model_relay" and relay["http_status"] == 200
+    messages = [
+        event["message"] for event in request_records(logs / "trajectory.jsonl")
+        if event["type"] == "message_end" and event["message"]["role"] == "assistant"
+    ]
+    assert messages[-1]["content"] == [{"type": "text", "text": "OK"}]
+    (call,) = [
+        event for event in request_records(runner.root.parent / "events.jsonl")
+        if event["type"] == "model_request" and event["data"]["phase"] == "end"
+    ]
+    assert (call["provider"], call["model"]) == (claude.NAME, model)
+    assert call["usage"]["totalTokens"] == 12
+    cost = descriptor["cost"]
+    assert call["cost"]["total"] == pytest.approx((10 * cost["input"] + 2 * cost["output"]) / 1e6)
+    (spend,) = request_records(ledger)
+    assert spend["usd"] == pytest.approx(call["cost"]["total"])
+    assert spend["input_tokens"] == 10 and spend["output_tokens"] == 2
+    assert all(key not in path.read_text() for path in logs.iterdir() if path.is_file())
 
 
 def _cpu_set(value):

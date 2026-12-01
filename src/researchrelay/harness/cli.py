@@ -128,6 +128,14 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         raise RelayError("Runtime cpus exceeds the current allocation")
     if limits.max_workers > cpus:
         raise RelayError("max_workers cannot exceed the total CPU budget")
+    for role in ROLES:
+        overrides = config.get("roles", {}).get(role, {})
+        effective = config | overrides
+        if "models" in overrides and "snapshot" not in overrides:
+            effective.pop("snapshot", None)
+        role_provider = providers.find(effective["provider"])
+        if role_provider is not None:
+            role_provider.validate_role(role, effective)
     return config, limits
 
 
