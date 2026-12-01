@@ -144,20 +144,21 @@ def restricted_sandbox_command(
     node_modules: Path | None = None,
     writable_workspace: bool = False,
     cpus: int = 1,
-    info_fd: int,
-    block_fd: int,
+    info_fd: int | None = None,
+    block_fd: int | None = None,
     model_socket: Path | None = None,
     proxy_socket: Path | None = None,
     lock_pi_config: bool = False,
     extra_ro: tuple[tuple[Path, str], ...] = (),
     shared_workspace: Path | None = None,
     pi_session_dir: Path | None = None,
+    gpus: tuple[tuple[str, int], ...] = (),
+    driver_library_dir: Path | None = None,
 ) -> list[str]:
-    """Credential-free/network-isolated CPU sandbox.
+    """Network-isolated sandbox with host-selected mounts and argv.
 
-    No fallback. Caller passes only approved argv/mounts; command is never taken
-    from model text. bwrap info/block fds let the host pin PID namespace before
-    untrusted code runs. Only the exact socket inodes are mounted, not their parents.
+    CPU roles use bwrap info/block fds to pin the PID namespace before executing.
+    GPU jobs are supervised by their backend and never receive Pi or network sockets.
     """
     bwrap = shutil.which("bwrap")
     if not bwrap:
@@ -169,8 +170,12 @@ def restricted_sandbox_command(
         raise RelayError("CPU request exceeds the current allocation")
     if not command or not command[0].startswith("/") or any("\0" in arg for arg in command):
         raise RelayError("A fixed absolute sandbox command is required")
-    if min(info_fd, block_fd) < 3 or info_fd == block_fd:
+    if not (gpus and info_fd is None and block_fd is None) and (
+        info_fd is None or block_fd is None or min(info_fd, block_fd) < 3 or info_fd == block_fd
+    ):
         raise RelayError("Host bootstrap descriptors are invalid")
+    if gpus and any((pi_home, model_socket, proxy_socket)):
+        raise RelayError("GPU jobs cannot receive Pi profiles or network sockets")
     work_fd = root_fd(workspace)
     os.close(work_fd)
     runtime = runtime_env.resolve(strict=True)  # Host-selected shared env symlink is intentional.
@@ -207,6 +212,21 @@ def restricted_sandbox_command(
         "/proc",
         "--dev",
         "/dev",
+    ]
+    if gpus:
+        devices = [f"/dev/nvidia{minor}" for _, minor in gpus]
+        devices += ["/dev/nvidiactl", "/dev/nvidia-uvm"]
+        if Path("/dev/nvidia-uvm-tools").exists():
+            devices.append("/dev/nvidia-uvm-tools")
+        for device in devices:
+            if not stat.S_ISCHR(Path(device).stat().st_mode):
+                raise RelayError(f"GPU device is not a character device: {device}")
+            args += ["--dev-bind", device, device]
+        # CUDA initialization reads /sys: without it cuInit returns 304 (NVIDIA driver 580).
+        args += ["--ro-bind", "/sys", "/sys"]
+        if driver_library_dir is not None:
+            args += ["--ro-bind", str(driver_library_dir), "/opt/relay-gpu/lib"]
+    args += [
         "--tmpfs",
         "/tmp",
         "--tmpfs",
@@ -310,15 +330,19 @@ def restricted_sandbox_command(
                 args += ["--ro-bind", source, source]
     environment = {
         "PATH": "/opt/venv/bin:/opt/node/bin:/usr/bin:/bin:/opt/relay/bin",
-        # Pi roles keep their home in /work (LSP state lives there).
-        "HOME": work_target + "/home" if pi_home is not None else "/home/agent",
+        # Pi roles and their GPU jobs keep their home in /work.
+        "HOME": work_target + "/home" if pi_home is not None or gpus else "/home/agent",
         "LANG": "C.UTF-8",
         "PYTHONNOUSERSITE": "1",
         "TMPDIR": "/tmp",
-        "CUDA_VISIBLE_DEVICES": "",
+        "CUDA_VISIBLE_DEVICES": ",".join(uuid for uuid, _ in gpus),
         "PI_CODING_AGENT_DIR": "/pi",
         "PI_SKIP_VERSION_CHECK": "1",
     }
+    if gpus:
+        environment["PYTHONUNBUFFERED"] = "1"
+        if driver_library_dir is not None:
+            environment["LD_LIBRARY_PATH"] = "/opt/relay-gpu/lib"
     if proxy_socket is not None:
         # Node's built-in fetch (Pi extensions) honours the proxy variables only when asked.
         for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
@@ -339,11 +363,7 @@ def restricted_sandbox_command(
         work_target,
         "--remount-ro",
         "/",
-        "--info-fd",
-        str(info_fd),
-        "--block-fd",
-        str(block_fd),
-        "--",
-        *command,
     ]
-    return args
+    if info_fd is not None and block_fd is not None:
+        args += ["--info-fd", str(info_fd), "--block-fd", str(block_fd)]
+    return [*args, "--", *command]

@@ -219,9 +219,7 @@ def offline_package(tmp_path, monkeypatch):
 
     def run(command, *args, **kwargs):
         calls.append(command)
-        if command[0] == "sbatch":
-            assert command[1] == "--test-only"
-            return subprocess.CompletedProcess(command, 0, "test-only accepted\n", "")
+        assert command[0] != "sbatch", "freeze checks must be offline"
         return original(command, *args, **kwargs)
 
     monkeypatch.setattr(package.subprocess, "run", run)
@@ -284,7 +282,7 @@ def test_freeze_cli_real_shell_startup_and_seal(offline_package):
         {"field": "planner", "old": 500000, "new": 250000},
         {"field": "worker", "old": 500000, "new": 210000},
     ]
-    assert all(command[1] == "--test-only" for command in calls if command[0] == "sbatch")
+    assert not any(command[0] == "sbatch" for command in calls)
     # Restore only this test's temporary tree so pytest can remove it.
     for path in [out, *out.rglob("*")]:
         path.chmod(0o700 if path.is_dir() else 0o600)
@@ -381,8 +379,8 @@ def test_validation_failure_keeps_logs_unsealed(tmp_path, monkeypatch):
     checks = package.template_checks(template, {"script": tmp_path / "job.sbatch"})
     with pytest.raises(RelayError, match="not sealed"):
         package.validate(tmp_path, checks)
-    assert len(read_json(tmp_path / "validation/checks.json")["checks"]) == 3
-    assert (tmp_path / "validation/sbatch-test-only.log").read_text() == "failed"
+    assert len(read_json(tmp_path / "validation/checks.json")["checks"]) == 2
+    assert (tmp_path / "validation/startup-check.log").read_text() == "failed"
 
 
 def test_inherit_slurm_settings(tmp_path):

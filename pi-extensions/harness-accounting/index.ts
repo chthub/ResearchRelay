@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installAccounting } from "../research-tools/accounting.ts";
+import { installGpu } from "./gpu.ts";
 import { installQuestions } from "./questions.ts";
 
 export const RESEARCH_AGENT_PREAMBLE = "You are a research agent working in an isolated workspace. You carry out your assigned role by reading files, running commands, editing code and writing files.";
@@ -15,7 +16,7 @@ type Budget = { max_calls: number; deadline_ms: number };
 export function install(
   pi: ExtensionAPI,
   config: {
-    instance_id: string; provider: NonNullable<Parameters<typeof installAccounting>[3]>; model: string; role?: string;
+    instance_id: string; provider: NonNullable<Parameters<typeof installAccounting>[3]>; model: string; role?: string; gpu_tools?: boolean;
   },
   readBudget: () => Budget,
   delegate?: Parameters<typeof installAccounting>[2],
@@ -44,6 +45,7 @@ export function install(
   });
   installAccounting(api, config.instance_id, delegate, config.provider);
   installQuestions(pi, config);
+  installGpu(pi, config);
   // Work on the native request sections, including later tool/prompt patches.
   // Preserve native text byte-for-byte except the one host-only environment guideline.
   pi.on("context_with_system", (event) => ({

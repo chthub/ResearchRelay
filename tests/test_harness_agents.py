@@ -18,6 +18,7 @@ import pytest
 from researchrelay.common import write_json
 from researchrelay.harness import agents
 from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, AgentError, PiAgents
+from researchrelay.harness.gpu_backends import JobSpec, JobStatus
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
 from researchrelay.modelrelay import ModelRelay
 from researchrelay.providers import claude, claude_spend, codex, deepseek
@@ -39,6 +40,7 @@ def setup(tmp_path, monkeypatch):
         (prompts / f"{role}.md").write_text(f"You are {role}")
     for relative in (
         "pi-extensions/harness-accounting/index.ts",
+        "pi-extensions/harness-accounting/gpu.ts",
         "pi-extensions/harness-accounting/questions.ts",
         "pi-extensions/research-tools/accounting.ts",
         "src/researchrelay/netfwd.py",
@@ -81,10 +83,10 @@ def setup(tmp_path, monkeypatch):
     }
     runners = []
 
-    def make(budget=20, seconds=30, cpus=1, max_workers=1):
+    def make(budget=20, seconds=30, cpus=1, max_workers=1, gpu=None):
         runner = PiAgents(
             tmp_path / f"roles-{len(runners)}",
-            config={**config, "max_workers": max_workers},
+            config={**config, "max_workers": max_workers, **({"gpu": gpu} if gpu else {})},
             runtime_env=Path(sys.prefix),
             node_modules=modules,
             cpus=cpus,
@@ -142,6 +144,55 @@ def act(runner, workspace, role="worker", on_question=None, **extra):
         deadline=time.monotonic() + 15,
         on_question=on_question,
     )
+
+
+def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch):
+    class Backend:
+        poll_seconds = 0.2
+        ticks = 0
+        jobs: dict[str, JobSpec] = {}
+        cancelled: list[str] = []
+
+        def submit(self, spec):
+            launch = json.loads((spec.directory / "launch.json").read_text())
+            assert launch["command"][-3:] == ["/work/worker_reviewer1/gpu-check.py", "x y", ";"]
+            assert all(not target.startswith("/materials/host") for _, target in launch["mounts"])
+            self.jobs[spec.directory.name] = spec
+            return spec.directory.name
+
+        def poll(self, handles):
+            self.ticks += 1
+            if self.ticks == 1:
+                return {handle: JobStatus("running") for handle in handles}
+            results = {}
+            for handle in handles:
+                if self.jobs[handle] == next(iter(self.jobs.values())):
+                    self.jobs[handle].stdout.write_text("42\n")
+                    results[handle] = JobStatus("succeeded", 0)
+            return results
+
+        def cancel(self, handle):
+            self.cancelled.append(handle)
+            return JobStatus("cancelled")
+
+    backend = Backend()
+    monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _: backend)
+    make, _ = setup
+    runner = make(gpu={
+        "backend": "local", "roles": ["worker"], "max_gpus_per_job": 1,
+        "max_minutes_per_job": 2, "max_running_jobs_per_experiment": 1,
+        "max_jobs_per_experiment": 2, "max_gpu_hours": 1,
+        "local": {"cpus_per_gpu": 1, "memory_per_gpu": "1G"},
+    })
+    workspace = runner.root.parent / "work/worker_reviewer1"
+    assert "run_gpu" in runner._config("worker")["default_tools"]
+    assert "run_gpu" not in runner._config("experiment_reviewer")["default_tools"]
+    assert act(runner, workspace, number=1, fake="gpu")["gpu_output"] == "42\n"
+    assert runner.model_calls == 1
+    records = [json.loads(p.read_text()) for p in (workspace / "gpu-jobs").glob("*/record.json")]
+    assert sorted(record["state"] for record in records) == ["cancelled", "succeeded"]
+    assert all(record["script_sha256"] for record in records)
+    assert len(backend.cancelled) <= 1  # The second job might still be in the host queue.
 
 
 def test_prompt_response_and_readonly_mounts(setup, tmp_path):

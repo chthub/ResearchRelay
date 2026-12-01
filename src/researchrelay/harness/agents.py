@@ -32,6 +32,8 @@ from ..runtime.providers import ProviderQuota, ProviderResources, provider_runti
 from .contracts import Principal, decode, digest
 from .evaluator import EvaluatorRunner, check_outputs
 from .events import emit
+from .gpu import GPUJobs
+from .gpu_config import TOOLS as GPU_TOOLS
 from .pi_launch import install_pi_home_extras, pi_args, read_only_mounts
 from .requests import HOST_FIELDS, append_request
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
@@ -120,6 +122,7 @@ class _Session:
     prompt: str = ""
     questions: deque[dict] = field(default_factory=deque)
     question_ends: dict[str, bool] = field(default_factory=dict)
+    gpu_requests: deque[dict] = field(default_factory=deque)
 
 
 QUOTA_RESTART_NOTE = (
@@ -208,6 +211,10 @@ class PiAgents:
             )
         if evaluator is not None:
             evaluator.memory_poll = self._memory_events
+        self.gpu = (
+            GPUJobs(self.root.parent, config["gpu"], runtime_env) if "gpu" in config else None
+        )
+        self.gpu_shutdown_pending = False
 
     def _memory_events(self) -> None:
         """Drain once across polling threads; only the affected live role receives steer."""
@@ -425,7 +432,8 @@ class PiAgents:
         if role == "worker":
             tools = list(value["default_tools"])
             incremental = tools and all(tool.startswith(("+", "-")) for tool in tools)
-            tools.append("+ask_planner" if incremental else "ask_planner")
+            names = ("ask_planner", *GPU_TOOLS) if self.gpu is not None else ("ask_planner",)
+            tools.extend(f"+{name}" if incremental else name for name in names)
             value["default_tools"] = tools
         return value
 
@@ -568,6 +576,41 @@ class PiAgents:
                 with self._condition:
                     self._question_order.append((data["instance_id"], data["call_id"]))
                     self._condition.notify_all()
+            elif entry.get("customType") == "harness_gpu_request" and (
+                self.gpu is not None and session.role == "worker"
+            ):
+                session.gpu_requests.append(data)
+
+    def _answer_gpu(self, session: _Session, request: dict, deadline: float) -> None:
+        assert self.gpu is not None
+        reply = {"call_id": request["call_id"]}
+        try:
+            experiment = self._experiment(session)
+            args = request.get("args")
+            if type(experiment) is not int or not isinstance(args, dict):
+                raise RelayError("GPU tools require an assigned experiment and object arguments")
+            name = request.get("name")
+            if name == "run_gpu":
+                context = session.handle.context
+                mounts = tuple(
+                    m for m in context.mounts if m.target != "/materials/host/request.jsonl"
+                )
+                result = self.gpu.submit(experiment, context.workspace, mounts, args)
+            elif name == "gpu_status":
+                result = self.gpu.status(experiment, args, deadline=deadline)
+            elif name == "gpu_cancel":
+                result = self.gpu.cancel(experiment, args)
+            else:
+                raise RelayError("Unknown GPU tool")
+            reply["result"] = result
+        except (RelayError, OSError) as error:
+            reply["error"] = str(error)
+        result = self._command(
+            session, {"type": "prompt", "message": "/__harness_gpu_reply " + json.dumps(reply)},
+            deadline,
+        )
+        if (result or {}).get("data", {}).get("disposition") != "handled":
+            raise AgentError("Worker did not handle the GPU tool reply")
 
     def _answer_question(self, session: _Session, question: dict, deadline: float) -> None:
         key = (question["instance_id"], question["call_id"])
@@ -623,7 +666,7 @@ class PiAgents:
         ticket = session.handle.send(command)
         if command.get("type") in {"prompt", "steer", "follow_up"} and not command.get(
             "message", ""
-        ).startswith("/__harness_ready "):
+        ).startswith(("/__harness_ready ", "/__harness_gpu_reply ")):
             emit(
                 self.root.parent,
                 "host_message",
@@ -652,6 +695,8 @@ class PiAgents:
             observation = self._poll(session)
             if settle and session.role == "worker" and session.questions:
                 self._answer_question(session, session.questions.popleft(), deadline)
+            if settle and session.gpu_requests:
+                self._answer_gpu(session, session.gpu_requests.popleft(), deadline)
             if ticket.error or (ticket.response and not ticket.response.get("success")):
                 raise AgentError("Pi rejected the host command")
             if (
@@ -757,6 +802,7 @@ class PiAgents:
                 "instance_id": instance,
                 "role": role,
                 **{key: config[key] for key in ("provider", "model")},
+                **({"gpu_tools": True} if self.gpu is not None and role == "worker" else {}),
             },
         )
         # Only the task request is mounted; role/budget records remain host-private.
@@ -1086,6 +1132,16 @@ class PiAgents:
             },
             deadline,
         )
+        if self.gpu is not None and session.role == "worker":
+            commands = self._command(session, {"type": "get_commands"}, deadline)
+            if not any(
+                item.get("name") == "__harness_gpu_reply"
+                and item.get("source") == "extension"
+                and item.get("sourceInfo", {}).get("path")
+                == "/opt/harness/harness-accounting/index.ts"
+                for item in (commands or {}).get("data", {}).get("commands", [])
+            ):
+                raise AgentError("Pi GPU reply command is unavailable")
 
     def _shutdown(self, session: _Session) -> None:
         with session.closing:
@@ -1132,6 +1188,8 @@ class PiAgents:
         pending_workers = len(request.get("running_experiments", [])) + len(
             request.get("queued_experiments", [])
         )
+        experiment = request.get("number") if role == "worker" else None
+        worker_submitted = False
         reservation = self._claim(role, effective, pending_workers=pending_workers or None)
         try:
             workspace = workspace.absolute()
@@ -1154,6 +1212,8 @@ class PiAgents:
             if role == "worker":
                 (workspace / "output").mkdir(exist_ok=True)
             mounts = self._mounts(inputs, materials)
+            if self.gpu is not None and type(experiment) is int:
+                mounts += self.gpu.recovery_mounts(experiment)
             signature = (str(workspace), tuple((str(m.source), m.target) for m in mounts))
             resume_worker = (
                 role == "worker"
@@ -1332,12 +1392,20 @@ class PiAgents:
                         'unresolved assumptions"}.'
                     )
                 if session.interrupted:
-                    message = (
-                        "The job was interrupted, and all background commands running at the time "
-                        "were terminated; their results will not arrive. Check the existing files "
-                        "in your working directory for completeness, then continue the current "
-                        "assignment.\n\n" + message
-                    )
+                    if self.gpu is not None and role == "worker":
+                        message = (
+                            "The run was interrupted. Background shell commands were terminated. "
+                            "Use gpu_status to check any GPU jobs from this experiment. Check your "
+                            "files for completeness before continuing the assignment.\n\n" + message
+                        )
+                    else:
+                        message = (
+                            "The job was interrupted, and all background commands running at "
+                            "the time were terminated; their results will not arrive. Check the "
+                            "existing files in your working directory for completeness, then "
+                            "continue the current "
+                            "assignment.\n\n" + message
+                        )
                 provider_retried = False
                 quota_retried = False
                 if account_restart:
@@ -1535,20 +1603,42 @@ class PiAgents:
                             self._planner = session
                     else:
                         self._shutdown(session)
+                    worker_submitted = role == "worker"
                     return value
                 raise AssertionError("unreachable")
             except BaseException:
                 self._shutdown(session)
                 raise
         finally:
-            if not scoped:
-                self._release(reservation)
+            try:
+                if type(experiment) is int:
+                    self.cancel_gpu_experiment(
+                        experiment,
+                        "worker submitted result" if worker_submitted else "worker stopped",
+                    )
+            finally:
+                if not scoped:
+                    self._release(reservation)
+
+    def cancel_gpu_experiment(self, experiment: int, reason: str) -> None:
+        if self.gpu is not None:
+            self.gpu.cancel_experiment(experiment, reason)
+
+    def restore_gpu(self, source: Path) -> None:
+        if self.gpu is not None:
+            self.gpu.restore(source)
 
     def close(self) -> None:
         with self._condition:
             self._closed = True
             self._condition.notify_all()
         errors = []
+        gpu_error = None
+        if self.gpu is not None:
+            try:
+                self.gpu.close()
+            except Exception as error:
+                gpu_error = error
         while True:
             with self._lock:
                 sessions = list(self._sessions)
@@ -1571,5 +1661,8 @@ class PiAgents:
             self._guard = None
         if self._evaluator is not None:
             self._evaluator.memory_poll = lambda: None
+        self.gpu_shutdown_pending = gpu_error is not None and not errors
         if errors:
             raise AgentError("Failed to close a role sandbox") from errors[0]
+        if gpu_error is not None:
+            raise AgentError(f"GPU shutdown was not confirmed: {gpu_error}") from gpu_error

@@ -80,6 +80,34 @@ the planner session with the experiment number and original assignment, then wri
 answer back into the pending tool call. Questions are queued in arrival order. Each is
 delivered only after the previous tool call has completed (`PiAgents._answer_question`).
 
+### Worker GPU jobs
+
+An optional runtime `gpu` section adds `run_gpu`, `gpu_status` and `gpu_cancel` to
+workers only. The Pi extension appends a tool request; the host answers the pending
+call through a native command, outside model accounting. Admission creates a record
+and returns a job ID; a run-wide background manager submits and tracks the job through
+`GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
+Slurm submits one single-node job per request and groups active jobs into one status
+query no more often than every 15 s. The local backend queues work until the current
+run's GPUs are free.
+
+On the compute node, `harness/gpu_runner.py` resolves `CUDA_VISIBLE_DEVICES` against the
+UUIDs and indices that `nvidia-smi` reports inside the job. It maps each UUID to its
+physical device minor using `/proc/driver/nvidia/gpus/*/information`. It uses the existing
+`agentbox.py` builder with the worker's writable experiment directory, read-only shared
+`/work`, public materials and `/opt/venv`. The job gets only its GPU device nodes,
+NVIDIA control/UVM nodes, a read-only `/sys` (CUDA needs it to initialize) and a
+`CUDA_VISIBLE_DEVICES` selection. It has no Pi profile, provider socket, network or
+evaluator-only inputs.
+
+Worker submission, experiment shutdown and run shutdown cancel unfinished jobs. On
+resume, the manager reattaches to jobs by saved handle and marks absent jobs lost.
+A shutdown with GPU cancellation still pending can be continued once the role and
+scoring sandboxes are closed. Reattached jobs retain their original mounts. The continued worker can read results
+under the read-only `previous_workspace` path returned by `gpu_status` and copy any
+needed artifacts into the new experiment directory. Finished-job logs are copied to
+the new experiment directory.
+
 ## Sealed evaluation
 
 Every program the harness runs on a candidate's behalf runs in its own sandbox
@@ -257,6 +285,7 @@ with host paths removed, which is how the screenshots in the README were made.
 | `work/` | the shared research tree above |
 | `experiments/NNN/attempt-K/` | per-attempt links to task, evaluation, review; `snapshot/` copy before each formal repair |
 | `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |
+| `gpu-jobs/<job-id>/` | optional host-only GPU launch spec and record; job logs and a reviewer copy inside the experiment directory |
 | `agents/<role>/` | per-role Pi home, logs, host bookkeeping, mount snapshot |
 | `sessions/` | native Pi sessions, kept outside the shared tree |
 | `delivery/` | the published delivery, present only after finish approval |

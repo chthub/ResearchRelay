@@ -1,0 +1,483 @@
+"""GPU jobs without CUDA hardware, a real scheduler, or provider calls."""
+
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_harness_resume import source_run
+
+from researchrelay.agentbox import RestrictedMount, restricted_sandbox_command
+from researchrelay.common import RelayError
+from researchrelay.harness import gpu_backends, gpu_runner
+from researchrelay.harness.gpu import GPUJobs
+from researchrelay.harness.gpu_backends import JobSpec, JobStatus, LocalBackend, SlurmBackend
+from researchrelay.harness.gpu_config import validate_gpu
+from researchrelay.harness.resume import load_resume
+
+SLURM = {
+    "account": "example",
+    "partition": "gpu",
+    "gpu_type": "a100",
+    "cpus_per_gpu": 4,
+    "memory_per_gpu": "8G",
+}
+GPU = {
+    "backend": "slurm",
+    "roles": ["worker"],
+    "slurm": SLURM,
+    "max_gpus_per_job": 1,
+    "max_minutes_per_job": 3,
+    "max_jobs_per_experiment": 2,
+    "max_running_jobs_per_experiment": 1,
+    "max_gpu_hours": 0.05,
+}
+
+
+class FakeBackend:
+    poll_seconds = 0.01
+
+    def __init__(self):
+        self.specs: dict[str, JobSpec] = {}
+        self.states: dict[str, JobStatus] = {}
+        self.cancelled: list[str] = []
+
+    def submit(self, spec):
+        identifier = spec.directory.name
+        self.specs[identifier] = spec
+        return identifier
+
+    def poll(self, handles):
+        return {handle: self.states[handle] for handle in handles if handle in self.states}
+
+    def cancel(self, handle):
+        self.cancelled.append(handle)
+        return JobStatus("cancelled")
+
+
+def workspace_at(run, number=1):
+    workspace = run / "work" / f"worker_reviewer{number}"
+    workspace.mkdir(parents=True)
+    (workspace / "script.py").write_text("print(42)\n")
+    return workspace
+
+
+def await_state(manager, experiment, identifier, target):
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        status = manager.status(experiment, {"job_id": identifier}, deadline=deadline)
+        if status["state"] == target:
+            return status
+        manager.status(experiment, {"job_id": identifier, "wait_seconds": 0.02}, deadline=deadline)
+    pytest.fail(f"GPU job did not become {target}: {manager.jobs[identifier]}")
+
+
+@pytest.fixture
+def managed(tmp_path):
+    workspace = workspace_at(tmp_path)
+    backend = FakeBackend()
+    manager = GPUJobs(tmp_path, validate_gpu(GPU, tmp_path), Path(sys.prefix), backend=backend)
+    try:
+        yield manager, workspace, backend
+    finally:
+        manager.close()
+
+
+def test_limits_evidence_and_cancellation(managed):
+    manager, workspace, backend = managed
+    command = {"interpreter": "python", "script": "script.py", "minutes": 3, "args": [";", "x y"]}
+    for override, limit in (
+        ({"gpus": 2}, "max_gpus_per_job=1"),
+        ({"minutes": 4}, "max_minutes_per_job=3"),
+        ({"cpus": 5}, "CPU limit of 4"),
+        ({"memory": "9G"}, "memory limit of 8192 MiB"),
+        ({"script": "../script.py"}, "in your experiment directory"),
+    ):
+        with pytest.raises(RelayError, match=limit):
+            manager.submit(1, workspace, (), command | override)
+    first = manager.submit(1, workspace, (), command)
+    assert first["state"] == "queued"
+    identifier = first["job_id"]
+    with pytest.raises(RelayError, match="max_running_jobs_per_experiment=1"):
+        manager.submit(1, workspace, (), command)
+    with pytest.raises(RelayError, match="max_gpu_hours=0.05"):
+        manager.submit(2, workspace_at(manager.run, 2), (), command)
+    with pytest.raises(RelayError, match="Unknown GPU job_id"):
+        manager.cancel(2, {"job_id": identifier})
+    with pytest.raises(RelayError, match="Unknown GPU job_id"):
+        manager.status(2, {"job_id": identifier}, deadline=time.monotonic())
+    assert not manager.status(2, {}, deadline=time.monotonic())["jobs"]
+
+    now = time.time()
+    backend.states[identifier] = JobStatus("running", started=now)
+    await_state(manager, 1, identifier, "running")
+    backend.states[identifier] = JobStatus("succeeded", 0, now, now + 1)
+    status = await_state(manager, 1, identifier, "succeeded")
+    assert status["exit_code"] == 0 and status["elapsed_seconds"] == 1
+    assert status["queued_seconds"] >= 0
+    assert status["stdout"] == f"/work/worker_reviewer1/gpu-jobs/{identifier}/stdout.log"
+    record = json.loads((manager.root / identifier / "record.json").read_text())
+    assert record["command"] == [
+        "/opt/venv/bin/python",
+        "/work/worker_reviewer1/script.py",
+        ";",
+        "x y",
+    ]
+    assert (
+        record["script_sha256"]
+        == hashlib.sha256((workspace / "script.py").read_bytes()).hexdigest()
+    )
+    assert record["backend_handle"] == identifier
+    assert [entry["state"] for entry in record["transitions"]] == ["queued", "running", "succeeded"]
+    assert (workspace / "gpu-jobs" / identifier / "record.json").is_file()
+    assert "gpu_job_succeeded" in (manager.run / "events.jsonl").read_text()
+
+    second = manager.submit(1, workspace, (), command | {"minutes": 1})["job_id"]
+    backend.states[second] = JobStatus("running")
+    await_state(manager, 1, second, "running")
+    assert manager.cancel(1, {"job_id": second})["state"] == "cancelled"
+    assert backend.cancelled == [second]
+    with pytest.raises(RelayError, match="max_jobs_per_experiment=2"):
+        manager.submit(1, workspace, (), command)
+
+
+def test_resume_reattaches_saved_handle_and_marks_missing_job_lost(managed, tmp_path):
+    manager, workspace, backend = managed
+    identifier = manager.submit(
+        1,
+        workspace,
+        (),
+        {
+            "interpreter": "python",
+            "script": "script.py",
+            "minutes": 1,
+        },
+    )["job_id"]
+    lost = manager.submit(
+        2,
+        workspace_at(tmp_path, 2),
+        (),
+        {
+            "interpreter": "python",
+            "script": "script.py",
+            "minutes": 1,
+        },
+    )["job_id"]
+    backend.states[identifier], backend.states[lost] = JobStatus("running"), JobStatus("running")
+    await_state(manager, 1, identifier, "running")
+    await_state(manager, 2, lost, "running")
+    # Copy the records of the abandoned controller; the resumed backend still sees one job.
+    new_run = tmp_path / "continuation"
+    current = workspace_at(new_run)
+    backend.specs[identifier].stdout.write_text("previous output\n")
+    resumed_backend = FakeBackend()
+    resumed_backend.states = {identifier: JobStatus("running"), lost: JobStatus("lost")}
+    resumed = GPUJobs(new_run, GPU, Path(sys.prefix), backend=resumed_backend)
+    try:
+        resumed.restore(tmp_path)
+        reattached = await_state(resumed, 1, identifier, "running")
+        assert resumed.recovery_mounts(1)[0].target == reattached["previous_workspace"]
+        await_state(resumed, 2, lost, "lost")
+        resumed.close()
+        assert resumed_backend.cancelled == [identifier]
+        assert (current / "gpu-jobs" / identifier / "stdout.log").read_text() == "previous output\n"
+        assert manager.jobs[identifier]["state"] == "running"
+    finally:
+        resumed.close()
+
+
+def test_resume_allows_unconfirmed_gpu_shutdown_only_when_role_sandboxes_closed(tmp_path):
+    source, task, base_config, limits = source_run(tmp_path)
+    config = base_config | {"gpu": GPU}
+    (source / "runtime-config.json").write_text(json.dumps(config))
+    result = source / "result.json"
+    state = json.loads(result.read_text())
+    result.write_text(json.dumps(state | {"shutdown_confirmed": False}))
+    with pytest.raises(RelayError, match="Resume requires a closed interrupted research run"):
+        load_resume(source, task, config, limits)
+    result.write_text(
+        json.dumps(state | {"shutdown_confirmed": False, "gpu_shutdown_pending": True})
+    )
+    resumed = load_resume(source, task, config, limits)
+    assert resumed.saved_workers[1]["summary"] == "Already implemented"
+
+
+@pytest.fixture
+def fake_slurm(tmp_path, monkeypatch):
+    state = tmp_path / "scheduler.json"
+    calls = tmp_path / "commands.jsonl"
+    script = tmp_path / "fake_scheduler"
+    script.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+with Path({str(calls)!r}).open('a') as stream:
+    stream.write(json.dumps([name, *sys.argv[1:]]) + '\\n')
+value = json.loads(Path({str(state)!r}).read_text()).get(name, [0, ''])
+print(value[1], file=sys.stderr if value[0] else sys.stdout, end='')
+sys.exit(value[0])
+""")
+    script.chmod(0o700)
+    for name in ("sbatch", "squeue", "sacct", "scancel"):
+        (tmp_path / name).symlink_to(script)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ.get('PATH', '')}")
+    return state, calls
+
+
+@pytest.mark.integration
+def test_slurm_fake_cli_submission_status_failures_timeout_cancel_and_lost(tmp_path, fake_slurm):
+    state, calls = fake_slurm
+    state.write_text(
+        json.dumps(
+            {
+                "sbatch": [0, "41;example\n"],
+                "squeue": [0, "41|PENDING|N/A\n42|RUNNING|2026-01-01T12:00:00\n"],
+            }
+        )
+    )
+    backend = SlurmBackend(SLURM)
+    spec = JobSpec(
+        tmp_path, "run-exp1-job", 1, 3, 4, 8192, tmp_path / "stdout.log", tmp_path / "stderr.log"
+    )
+    assert backend.submit(spec) == "41"
+    rendered = (tmp_path / "job.sbatch").read_text()
+    assert "#SBATCH --gpus=a100:1\n" in rendered
+    assert "#SBATCH --time=3\n" in rendered
+    assert "#SBATCH --cpus-per-task=4\n" in rendered
+    assert "#SBATCH --mem=8192M\n" in rendered
+    assert "#SBATCH --export=NIL\n" in rendered
+    assert "-m researchrelay.harness.gpu_runner " in rendered
+    statuses = backend.poll(["41", "42"])
+    assert [statuses[job].state for job in ("41", "42")] == ["queued", "running"]
+    assert statuses["42"].started is not None
+    commands = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert commands == [
+        ["sbatch", "--parsable", str(tmp_path / "job.sbatch")],
+        ["squeue", "--noheader", "--jobs=41,42", "--format=%i|%T|%S"],
+    ]
+    start, end = "2026-01-01T12:00:00", "2026-01-01T12:00:15"
+    state.write_text(
+        json.dumps(
+            {
+                "squeue": [1, "slurm_load_jobs error: Invalid job id specified"],
+                "sacct": [
+                    0,
+                    f"41|COMPLETED|0:0|{start}|{end}\n42|FAILED|7:0|{start}|{end}\n"
+                    f"43|TIMEOUT|0:15|{start}|{end}\n44|CANCELLED by 10|0:0|Unknown|{end}\n",
+                ],
+            }
+        )
+    )
+    ids = ["41", "42", "43", "44", "45"]
+    results = backend.poll(ids)
+    assert [(v.state, v.exit_code) for v in results.values()] == [
+        ("succeeded", 0),
+        ("failed", 7),
+        ("timed_out", 143),
+        ("cancelled", 0),
+    ]
+    assert results["41"].started == statuses["42"].started
+    assert "45" not in results  # Allow an accounting delay before declaring a job lost.
+    backend._missing["45"] -= 30
+    assert backend.poll(ids)["45"].state == "lost"
+    backend.cancel("44")
+    assert json.loads(calls.read_text().splitlines()[-1]) == ["scancel", "44"]
+    state.write_text(
+        json.dumps({"sbatch": [1, "invalid account"], "squeue": [1, "controller unavailable"]})
+    )
+    with pytest.raises(RelayError, match="sbatch: invalid account"):
+        backend.submit(spec)
+    with pytest.raises(RelayError, match="squeue: controller unavailable"):
+        backend.poll(["41"])
+
+
+ASSIGNED_UUID = "GPU-f3fb233b-8bbf-e4f0-4b0b-bc8510c8ebd7"
+
+
+@pytest.fixture
+def fake_nvidia_smi(tmp_path, monkeypatch):
+    # Both physical devices are in proc, but Slurm exposes only the second one to NVML.
+    proc = tmp_path / "proc/driver/nvidia/gpus"
+    for pci, uuid, minor in (
+        ("0000:25:00.0", "GPU-87663c91-8a40-21fd-957d-5c770c05faa8", 0),
+        ("0000:81:00.0", ASSIGNED_UUID, 1),
+    ):
+        info = proc / pci / "information"
+        info.parent.mkdir(parents=True)
+        info.write_text(f"GPU UUID: \t {uuid}\nDevice Minor: \t {minor}\n")
+    monkeypatch.setattr(gpu_runner, "NVIDIA_GPU_INFO", proc)
+    failure = tmp_path / "nvidia-query-failure"
+    executable = tmp_path / "nvidia-smi"
+    executable.write_text(f"""#!/bin/sh
+case "$1" in
+  *minor_number*) printf '%s\\n' 'Field "minor_number" is not a valid field to query.'; exit 2 ;;
+esac
+[ "$#" -eq 2 ] && [ "$1" = --query-gpu=index,uuid ] && [ "$2" = --format=csv,noheader ] || exit 3
+if [ -e '{failure}' ]; then
+  printf '%s\\n' 'Failed to initialize NVML: fixture driver error' >&2
+  exit 2
+fi
+printf '%s\\n' '0, {ASSIGNED_UUID}'
+""")
+    executable.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ.get('PATH', '')}")
+    return failure
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("fake_nvidia_smi")
+@pytest.mark.parametrize("selection", ["0", ASSIGNED_UUID])
+def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
+    workspace = workspace_at(tmp_path)
+    public = tmp_path / "public"
+    public.mkdir()
+    libs = tmp_path / "nvidia-lib"
+    libs.mkdir()
+    original_stat = Path.stat
+
+    def device_stat(path, *args, **kwargs):
+        if str(path) in {
+            "/dev/nvidia1",
+            "/dev/nvidiactl",
+            "/dev/nvidia-uvm",
+            "/dev/nvidia-uvm-tools",
+        }:
+            return SimpleNamespace(st_mode=stat.S_IFCHR)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", device_stat)
+    monkeypatch.setenv("SLURM_JOB_GPUS", "1")
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "1")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", selection)
+    assert gpu_runner.gpu_inventory() == {"0": (ASSIGNED_UUID, 1)}
+
+    command = ("/opt/venv/bin/python", "/work/worker_reviewer1/script.py", ";")
+    cpu = restricted_sandbox_command(
+        workspace=workspace,
+        runtime_env=Path(sys.prefix),
+        command=command,
+        mounts=(RestrictedMount(public, "/inputs/data/public"),),
+        shared_workspace=workspace.parent,
+        writable_workspace=True,
+        info_fd=5,
+        block_fd=6,
+    )
+    actual_run = subprocess.run
+    sandbox_commands: list[list[str]] = []
+
+    def run(argv, **kwargs):
+        if argv[0] == "nvidia-smi":
+            return actual_run(argv, **kwargs)
+        sandbox_commands.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gpu_runner.subprocess, "run", run)
+    spec = {
+        "gpus": 1,
+        "workspace": str(workspace),
+        "runtime_env": sys.prefix,
+        "command": command,
+        "mounts": [(str(public), "/inputs/data/public")],
+        "driver_library_dir": str(libs),
+    }
+    assert gpu_runner.run_job(spec) == 0
+    (gpu,) = sandbox_commands
+    assert cpu[cpu.index("CUDA_VISIBLE_DEVICES") + 1] == ""
+    assert "--dev-bind" not in cpu and "--block-fd" in cpu
+    assert gpu[gpu.index("CUDA_VISIBLE_DEVICES") + 1] == ASSIGNED_UUID
+    assert gpu[gpu.index("LD_LIBRARY_PATH") + 1] == "/opt/relay-gpu/lib"
+    bind_sources = [gpu[i + 1] for i, arg in enumerate(gpu) if arg == "--dev-bind"]
+    assert bind_sources == [
+        "/dev/nvidia1",
+        "/dev/nvidiactl",
+        "/dev/nvidia-uvm",
+        "/dev/nvidia-uvm-tools",
+    ]
+    assert gpu[gpu.index("--dev") + 2] == "--dev-bind"
+    assert gpu[gpu.index("/sys") - 1 : gpu.index("/sys") + 2] == ["--ro-bind", "/sys", "/sys"]
+    assert "/sys" not in cpu
+    assert gpu[gpu.index(str(public)) - 1 : gpu.index(str(public)) + 2] == [
+        "--ro-bind",
+        str(public),
+        "/inputs/data/public",
+    ]
+    assert gpu[gpu.index(str(workspace.parent)) - 1] == "--ro-bind"
+    assert gpu[gpu.index(str(workspace)) - 1] == "--bind"
+    assert "--unshare-net" in gpu and "/run/relay-model.sock" not in gpu
+    assert gpu[gpu.index("--") + 1 :] == list(command)
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("fake_nvidia_smi")
+def test_job_count_mismatch_shows_selection_and_inventory(monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("SLURM_JOB_GPUS", "1")
+    with pytest.raises(RelayError, match="Expected 2 assigned GPUs, found 1") as failure:
+        gpu_runner.run_job({"gpus": 2})
+    assert "selection='0'" in str(failure.value)
+    assert f"nvidia-smi inventory={{'0': ('{ASSIGNED_UUID}', 1)}}" in str(failure.value)
+
+
+@pytest.mark.integration
+def test_discovery_failure_writes_nvidia_smi_stderr(tmp_path, monkeypatch, fake_nvidia_smi, capsys):
+    fake_nvidia_smi.touch()
+    spec = JobSpec(tmp_path, "job", 1, 1, 1, 1, tmp_path / "stdout.log", tmp_path / "stderr.log")
+    launch = tmp_path / "launch.json"
+    launch.write_text(json.dumps({"gpus": 1, "stderr": str(spec.stderr)}))
+    diagnostic = "Failed to initialize NVML: fixture driver error"
+
+    monkeypatch.setattr(sys, "argv", ["gpu_runner", str(launch)])
+    assert gpu_runner.main() == 1
+    assert diagnostic in capsys.readouterr().err
+
+    backend = LocalBackend()
+    handle = backend.submit(spec)
+    assert backend.poll([handle])[handle].state == "failed"
+    assert diagnostic in spec.stderr.read_text()
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("fake_nvidia_smi")
+def test_local_queue_assigns_each_gpu_once_and_releases_on_cancel(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(gpu_backends, "same_live_process", lambda *_: True)
+    backend = LocalBackend()
+    starts = []
+
+    def start(directory, spec, devices):
+        starts.append(devices)
+        (directory / "local-state.json").write_text(
+            json.dumps(
+                {
+                    "host": gpu_backends.socket.gethostname(),
+                    "pid": 1,
+                    "identity": 0,
+                    "started": 42,
+                    "devices": devices,
+                }
+            )
+        )
+        return JobStatus("running", started=42)
+
+    monkeypatch.setattr(backend, "_start", start)
+    signals = []
+    monkeypatch.setattr(gpu_backends.os, "killpg", lambda pid, signum: signals.append(pid))
+    first = JobSpec(tmp_path / "first", "first", 1, 1, 1, 1, tmp_path / "out", tmp_path / "err")
+    second = replace(first, directory=tmp_path / "second")
+    for spec in (first, second):
+        spec.directory.mkdir()
+        (spec.directory / "launch.json").write_text('{"gpus": 1}')
+    one, two = backend.submit(first), backend.submit(second)
+    assert set(backend.poll([one, two])) == {one}
+    assert set(backend.poll([one, two])) == {one}
+    backend.cancel(one)
+    assert set(backend.poll([two])) == {two}
+    assert starts == [[ASSIGNED_UUID], [ASSIGNED_UUID]] and signals == [1]
+    assert LocalBackend().poll([two])[two].state == "running"
