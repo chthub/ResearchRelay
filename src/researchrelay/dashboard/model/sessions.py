@@ -139,6 +139,20 @@ def view_entry(index: int, entry: dict) -> dict | None:
                 "k": "meta",
                 "text": f"Host ready, {len(tools)} tools: {', '.join(map(str, tools))}",
             }
+        if ctype == "harness_gpu_request":
+            # The tool's hand-off to the host, which runs the job outside the sandbox.
+            arguments = json.dumps(as_dict(data.get("args")), ensure_ascii=False)
+            return {
+                **base,
+                "k": "meta",
+                **_cap(f"GPU tool call passed to the host: {data.get('name')} {arguments}"),
+            }
+        if ctype == "harness_question":
+            return {
+                **base,
+                "k": "meta",
+                **_cap(f"Question passed to the host for the planner: {data.get('question')}"),
+            }
         return {**base, "k": "custom", "ctype": ctype, **_cap(json.dumps(data, ensure_ascii=False))}
     if kind == "custom_message":
         return {

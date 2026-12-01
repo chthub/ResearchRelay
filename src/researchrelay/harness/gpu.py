@@ -211,7 +211,10 @@ class GPUJobs:
             ):
                 raise RelayError(f"GPU request exceeds the run's max_gpu_hours={cap}")
             now = time.time()
-            identifier = uuid4().hex
+            # Short ids are easier to read and type; they only need to be unique within the run.
+            identifier = uuid4().hex[:8]
+            while identifier in self.jobs:
+                identifier = uuid4().hex[:8]
             job = dict(
                 job_id=identifier,
                 experiment=experiment,
