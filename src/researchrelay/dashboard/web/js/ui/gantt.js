@@ -56,6 +56,27 @@ function ganttScale(t) {
   const scale = timelineScale(lo, hi, t.pauses || []);
   return {inst, now, live, lo, hi, scale, frac: v => scale.position(v) / 100 * GANTT_WIDTH};
 }
+// GPU jobs sit under an experiment's role blocks: a dashed line while queued, a block while running,
+// and a diamond at the end of a job that failed or was stopped. Jobs that overlap get their own line.
+const GPU_LINES = 3;
+const gpuTone = state => { const tone = (T.gpu_state[state] || [])[1]; return tone === "bad" || tone === "warn" ? tone : null; };
+const gpuAsk = j => [j.gpus != null ? plural(j.gpus, "GPU") : "", j.minutes != null ? `${j.minutes} min requested` : ""].filter(Boolean).join(", ");
+function gpuParts(jobs, g, ended, x) {
+  const clamp = v => Math.min(g.hi, Math.max(g.lo, v)), free = [];
+  const marks = jobs.filter(j => j.submitted != null).map(j => {
+    const active = j.state === "queued" || j.state === "running";
+    const a = clamp(j.submitted), b = clamp(Math.max(j.submitted, active ? (ended ? g.hi : g.now) : j.ended ?? j.started ?? j.submitted));
+    const r = j.started != null && j.state !== "queued" ? Math.min(b, clamp(Math.max(j.submitted, j.started))) : null;
+    let line = free.findIndex(end => end <= a);
+    if (line < 0) line = free.length < GPU_LINES ? free.length : free.indexOf(Math.min(...free));
+    free[line] = b;
+    const [label] = T.gpu_state[j.state] || [j.state], tone = gpuTone(j.state), live = active && !ended;
+    const tip = `GPU job ${j.id.slice(0, 8)} · experiment ${j.experiment} · ${label}${j.exit_code ? ` (exit code ${j.exit_code})` : ""}\nQueued ${fmtClock(j.submitted)} → ${r != null ? fmtClock(r) : live ? "still waiting" : fmtClock(b)} (${fmtSpan(j.queued_s)})${r != null ? `\nRan ${fmtClock(r)} → ${live ? "in progress" : fmtClock(b)} (${fmtSpan(j.run_s)})` : ""}\n${gpuAsk(j)}; click for the experiment's jobs`;
+    const at = `--l:${line};left:${x(a)}`, attrs = unsafe(`data-exp="${Number(j.experiment)}"`);
+    return html`<div class="g-gpu q" ${attrs} title="${tip}" style="${unsafe(at)};width:calc(${x(r ?? b)} - ${x(a)})"></div>${r != null ? html`<div class="g-gpu r ${tone ? `t-${tone}` : ""} ${live ? "live" : ""}" ${attrs} title="${tip}" style="--l:${line};left:${x(r)};width:calc(${x(b)} - ${x(r)})"></div>` : ""}${tone ? html`<i class="g-gpu x t-${tone}" ${attrs} title="${tip}" style="--l:${line};left:${x(b)}"></i>` : ""}`;
+  });
+  return {marks, lines: free.length};
+}
 function ganttParts(t, g) {
   const {inst, now, live, hi, scale} = g;
   const x = v => (g.frac(v) * 100).toFixed(3) + "%";
@@ -63,6 +84,7 @@ function ganttParts(t, g) {
   const pauses = scale.gaps.map(g => html`<div class="g-pause" style="left:${x(g.start)};width:calc(${x(g.end)} - ${x(g.start)})"></div>`);
   const nowLine = t.ended ? "" : html`<div class="g-now" style="left:${x(now)}" title="Now"></div>`;
   const byId = Object.fromEntries(inst.map(i => [i.id, i]));
+  const jobs = t.gpu_jobs || [];
   const expOf = {};
   for (const e of t.experiments) for (const id of e.members) if (byId[id]) expOf[id] = e;
   const groups = new Map();
@@ -96,12 +118,20 @@ function ganttParts(t, g) {
       ? html`<div class="g-gain ${gainTone(e.gain)}" style="left:${x(end)}" title="Experiment ${e.n} vs baseline">${fmtGain(e.gain)}</div>`
       : finished ? html`<div class="g-gain pending" style="left:${x(end)}">${e.score != null ? fmtScore(e.score) : "not scored"}</div>` : "";
     const latest = members.reduce((a, b) => (a.last || 0) > (b.last || 0) ? a : b);
-    return html`<div class="g-row g-inst" ${unsafe(e ? `data-row="e${e.n}"` : "")}><div class="g-label" data-inst="${latest.id}">${roles.map(r => html`<span class="sw" style="background:${unsafe(roleColor(r))}"></span>`)}${label}</div>
-      <div class="g-track">${grid}${pauses}${nowLine}<div class="g-life" style="--c:${unsafe(color)};left:${x(first)};width:calc(${x(end)} - ${x(first)})"></div>${bars}${gain}</div></div>`;
+    const gpu = gpuParts(e ? jobs.filter(j => j.experiment === e.n) : [], g, t.ended, x);
+    return html`<div class="g-row g-inst ${gpu.lines ? "has-gpu" : ""}" ${unsafe(e ? `data-row="e${e.n}"` : "")} ${unsafe(gpu.lines ? `style="--gl:${gpu.lines}"` : "")}><div class="g-label" data-inst="${latest.id}">${roles.map(r => html`<span class="sw" style="background:${unsafe(roleColor(r))}"></span>`)}${label}</div>
+      <div class="g-track">${grid}${pauses}${nowLine}<div class="g-life" style="--c:${unsafe(color)};left:${x(first)};width:calc(${x(end)} - ${x(first)})"></div>${bars}${gpu.marks}${gain}</div></div>`;
   });
   const axis = [0, .25, .5, .75, 1].map(f => ({f, time: scale.time(f)})).filter(p => p.time != null).map(p => html`<span style="left:${p.f * GANTT_WIDTH * 100}%">${fmtClock(p.time)}</span>`);
   const used = ROLE_ORDER.filter(r => inst.some(i => i.role === r));
   const legend = used.map(r => html`<span><i style="background:${unsafe(roleColor(r))}"></i>${T.roles[r]}</span>`);
+  if (jobs.length) {
+    legend.push(html`<span><i class="gq"></i>GPU job queued</span><span><i class="gr"></i>GPU job running</span>`);
+    for (const tone of ["bad", "warn"]) {
+      const states = Object.keys(T.gpu_state).filter(k => gpuTone(k) === tone && jobs.some(j => j.state === k));
+      if (states.length) legend.push(html`<span class="t-${tone}"><i class="gx"></i>GPU job ${states.map(k => T.gpu_state[k][0].toLowerCase()).join(" / ")}</span>`);
+    }
+  }
   const notes = scale.gaps.map(gap => html`<span class="note">Gap of ${fmtDur(gap.end - gap.start)} collapsed: ${fmtClock(gap.start)} → ${fmtClock(gap.end)}. The narrow hatched band is not drawn to scale.</span>`);
   return {rows, axis: html`<div class="g-row g-axis-row"><div></div><div class="g-axis">${axis}</div></div>`, legend, notes};
 }

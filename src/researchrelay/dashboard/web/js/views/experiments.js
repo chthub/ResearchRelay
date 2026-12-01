@@ -6,6 +6,11 @@ function ExperimentsView(s, filter) {
     ${notes.map(n => html`<p class="viewnote">${n.text}</p>`)}
     ${s.experiments.length ? ExperimentTable(s, sortExperiments(s.experiments.filter(rule[2])), {full: true}) : Empty("No experiments yet", "Each experiment is listed here once the planner submits it.")}`;
 }
+function GpuJobTable(jobs) {
+  const ask = j => [j.gpus != null ? plural(j.gpus, "GPU") : "", j.minutes != null ? `${j.minutes} min` : ""].filter(Boolean).join(" · ") || "—";
+  return html`<div class="tablewrap" style="margin-top:0"><table><thead><tr><th>Job</th><th>Submitted</th><th>State</th><th class="r">Queued</th><th class="r">Ran</th><th>Requested</th><th class="r">Exit code</th></tr></thead>
+    <tbody>${jobs.map(j => { const [label, tone] = T.gpu_state[j.state] || [j.state, "idle"]; return html`<tr data-key="${j.id}"><td class="mono" title="${j.id}">${j.id.slice(0, 8)}</td><td class="nowrap num">${fmtClock(j.submitted)}</td><td><span class="badge sm t-${tone}" title="${j.message || ""}">${label}</span></td><td class="r">${fmtSpan(j.queued_s)}</td><td class="r">${fmtSpan(j.run_s)}</td><td class="nowrap">${ask(j)}</td><td class="r">${j.exit_code ?? "—"}</td></tr>`; })}</tbody></table></div>`;
+}
 function ExperimentDrawer(d, row) {
   const ev = d.evaluation || {}, rv = d.review || {};
   return html`<div class="scrim" data-close></div><aside class="sheet" aria-label="Experiment details">
@@ -17,11 +22,13 @@ function ExperimentDrawer(d, row) {
       <dt>Review</dt><dd>${T.verdict[rv.verdict] || rv.verdict || "not recorded yet"}</dd>
       <dt>Repairs</dt><dd>${d.repairs}${d.retries_exhausted ? " (limit reached)" : ""}</dd>
       <dt>Duration</dt><dd>${fmtDur(row?.duration_s)}</dd>
+      ${row?.gpu ? html`<dt>GPU time</dt><dd>${GpuCell(row.gpu)}</dd>` : ""}
     </dl>
     <h3>Method</h3><div class="prose">${d.question || "(no description)"}</div>
     ${d.issue ? html`<h3>Open issue</h3><div class="prose">${d.issue}</div>` : ""}
     ${rv.feedback ? html`<h3>Review feedback</h3><div class="prose">${rv.feedback}</div>` : ""}
     ${ev.feedback ? html`<h3>Evaluation notes</h3><div class="prose">${ev.feedback}</div>` : ""}
+    ${d.gpu_jobs?.length ? html`<h3>GPU jobs</h3>${GpuJobTable(d.gpu_jobs)}<p class="viewnote">Queued is the wait from submission until the job started; ran is the time the job held its GPUs.</p>` : ""}
     ${d.members.length ? html`<h3>Sessions</h3><div class="chips" style="margin-top:0">${d.members.map(m => html`<button class="btn" data-inst="${m.id}">${T.roles[m.role] || m.role} · ${m.calls} replies</button>`)}</div>` : ""}
     ${d.execution ? html`<p class="viewnote">Legacy scheduler record: ${d.execution}</p>` : ""}
     <h3>Raw evaluation fields</h3><details><summary>Show</summary><pre class="code">${JSON.stringify({evaluation: ev, metrics: d.metrics}, null, 2)}</pre></details>

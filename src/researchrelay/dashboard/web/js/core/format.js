@@ -14,6 +14,12 @@ function fmtDur(s) {
   if (d) return `${d}d ${h}h`;
   return h ? `${h}h ${m}m` : m ? `${m}m` : `${s}s`;
 }
+// GPU jobs are often shorter than a minute, so seconds stay visible up to an hour.
+function fmtSpan(s) {
+  if (s == null || !Number.isFinite(Number(s))) return "—";
+  s = Math.max(0, Math.round(s));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : fmtDur(s);
+}
 function fmtClock(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString("en-US", {hour12: false}) : "—"; }
 function fmtDay(ts) { return ts ? new Date(ts * 1000).toLocaleString("en-US", {hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "—"; }
 function fmtAgo(s) { return s == null ? "—" : s < 60 ? `${Math.max(0, Math.round(s))}s ago` : fmtDur(s) + " ago"; }

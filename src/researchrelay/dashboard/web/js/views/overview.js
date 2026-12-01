@@ -51,6 +51,11 @@ function recentItem(e, now) {
   const name = T.events[e.kind] || e.kind;
   return {tone: "idle", title: e.n != null ? `Experiment ${e.n} · ${name}` : name, sub: e.at ? fmtAgo(now - e.at) : ""};
 }
+function gpuStat(u) {
+  const bits = [plural(u.jobs, "job"), u.running ? `${u.running} running` : "", u.queued ? `${u.queued} waiting` : "", `${fmtSpan(u.queued_s)} queued`];
+  const ends = [u.failed ? html`<span class="bad">${u.failed} failed</span>` : "", u.cancelled ? `${u.cancelled} cancelled` : ""].filter(Boolean);
+  return {k: "GPU time", v: fmtSpan(u.gpu_s), s: html`${bits.filter(Boolean).join(" · ")}${ends.map(x => html` · ${x}`)}`};
+}
 function statsOf(s) {
   const r = s.result, b = s.budget, live = LIVE_STATES.has(s.health.state), e = b.experiments, c = b.model_calls, target = r.target?.score;
   const best = r.best, gap = target != null && best ? target - best.score : null;
@@ -62,6 +67,7 @@ function statsOf(s) {
     {k: "Experiments", v: html`${e.done}<small> done / ${e.limit ?? "—"} slots</small>`, s: e.active ? `${e.active} in progress` : e.unfinished ? `${e.unfinished} unfinished` : e.waiting ? `${e.waiting} waiting` : "", meter: e.limit ? e.done / e.limit : null},
     {k: "Model calls", v: html`${fmtNum(c.used)}<small> / ${fmtNum(c.limit)}</small>`, s: s.cost.usd == null ? "" : `API-equivalent ${fmtUsd(s.cost.usd)}`, meter: c.limit ? c.used / c.limit : null},
     {k: "Elapsed", v: fmtDur(s.clock.elapsed_s), s: s.clock.limit_s ? `limit ${fmtDur(s.clock.limit_s)}` : "", meter: s.clock.limit_s ? s.clock.elapsed_s / s.clock.limit_s : null},
+    ...(s.gpu ? [gpuStat(s.gpu)] : []),
   ].map(x => ({...x, live}));
 }
 function SegmentTable(s) {

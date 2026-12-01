@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import gpu
 from .paths import role_paths
 from .records import timing
 
@@ -686,6 +687,7 @@ def collect(run) -> dict:
         "baseline": baseline,
         "timing": timing(trail) if run.segments else run.records.cached_timing,
         "pauses": timeline_pauses(run),
+        "gpu_jobs": gpu.collect([part.path for part in run.segments] or [run.path], trail),
     }
 
 
