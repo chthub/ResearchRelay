@@ -6,7 +6,9 @@ import argparse
 import json
 import math
 import os
+import signal
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +16,8 @@ from pathlib import Path
 from .. import providers
 from ..common import RelayError
 from .engine import Harness, Limits
+from .gpu_config import TOOLS as GPU_TOOLS
+from .gpu_config import gpu_plan, validate_gpu
 from .task import Task, read_json, write_json
 
 ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
@@ -128,6 +132,8 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         raise RelayError("Runtime cpus exceeds the current allocation")
     if limits.max_workers > cpus:
         raise RelayError("max_workers cannot exceed the total CPU budget")
+    if "gpu" in config:
+        config["gpu"] = validate_gpu(config["gpu"], path.parent)
     for role in ROLES:
         overrides = config.get("roles", {}).get(role, {})
         effective = config | overrides
@@ -163,6 +169,8 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
         "/work/worker_reviewerN; final reviewer: /work/finish_reviewer |",
         "| Delivery selection | Planner explicitly selects experiment number; 0 selects baseline |",
     ]
+    if "gpu" in config:
+        rows.append(f"| GPU jobs | {gpu_plan(config['gpu'])} |")
     for name, source in task.inputs.items():
         rows.append(f"| Public input | {source} → /inputs/data/{name} |")
     for name, source in task.evaluator.private_inputs.items():
@@ -172,7 +180,10 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
     rows.append(f"| Scorer code only | {task.evaluator.directory} → /inputs/evaluator |")
     for role in ROLES:
         model = config | config.get("roles", {}).get(role, {})
-        tools = ", ".join(model.get("default_tools", ["read", "write", "edit", "bash"]))
+        tool_names = model.get("default_tools", ["read", "write", "edit", "bash"])
+        if role == "worker" and "gpu" in config:
+            tool_names = [*tool_names, *GPU_TOOLS]
+        tools = ", ".join(tool_names)
         account = (
             Path(model["auth_file"]).parent.name
             if model.get("auth_file")
@@ -213,11 +224,19 @@ def dispatch(args: argparse.Namespace) -> dict:
         path = args.run / "result.json"
         return read_json(path if path.exists() else args.run / "state.json")
     task = Task.load(args.task)
-    if args.harness_command == "check":
-        if args.runtime:
-            runtime_config(args.runtime, check_allocation=False)
+    if args.harness_command == "check" and not args.runtime:
         return {"task": task.name, "task_valid": True, "model_calls": 0, "scorer_calls": 0}
     config, limits = runtime_config(args.runtime, check_allocation=args.harness_command == "run")
+    library = config.get("gpu", {}).get("driver_library_dir")
+    if library:
+        directory = Path(library)
+        if any(
+            directory.is_relative_to(source) or source.is_relative_to(directory)
+            for source in (*task.evaluator.private_inputs.values(), task.evaluator.directory)
+        ):
+            raise RelayError("GPU driver_library_dir must not overlap evaluator-only inputs")
+    if args.harness_command == "check":
+        return {"task": task.name, "task_valid": True, "model_calls": 0, "scorer_calls": 0}
     resume = None
     extra_seconds = getattr(args, "extra_seconds", None)
     if extra_seconds is not None and (
@@ -291,9 +310,20 @@ def dispatch(args: argparse.Namespace) -> dict:
         evaluator.close()
         raise
     write_json(directory / "task-view.json", task.public_view())
-    return Harness(
+    harness = Harness(
         task, directory, agents=agents, evaluator=evaluator, limits=limits, deadline=deadline
-    ).run(resume=resume)
+    )
+    if "gpu" not in config or threading.current_thread() is not threading.main_thread():
+        return harness.run(resume=resume)
+
+    def terminate(_signum, _frame):
+        raise KeyboardInterrupt("Run received SIGTERM")
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        return harness.run(resume=resume)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def exit_code(args: argparse.Namespace, result: dict) -> int:

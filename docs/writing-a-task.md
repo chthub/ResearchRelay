@@ -155,6 +155,7 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 | `auth_file`, `auth_fallbacks`, `quota_retry_seconds` | billing accounts and quota waiting, for providers that support accounts |
 | `network`, `network_allowlist` | `logged_proxy` (default) and optional host allowlist |
 | `memory_guard` | stop the largest process before the job's memory limit (default true) |
+| `gpu` | optional worker GPU jobs; omit for a CPU-only run |
 
 ```bash
 researchrelay harness prepare --task /tmp/toy/task.json --runtime runtime.json   # prints the plan
@@ -175,6 +176,68 @@ every role in real sandboxes:
 ```bash
 PYTHONPATH=src:tests python -m pytest tests/test_toy_example.py --full-suite
 ```
+
+### Worker GPU jobs
+
+Add a top-level `gpu` section to give workers access to NVIDIA GPUs. The worker can
+start a script with `run_gpu`, wait for a state change with `gpu_status`, and stop its
+own jobs with `gpu_cancel`. The ordinary worker shell and the evaluator remain CPU-only.
+Write task-specific training instructions in the task; use the task's normal outputs
+to deliver predictions or trained artifacts.
+
+```json
+{
+  "gpu": {
+    "backend": "slurm",
+    "roles": ["worker"],
+    "max_gpus_per_job": 1,
+    "max_minutes_per_job": 30,
+    "max_running_jobs_per_experiment": 1,
+    "max_jobs_per_experiment": 8,
+    "max_gpu_hours": 40,
+    "slurm": {
+      "account": "ACCOUNT",
+      "partition": "PARTITION",
+      "gpu_type": "a100",
+      "cpus_per_gpu": 32,
+      "memory_per_gpu": "80G"
+    }
+  }
+}
+```
+
+- `max_running_jobs_per_experiment` limits unfinished jobs (queued or running).
+  `max_jobs_per_experiment` limits admitted jobs, including failed and cancelled jobs,
+  across all repairs. Both limits carry across resume.
+- `max_gpu_hours` is run-wide. An unfinished job reserves its GPU count × requested
+  time. At completion, the harness charges its observed execution time and releases
+  the unused reservation. Queue time counts only against the run wall clock. If a job
+  is lost or its execution time cannot be checked, its reservation is retained.
+- The backend's `cpus_per_gpu` and `memory_per_gpu` set defaults and ceilings. A worker
+  may request fewer CPUs or less RAM. Memory accepts an integer in MiB or a string
+  with an `M`, `G` or `T` suffix.
+- With `slurm`, use shared storage for the run, public inputs, harness installation and
+  `runtime_env`. Set the account, partition and GPU type in the runtime file. Review
+  these settings and the GPU limits in `prepare` before approving the run. Neither
+  `check` nor `prepare` contacts the scheduler.
+- For one machine with GPUs, set `"backend": "local"` and use
+  `"local": {"cpus_per_gpu": 4, "memory_per_gpu": "16G"}` in place of `slurm`.
+  The local queue assigns GPUs within one run and respects an existing
+  `CUDA_VISIBLE_DEVICES` selection (use UUIDs or indices from the visible `nvidia-smi`
+  inventory). Reserve separate GPUs for other runs or processes. The local backend
+  bounds CPU affinity and validates RAM requests; any enforced RAM limit is the machine
+  or allocation's limit.
+  To reattach to a local process after a resume, continue on the original machine.
+- Install a CUDA-enabled library such as PyTorch in `runtime_env`. The GPU node needs
+  `nvidia-smi`, bubblewrap, and an NVIDIA driver that exposes GPU UUIDs and device minors
+  in `/proc/driver/nvidia/gpus/*/information`. Driver libraries under `/usr` are visible.
+  If the driver needs another library directory, set `gpu.driver_library_dir` to that
+  directory to mount it read-only and put it on the job's library search path.
+
+Scripts read the same public paths and run in the worker's writable experiment directory.
+Keep the script and its dependencies in place while a job is queued or running. Logs and a
+job summary appear in `gpu-jobs/<job-id>/` in the experiment directory. Jobs still queued or
+running when the worker submits its result are cancelled.
 
 ## Adding a model provider
 

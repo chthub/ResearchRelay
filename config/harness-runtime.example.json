@@ -18,5 +18,6 @@
     "bash"
   ],
   "extensions": [],
-  "skills": []
+  "skills": [],
+  "_gpu_example": "Optional; copy this as a top-level setting and supply your own account and partition: \"gpu\": {\"backend\": \"slurm\", \"roles\": [\"worker\"], \"max_gpus_per_job\": 1, \"max_minutes_per_job\": 30, \"max_running_jobs_per_experiment\": 1, \"max_jobs_per_experiment\": 8, \"max_gpu_hours\": 40, \"slurm\": {\"account\": \"ACCOUNT\", \"partition\": \"PARTITION\", \"gpu_type\": \"a100\", \"cpus_per_gpu\": 32, \"memory_per_gpu\": \"80G\"}}"
 }

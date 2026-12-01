@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ..profile import lookup
 from ..slurm import job_state
+from . import gpu
 from .facts import (
     ENDED_STATUS,
     continuation_source,
@@ -121,6 +122,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
     selected = (facts["selection"] or {}).get("number")
     show_gain = not profile.get("engineering_only")
     running = set(facts["state"].get("running_experiments", []))
+    jobs = gpu.view(facts["gpu_jobs"], now)
     for e in facts["experiments"]:
         metrics = e["metrics"]
         score = score_of(e["evaluation"], metrics, profile)
@@ -165,6 +167,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
                 "extra": extra,
                 "issue": bool(e["issue"]),
                 "stale_evaluation": False,
+                "gpu": gpu.totals([j for j in jobs if j["experiment"] == e["n"]]),
             }
         )
     return rows
@@ -368,6 +371,7 @@ def summary(run, profiles) -> dict:
             "max_workers": config.get("max_workers"),
         },
         "cost": {"usd": usd, "requests": total},
+        "gpu": gpu.totals(gpu.view(facts["gpu_jobs"], time.time())),
         "experiments": rows,
         "recent": recent_events(facts["trail"]),
         "profile": {
@@ -470,6 +474,7 @@ def experiment_detail(run, profiles, n: int) -> dict:
         "repairs": e["repair_round"],
         "retries_exhausted": e["retries_exhausted"],
         "execution": e["execution"],
+        "gpu_jobs": [j for j in gpu.view(facts["gpu_jobs"], time.time()) if j["experiment"] == n],
         "members": [
             {
                 "id": i,
@@ -519,6 +524,7 @@ def timeline(run, profiles) -> dict:
             for e in facts["experiments"]
         ],
         "stages": (facts["timing"] or {}).get("stages") or {},
+        "gpu_jobs": gpu.view(facts["gpu_jobs"], time.time()),
         "timing_source": (facts["timing"] or {}).get("source"),
     }
 

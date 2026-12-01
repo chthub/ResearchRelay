@@ -17,6 +17,7 @@
   --idle: #686d77; --idle-bg: #eeeeea;
   --up: #0a7a74; --down: #b3521a;
   --role-planner: #2a78d6; --role-worker: #1baf7a; --role-reviewer: #eb6834; --role-finish: #6250d6;
+  --gpu: #464a53;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -32,6 +33,7 @@
     --idle: #9aa89d; --idle-bg: #333b35;
     --up: #5ccfc6; --down: #eda26b;
     --role-planner: #3987e5; --role-worker: #199e70; --role-reviewer: #d95926; --role-finish: #9085e9;
+    --gpu: #bec8bf;
   }
 }
 :root[data-theme="dark"] {
@@ -47,4 +49,5 @@
   --idle: #9aa89d; --idle-bg: #333b35;
   --up: #5ccfc6; --down: #eda26b;
   --role-planner: #3987e5; --role-worker: #199e70; --role-reviewer: #d95926; --role-finish: #9085e9;
+  --gpu: #bec8bf;
 }

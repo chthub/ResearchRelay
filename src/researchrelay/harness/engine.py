@@ -444,6 +444,9 @@ class Harness:
 
     def _work(self, job: _Worker) -> dict:
         if job.number in self.saved_workers:
+            cancel_gpu = getattr(self.agents, "cancel_gpu_experiment", None)
+            if cancel_gpu is not None:
+                cancel_gpu(job.number, "worker result already submitted")
             self._record("worker_response_reused", experiment=job.number)
             return self.saved_workers.pop(job.number)
         with span(self.directory, "worker", experiment=job.number, attempt=job.attempt):
@@ -930,6 +933,9 @@ class Harness:
         try:
             if resume is not None:
                 restored = resume.copy_to(self.directory)
+                restore_gpu = getattr(self.agents, "restore_gpu", None)
+                if restore_gpu is not None:
+                    restore_gpu(resume.source)
                 self.history = restored["history"]
                 baseline = restored.get("baseline")
                 self.baseline = dict(baseline) if baseline is not None else None
@@ -1005,16 +1011,20 @@ class Harness:
             )
             emit(self.directory, "run_interrupt", error=self.state["error"])
         finally:
-            closed = True
+            close_errors = []
             for resource in (self.agents, self.evaluator):
                 try:
                     resource.close()
                 except BaseException as failure:
-                    closed = False
+                    close_errors.append(resource)
                     error = error or failure
                     self.state.update(status="interrupted", close_error=type(failure).__name__)
+            if close_errors == [self.agents] and getattr(
+                self.agents, "gpu_shutdown_pending", False
+            ):
+                self.state["gpu_shutdown_pending"] = True
             self.state.update(
-                shutdown_confirmed=closed,
+                shutdown_confirmed=not close_errors,
                 selection=self.selection,
                 baseline=self.baseline,
                 history=self.history,

@@ -10,7 +10,6 @@
   "required": ["account", "partition"],
   "checks": [
     ["bash-n", ["bash", "-n", "@SCRIPT@"]],
-    ["sbatch-test-only", ["sbatch", "--test-only", "@SCRIPT@"]],
     ["startup-check", ["bash", "@SCRIPT@", "--startup-check"]]
   ],
   "submit": "mkdir -p @LOG_DIR_Q@ && sbatch @SCRIPT_Q@"

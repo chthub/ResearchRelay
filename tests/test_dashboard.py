@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from researchrelay.dashboard import page
-from researchrelay.dashboard.model import prompt
+from researchrelay.dashboard.model import gpu, prompt
 from researchrelay.dashboard.model import run as views
 from researchrelay.dashboard.model.health import health
 from researchrelay.dashboard.profile import Profiles
@@ -620,3 +620,152 @@ def test_timeline_places_each_score_at_its_scoring_time(registry):
     rows = {e["n"]: e for e in views.timeline(run, Profiles())["experiments"]}
     assert rows[2]["score_at"] == views.timestamp("2026-11-05T02:00:00+00:00")
     assert rows[1]["score_at"] is None
+
+
+def gpu_events(path: Path, job: str, experiment: int, *steps, **end):
+    """Append one job's events; each step is (state, HH:MM:SS) and `end` goes on the last."""
+    with (path / "events.jsonl").open("a") as stream:
+        for index, (state, stamp) in enumerate(steps):
+            event = {
+                "type": f"gpu_job_{state}",
+                "phase": f"gpu_job_{state}",
+                "experiment": experiment,
+                "job_id": job,
+                "timestamp": f"2026-11-05T{stamp}+00:00",
+                **(end if index == len(steps) - 1 else {}),
+            }
+            stream.write(json.dumps(event) + "\n")
+
+
+def three_gpu_jobs(path: Path):
+    gpu_events(
+        path,
+        "aaaa",
+        1,
+        ("queued", "01:00:00"),
+        ("submitted", "01:00:01"),
+        ("running", "01:00:30"),
+        ("failed", "01:00:40"),
+        exit_code=1,
+        message="FAILED",
+    )
+    gpu_events(
+        path,
+        "bbbb",
+        1,
+        ("queued", "01:01:00"),
+        ("running", "01:02:00"),
+        ("succeeded", "01:03:00"),
+        exit_code=0,
+    )
+    gpu_events(path, "cccc", 2, ("queued", "01:00:00"), ("cancelled", "01:00:20"))
+
+
+def test_run_without_gpu_jobs_has_no_gpu_figures(registry):
+    run = registry.get("demo-123456")
+    summary = views.summary(run, Profiles())
+    assert summary["gpu"] is None
+    assert [row["gpu"] for row in summary["experiments"]] == [None, None, None]
+    assert views.timeline(run, Profiles())["gpu_jobs"] == []
+    assert views.experiment_detail(run, Profiles(), 1)["gpu_jobs"] == []
+
+
+def test_gpu_jobs_are_counted_per_run_and_per_experiment(registry):
+    run = registry.get("demo-123456")
+    three_gpu_jobs(run.path)
+    summary = views.summary(run, Profiles())
+    assert summary["gpu"] == {
+        "jobs": 3,
+        "gpu_s": 70.0,
+        "queued_s": 110.0,
+        "failed": 1,
+        "cancelled": 1,
+        "running": 0,
+        "queued": 0,
+    }
+    per_experiment = {row["n"]: row["gpu"] for row in summary["experiments"]}
+    assert (per_experiment[1]["jobs"], per_experiment[1]["gpu_s"]) == (2, 70.0)
+    assert (per_experiment[2]["jobs"], per_experiment[2]["cancelled"]) == (1, 1)
+    assert per_experiment[3] is None
+    jobs = views.experiment_detail(run, Profiles(), 1)["gpu_jobs"]
+    assert [(j["id"], j["state"], j["queued_s"], j["run_s"], j["exit_code"]) for j in jobs] == [
+        ("aaaa", "failed", 30.0, 10.0, 1),
+        ("bbbb", "succeeded", 60.0, 60.0, 0),
+    ]
+    never_ran = views.experiment_detail(run, Profiles(), 2)["gpu_jobs"][0]
+    assert (never_ran["state"], never_ran["queued_s"], never_ran["run_s"]) == (
+        "cancelled",
+        20.0,
+        None,
+    )
+    assert [j["id"] for j in views.timeline(run, Profiles())["gpu_jobs"]] == [
+        "aaaa",
+        "cccc",
+        "bbbb",
+    ]
+
+
+def test_gpu_record_gives_scheduler_times_and_request(registry):
+    run = registry.get("demo-123456")
+    three_gpu_jobs(run.path)
+    start = views.timestamp("2026-11-05T01:00:00+00:00")
+    assert start is not None
+    record = run.path / "gpu-jobs/aaaa/record.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "job_id": "aaaa",
+                "experiment": 1,
+                "state": "failed",
+                "gpus": 2,
+                "minutes": 5,
+                "submitted": start,
+                "started": start + 20,
+                "ended": start + 24,
+                "exit_code": 1,
+                "message": "FAILED",
+                "stdout": str(run.path / "work/worker_reviewer1/gpu-jobs/aaaa/stdout.log"),
+            }
+        )
+    )
+    job = views.experiment_detail(run, Profiles(), 1)["gpu_jobs"][0]
+    assert (job["queued_s"], job["run_s"], job["gpus"], job["minutes"]) == (20.0, 4.0, 2, 5)
+    assert "stdout" not in job
+    # Two GPUs for four seconds are eight GPU-seconds; the other job ran for sixty.
+    assert views.summary(run, Profiles())["gpu"]["gpu_s"] == 68.0
+
+
+def test_active_gpu_jobs_are_measured_up_to_now():
+    events = [
+        {"type": "gpu_job_queued", "job_id": "q", "experiment": 1},
+        {"type": "gpu_job_queued", "job_id": "r", "experiment": 1},
+        {"type": "gpu_job_running", "job_id": "r", "experiment": 1},
+    ]
+    stamps = ("2026-11-05T01:00:00+00:00", "2026-11-05T01:00:10+00:00", "2026-11-05T01:00:40+00:00")
+    trail = [{**event, "timestamp": stamp} for event, stamp in zip(events, stamps, strict=True)]
+    now = views.timestamp("2026-11-05T01:02:00+00:00")
+    assert now is not None
+    waiting, running = gpu.view(gpu.collect([], trail), now)
+    assert (waiting["state"], waiting["queued_s"], waiting["run_s"]) == ("queued", 120.0, None)
+    assert (running["state"], running["queued_s"], running["run_s"]) == ("running", 30.0, 80.0)
+    totals = gpu.totals([waiting, running])
+    assert totals is not None
+    assert (totals["running"], totals["queued"], totals["failed"]) == (1, 1, 0)
+
+
+def test_snapshot_keeps_gpu_jobs_without_host_paths(tmp_path):
+    runs = tmp_path / "runs"
+    path = write_run(runs)
+    gpu_events(
+        path,
+        "aaaa",
+        1,
+        ("queued", "01:00:00"),
+        ("failed", "01:00:40"),
+        message=f"sbatch: cannot open {path}/gpu-jobs/aaaa/job.sh",
+    )
+    target = write_snapshot(tmp_path / "out", Registry([runs], []).scan(), Profiles())
+    text = target.read_text()
+    assert '"gpu_jobs"' in text and "sbatch: cannot open" in text
+    assert str(tmp_path) not in text

@@ -62,6 +62,31 @@ def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(ru
     assert "Worker repair retries | 1 per assumption" in plan
     assert cli.runtime_config(runtime)[0]["max_worker_retries"] == 1
     assert cli.runtime_config(runtime)[0]["memory_guard"] is True
+    assert "GPU jobs" not in plan and "run_gpu" not in plan
+
+
+def test_gpu_runtime_check_and_prepare_are_offline(runtime):
+    config = json.loads(runtime.read_text())
+    config["gpu"] = {
+        "backend": "slurm", "roles": ["worker"],
+        "max_gpus_per_job": 1, "max_minutes_per_job": 30,
+        "max_running_jobs_per_experiment": 1, "max_jobs_per_experiment": 8,
+        "max_gpu_hours": 40,
+        "slurm": {"account": "project", "partition": "batch", "gpu_type": "a100",
+                  "cpus_per_gpu": 32, "memory_per_gpu": "80G"},
+    }
+    runtime.write_text(json.dumps(config))
+    args = ["--task", str(EXAMPLE), "--runtime", str(runtime)]
+    assert cli.dispatch(cli.parser().parse_args(["check", *args]))["task_valid"]
+    plan = cli.dispatch(cli.parser().parse_args(["prepare", *args]))["plan"]
+    assert "max_gpu_hours=40" in plan and "memory_per_gpu=80G" in plan
+    roles = [line for line in plan.splitlines() if "run_gpu" in line]
+    assert len(roles) == 1 and roles[0].startswith("| worker |")
+    config["gpu"]["roles"] = ["planner"]
+    runtime.write_text(json.dumps(config))
+    for command in ("check", "prepare"):
+        with pytest.raises(RelayError, match="gpu.roles"):
+            cli.dispatch(cli.parser().parse_args([command, *args]))
 
 
 @pytest.mark.parametrize(

@@ -23,6 +23,7 @@ let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
       }).length
     : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
 let used = 0, prompts = 0, pendingQuestion;
+const pendingGpu = new Map();
 fs.writeFileSync(path.join(process.cwd(), 'fake.pid'), String(process.pid));
 readline.createInterface({input:process.stdin}).on('line', async line => {
   const command = JSON.parse(line);
@@ -32,6 +33,11 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     return;
   }
   if (command.type === 'get_commands') {
+    if (config.gpu_tools) {
+      reply({commands:['__harness_ready', '__harness_gpu_reply'].map(name => ({name,source:'extension',
+        sourceInfo:{path:'/opt/harness/harness-accounting/index.ts'}}))});
+      return;
+    }
     reply({commands:[{name:'__harness_ready',source:'extension',
       sourceInfo:{path:'/opt/harness/harness-accounting/index.ts'}}]});
     return;
@@ -40,6 +46,13 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     const control = JSON.parse(command.message.slice('/__harness_ready '.length));
     config = control.config || config; budget = control.budget;
     entry('harness_ready', {}); reply({disposition:'handled'}); return;
+  }
+  if (command.message?.startsWith('/__harness_gpu_reply ')) {
+    const answer = JSON.parse(command.message.slice('/__harness_gpu_reply '.length));
+    reply({disposition:'handled'});
+    pendingGpu.get(answer.call_id)(answer);
+    pendingGpu.delete(answer.call_id);
+    return;
   }
   if (command.message?.startsWith('/__harness_answer ')) {
     const answer = JSON.parse(command.message.slice('/__harness_answer '.length));
@@ -124,6 +137,30 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
       entry('harness_question',{call_id,question:request.question});
     });
   }
+  let gpuOutput;
+  if (request.fake === 'gpu') {
+    if (!config.gpu_tools) throw Error('GPU tools are disabled');
+    let sequence = 0;
+    const gpu = (name, args) => new Promise(resolve => {
+      const call_id = `gpu_${++sequence}`;
+      pendingGpu.set(call_id, resolve);
+      entry('harness_gpu_request', {call_id, name, args});
+    });
+    fs.writeFileSync(path.join(workspace, 'gpu-check.py'), 'print(42)\n');
+    const args = {interpreter:'python', script:'gpu-check.py', args:['x y', ';'], minutes:1};
+    const refused = await gpu('run_gpu', {...args, gpus:99});
+    if (!refused.error?.includes('max_gpus_per_job')) throw Error('Expected GPU limit error');
+    const submitted = await gpu('run_gpu', args);
+    const {job_id} = submitted.result;
+    let status;
+    do {
+      status = (await gpu('gpu_status', {job_id, wait_seconds:3})).result;
+    } while (['queued','running'].includes(status.state));
+    if (status.state !== 'succeeded') throw Error(`GPU job failed: ${JSON.stringify(status)}`);
+    gpuOutput = fs.readFileSync(status.stdout, 'utf8');
+    const unfinished = await gpu('run_gpu', args);
+    if (unfinished.error) throw Error(unfinished.error);
+  }
   if (request.marker) fs.writeFileSync(path.join(outputDirectory, 'candidate.txt'), request.marker);
   if (request.fake === 'worker_output_once' && prompts > 1)
     fs.writeFileSync(path.join(outputDirectory, 'predict.py'),'print(42)\n');
@@ -163,7 +200,8 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
       cwd:process.cwd(), workspace, output_directory:outputDirectory, response_path:responsePath,
       session_directory:sessionDirectory, session_id:sessionId, session_file:explicitSession,
       session_prompts:sessionPrompts,
-      ...(questionAnswer===undefined ? {} : {answer:questionAnswer})};
+      ...(questionAnswer===undefined ? {} : {answer:questionAnswer}),
+      ...(gpuOutput===undefined ? {} : {gpu_output:gpuOutput})};
     if (request.auth_failure || request.quota_failures || request.sandbox_credential_probe) {
       const auth = JSON.parse(fs.readFileSync('/pi/auth.json', 'utf8'));
       if (auth['openai-codex']) {

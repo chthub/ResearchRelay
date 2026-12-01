@@ -224,7 +224,10 @@ def load_resume(
     state = read_json(source / "result.json")
     if (
         state.get("status") != "interrupted"
-        or state.get("shutdown_confirmed") is not True
+        or not (
+            state.get("shutdown_confirmed") is True
+            or ("gpu" in config and state.get("gpu_shutdown_pending") is True)
+        )
         or (state.get("selection") is not None and not _initial_delivery_failure(source, state))
         or state.get("delivered")
     ):

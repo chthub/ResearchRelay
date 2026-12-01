@@ -27,7 +27,7 @@ function RunHeader(s) {
   return html`${TopBar(html`<span>/</span><a href="#/">${T.all_runs}</a><span>/</span><span class="cur">${s.name}</span>`, fresh)}
   <main class="shell">
     <section class="hero"><div class="hero-top">${Badge(s.health, s.result.goal_met)}<h1>${runHeadline(s)}</h1></div><p>${runDetail(s)}</p>${A.error ? html`<div class="errbar">Refresh failed: ${A.error}</div>` : ""}</section>
-    <section class="stats">${statsOf(s).map(Stat)}</section>
+    <section class="stats ${s.gpu ? "n7" : ""}">${statsOf(s).map(Stat)}</section>
     <nav class="tabs" aria-label="Run views">${Object.entries(T.tabs).filter(([k]) => !SNAP || !["sessions", "events"].includes(k)).map(([k, v]) => html`<a class="${k === A.route.tab ? "on" : ""}" href="#/run/${encodeURIComponent(s.name)}/${k}${A.route.segment ? "?segment=1" : ""}">${v}</a>`)}</nav>
     <div class="view" id="view" data-keep></div>
   </main>`;
