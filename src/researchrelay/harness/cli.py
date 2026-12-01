@@ -106,7 +106,10 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         config.get("model_calls", 200),
         config.setdefault("max_workers", 1),
         config.setdefault("max_worker_retries", 1),
+        config.get("planner_mode", "batch"),
     )
+    if limits.planner_mode not in ("batch", "rolling"):
+        raise RelayError("planner_mode must be 'batch' or 'rolling'")
     if any(
         type(v) is not int or v < 1
         for v in (limits.candidates, limits.model_calls, limits.max_workers)
@@ -138,6 +141,7 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
         f"{limits.model_calls} provider calls |",
         f"| CPU total | {config['cpus']} |",
         f"| Parallel assumption limit | {limits.max_workers}; disjoint CPU slots |",
+        f"| Planner mode | {limits.planner_mode} |",
         f"| Worker repair retries | {limits.max_worker_retries} per assumption; "
         "initial attempt excluded |",
         "| Assumption resources | Shared by worker → evaluator → reviewer, including repairs |",

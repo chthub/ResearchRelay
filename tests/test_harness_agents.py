@@ -1748,6 +1748,58 @@ def test_worker_batch_slots_refill_and_return_unused_quota(setup, tmp_path):
     assert runner.model_calls == 6
 
 
+def test_rolling_worker_and_planner_reservations_share_the_run_budget(setup, tmp_path):
+    make, _ = setup
+    runner = make(budget=12, cpus=3, max_workers=3)
+    runner.begin_worker_batch(3, rolling=True)
+    planner = tmp_path / "shared/planner"
+    first = act(runner, planner, "planner")
+    held = [Event(), Event()]
+    release = [Event(), Event()]
+
+    def worker(i):
+        with runner.assumption():
+            act(runner, tmp_path / f"shared/worker-{i}")
+            held[i].set()
+            assert release[i].wait(10)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            workers = [pool.submit(worker, i) for i in range(2)]
+            for event in held:
+                assert event.wait(5)
+            assert runner.model_calls == 3
+            available = runner.available_model_calls
+            assert 0 < available < 12 - runner.model_calls
+            pending = [{"number": 1, "parent": 0, "instruction": "Still running"}]
+            turn = act(
+                runner, planner, "planner", history=[], running_experiments=pending,
+                response={"stop": False, "experiments": []},
+            )
+            assert turn["pid"] == first["pid"] and turn["prompts"] == 2
+            assert runner.available_model_calls == available - 1
+            early = act(
+                runner, planner, "planner", history=[], running_experiments=pending,
+                response={"stop": True, "experiments": [], "selection": 1},
+            )
+            assert early["selection"] == 1 and early["prompts"] == 3
+            before_release = runner.available_model_calls
+            release[0].set()
+            workers[0].result(timeout=5)
+            assert runner.available_model_calls > before_release
+            act(runner, tmp_path / "shared/worker-refill")
+            release[1].set()
+            workers[1].result(timeout=5)
+    finally:
+        for event in release:
+            event.set()
+
+    act(runner, planner, "planner", running_experiments=[], attempts=12 - runner.model_calls)
+    assert runner.model_calls == 12 and runner.available_model_calls == 0
+    with pytest.raises(AgentError, match="budget"):
+        act(runner, planner, "planner")
+
+
 def test_close_interrupts_concurrent_workers_and_joins_acts(setup, tmp_path, monkeypatch):
     make, released = setup
     runner = make(budget=4, cpus=2, max_workers=2)

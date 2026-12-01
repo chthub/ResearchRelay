@@ -16,8 +16,9 @@ import pytest
 from researchrelay.harness import agents as agent_module
 from researchrelay.harness.agents import PiAgents
 from researchrelay.harness.engine import Harness, Limits
+from researchrelay.harness.resume import load_resume
 from researchrelay.harness.role_runtime import RuntimeRegistry, live_namespace_members
-from researchrelay.harness.task import Evaluation, Evaluator, Task
+from researchrelay.harness.task import Evaluation, Evaluator, Task, write_json
 from researchrelay.runtime.providers import ProviderResources
 
 PROJECT = Path(__file__).parents[1]
@@ -64,10 +65,10 @@ class GatedAgents:
         self.fail: set[str] = set()
         self.batch_sizes: list[int] = []
 
-    def assumption(self):
+    def assumption(self, *, pending_workers: int | None = None):
         return nullcontext()
 
-    def begin_worker_batch(self, count: int) -> None:
+    def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None:
         self.trace.add("batch", str(count))
         self.batch_sizes.append(count)
 
@@ -172,6 +173,7 @@ def harness(
     *,
     candidates: int,
     workers: int,
+    planner_mode: str = "batch",
 ) -> Harness:
     task = Task(
         "parallel",
@@ -185,7 +187,7 @@ def harness(
         tmp_path / "run",
         agents=agents,
         evaluator=evaluator,
-        limits=Limits(candidates=candidates, max_workers=workers),
+        limits=Limits(candidates=candidates, max_workers=workers, planner_mode=planner_mode),
         deadline=time.monotonic() + 15,
     )
     original = instance._record
@@ -415,6 +417,165 @@ def test_candidate_budget_rejects_whole_batch_without_truncating(
     assert_closed(result, agents, evaluator)
 
 
+def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path):
+    calls = [threading.Event() for _ in range(5)]
+    return_empty = threading.Event()
+    recorded = {label: threading.Event() for label in "ABCDEF"}
+
+    class RollingAgents(GatedAgents):
+        def act(self, role, request, **kwargs):
+            response = super().act(role, request, **kwargs)
+            if role == "planner":
+                index = len(self.planner_requests) - 1
+                calls[index].set()
+                if index == 2:
+                    wait(return_empty)
+            return response
+
+    trace = Trace()
+    agents = RollingAgents(
+        [
+            proposal(*"ABC"),
+            proposal(*"DEF"),
+            proposal(),
+            {"stop": True, "experiments": [], "selection": 6},
+            {"stop": True, "experiments": [], "selection": 4},
+        ],
+        list("ABCDEF"),
+        trace,
+    )
+    class RejectB(OrderedEvaluator):
+        def evaluate(self, candidate: Path) -> Evaluation:
+            evaluation = super().evaluate(candidate)
+            if (candidate / "answer.txt").read_text() == "B":
+                return Evaluation(False, None, False)
+            return evaluation
+
+    evaluator = RejectB(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=6, workers=3, planner_mode="rolling")
+    original = instance._record
+
+    def record(phase: str, **fields) -> None:
+        original(phase, **fields)
+        if phase == "reviewed":
+            recorded[fields["latest"]["instruction"]].set()
+
+    instance._record = record
+
+    def control():
+        for label in "ABC":
+            wait(agents.started[label])
+        agents.release["B"].set()
+        wait(calls[1])
+        wait(agents.started["D"])
+        assert not agents.finished["A"].is_set() and not agents.finished["C"].is_set()
+        agents.release["A"].set()
+        wait(calls[2])
+        wait(agents.started["E"])
+        for label in "CD":
+            agents.release[label].set()
+            wait(recorded[label])
+        wait(agents.started["F"])
+        assert len(agents.planner_requests) == 3
+        return_empty.set()
+        wait(calls[3])
+        agents.release["E"].set()
+        wait(recorded["E"])
+        agents.release["F"].set()
+        wait(calls[4])
+
+    result = controlled(instance, agents, control)
+    assert result["status"] == "completed", result.get("error")
+    assert result["selection"]["number"] == 4
+    assert result["planner_notified_experiments"] == [1, 2, 3, 4, 5, 6]
+    requests = agents.planner_requests
+    assert [[e["number"] for e in r["completed_experiments"]] for r in requests] == [
+        [], [2], [1], [3, 4], [5, 6]
+    ]
+    assert requests[1]["running_experiments"] == [
+        {"number": 1, "instruction": "A", "parent": 0},
+        {"number": 3, "instruction": "C", "parent": 0},
+    ]
+    assert requests[1]["queued_experiments"] == []
+    assert {e["number"] for e in requests[2]["queued_experiments"]} >= {6}
+    assert requests[1]["free_worker_slots"] == 1
+    assert [r["remaining_candidates"] for r in requests] == [6, 3, 0, 0, 0]
+    assert 0 < requests[1]["remaining_wall_seconds"] < 15
+    assert requests[1]["remaining_model_calls"] == 195  # 1 planner, 3 workers, 1 review.
+    assert requests[1]["completed_experiments"][0]["accepted"] is False
+    assert requests[-1]["free_worker_slots"] == 3
+    assert agents.peak == 3
+
+
+def test_rolling_resume_keeps_out_of_order_results_and_pending_experiments(tmp_path: Path):
+    trace = Trace()
+    second_turn_answered = threading.Event()
+
+    class InterruptingAgents(GatedAgents):
+        def act(self, role, request, **kwargs):
+            if role == "planner" and len(self.planner_requests) == 2:
+                raise RuntimeError("planning interrupted")
+            response = super().act(role, request, **kwargs)
+            if role == "planner" and len(self.planner_requests) == 2:
+                second_turn_answered.set()
+            return response
+
+        def _work(self, label, request, workspace, deadline):
+            path = (workspace.parents[1] / "agents" / f"{workspace.name}-worker/host/request.jsonl")
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"number": request["number"]}) + "\n")
+            return super()._work(label, request, workspace, deadline)
+
+    labels = list("ABCDEF")
+    agents = InterruptingAgents([proposal(*labels), proposal()], labels, trace)
+    source = harness(
+        tmp_path, agents, OrderedEvaluator(trace), candidates=6, workers=3, planner_mode="rolling"
+    )
+
+    def control():
+        for label in "ABC":
+            wait(agents.started[label])
+        agents.release["B"].set()
+        wait(second_turn_answered)
+        wait(agents.started["D"])
+        agents.release["C"].set()
+        wait(agents.closed)
+
+    interrupted = controlled(source, agents, control)
+    assert interrupted["error"]["message"] == "planning interrupted"
+    assert interrupted["planner_notified_experiments"] == [2]
+    assert [e["number"] for e in interrupted["history"]] == [2, 3]
+    assert [e["number"] for e in interrupted["pending_experiments"]] == [1, 4, 5, 6]
+    config = {"planner_mode": "rolling"}
+    write_json(source.directory / "runtime-config.json", config)
+    write_json(source.directory / "task-view.json", source.task.public_view())
+    resume = load_resume(source.directory, source.task, config, source.limits)
+    assert {1, 4} <= set(resume.restart_workers) <= {1, 4, 5}
+    assert not (source.directory / "work/worker_reviewer6").exists()
+
+    # An early stop with a still-pending selection drains all the recovered work.
+    stop = {"stop": True, "experiments": [], "selection": 2}
+    continued = GatedAgents([stop, stop], labels, trace, gated=False)
+    continued.model_calls = resume.model_calls
+    evaluator = OrderedEvaluator(trace)
+    target = harness(
+        tmp_path / "continued",
+        continued,
+        evaluator,
+        candidates=6,
+        workers=3,
+        planner_mode="rolling",
+    )
+    result = target.run(resume=resume)
+    assert result["status"] == "completed", result.get("error")
+    assert sorted(evaluator.evaluated) == ["A", "D", "E", "F"]
+    assert sorted(
+        e["number"] for r in continued.planner_requests for e in r["completed_experiments"]
+    ) == [1, 3, 4, 5, 6]
+    assert result["admitted"] == 6
+    assert result["planner_notified_experiments"] == [1, 2, 3, 4, 5, 6]
+
+
 def test_passed_does_not_end_research_and_planner_explicitly_selects(tmp_path: Path):
     trace = Trace()
     agents = GatedAgents([proposal("A", "B", "C")], list("ABC"), trace)
@@ -504,12 +665,12 @@ class NativeWorkers(GatedAgents):
         self.backend, self.native_fail = backend, fail
         self.native_inputs: dict[str, Path] = {}
 
-    def assumption(self):
-        return self.backend.assumption()
+    def assumption(self, *, pending_workers: int | None = None):
+        return self.backend.assumption(pending_workers=pending_workers)
 
-    def begin_worker_batch(self, count: int) -> None:
-        super().begin_worker_batch(count)
-        self.backend.begin_worker_batch(count)
+    def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None:
+        super().begin_worker_batch(count, rolling=rolling)
+        self.backend.begin_worker_batch(count, rolling=rolling)
 
     def _work(self, label: str, request: dict, workspace: Path, deadline: float) -> dict:
         mode = ("bad" if label == "A" else "hang") if self.native_fail else "success"

@@ -386,8 +386,15 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
             )
     state = mechanical.read(run / "result.json") or mechanical.read(run / "state.json")
     pending = [e["number"] for e in state.get("pending_experiments", [])]
-    if interrupts and not interrupts[-1]["unfinished_experiments"]:
-        interrupts[-1].update(unfinished_experiments=pending, unfinished_source="state_pending")
+    if interrupts:
+        unfinished = interrupts[-1]["unfinished_experiments"]
+        if not unfinished:
+            interrupts[-1].update(unfinished_experiments=pending, unfinished_source="state_pending")
+        elif state.get("planner_mode") == "rolling" and set(pending) - set(unfinished):
+            interrupts[-1].update(
+                unfinished_experiments=sorted(set(unfinished).union(pending)),
+                unfinished_source="dispatch_or_assumption_events_and_state_pending",
+            )
     calls = tool_calls(run, cache)
     jobs = Counter()
     waiting = defaultdict(

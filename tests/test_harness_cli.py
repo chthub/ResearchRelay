@@ -63,6 +63,19 @@ def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(ru
     assert cli.runtime_config(runtime)[0]["memory_guard"] is True
 
 
+@pytest.mark.parametrize("mode", [None, "rolling", "invalid"])
+def test_runtime_planner_mode(runtime, mode):
+    config = json.loads(runtime.read_text())
+    if mode is not None:
+        config["planner_mode"] = mode
+    runtime.write_text(json.dumps(config))
+    if mode == "invalid":
+        with pytest.raises(RelayError, match="planner_mode"):
+            cli.runtime_config(runtime)
+    else:
+        assert cli.runtime_config(runtime)[1].planner_mode == (mode or "batch")
+
+
 def test_fallback_accounts_resolve_without_reading_and_plan_uses_directory_names(runtime):
     config = json.loads(runtime.read_text())
     config["auth_file"] = "private-primary/agent-main/auth.json"

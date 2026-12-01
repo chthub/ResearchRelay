@@ -411,7 +411,8 @@ def collect(run) -> dict:
     roles = role_rows(run, ended)
     attempts: dict[tuple[int, int | str], dict] = {}
     current: dict[int, dict] = {}
-    numbers = set(state.get("experiments") or [])
+    pending_experiments = {item["number"]: item for item in state.get("pending_experiments", [])}
+    numbers = set(state.get("experiments") or []) | pending_experiments.keys()
     by_instruction: dict[str, int] = {}
     for item in [
         *(e.get("latest", {}) for e in trail),
@@ -499,7 +500,7 @@ def collect(run) -> dict:
             and (
                 latest.get("accepted") is True
                 or latest.get("retries_exhausted")
-                or review.get("verdict") == "reject"
+                or review.get("verdict") in {"approve", "reject"}
                 or not latest.get("candidate")
             )
         )
@@ -626,6 +627,7 @@ def collect(run) -> dict:
             {
                 "n": n,
                 "question": latest.get("instruction")
+                or pending_experiments.get(n, {}).get("instruction")
                 or next(
                     (
                         r["request"].get("instruction")

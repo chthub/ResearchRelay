@@ -120,6 +120,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
     now = time.time()
     selected = (facts["selection"] or {}).get("number")
     show_gain = not profile.get("engineering_only")
+    running = set(facts["state"].get("running_experiments", []))
     for e in facts["experiments"]:
         metrics = e["metrics"]
         score = score_of(e["evaluation"], metrics, profile)
@@ -130,7 +131,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
             state = "done"
         elif ended:
             state = "unfinished"
-        elif "active" in nodes.values():
+        elif e["n"] in running or "active" in nodes.values():
             state = "active"
         else:
             state = "waiting"
@@ -406,7 +407,7 @@ def card(run, profiles) -> dict:
         done += bool(
             item.get("accepted")
             or item.get("retries_exhausted")
-            or review.get("verdict") == "reject"
+            or review.get("verdict") in {"approve", "reject"}
             or not item.get("candidate")
         )
         evaluation = item.get("evaluation") or {}
@@ -419,7 +420,7 @@ def card(run, profiles) -> dict:
     age = None if ended else last_activity_age(run)
     job = None if ended else job_state(run.job)
     runtime = read_json(run.metadata_root / "runtime.json")
-    active = state.get("pending_experiments")
+    active = state.get("running_experiments", state.get("pending_experiments"))
     value = {
         "name": run.name,
         "task": task,

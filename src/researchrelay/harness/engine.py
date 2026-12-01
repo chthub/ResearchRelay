@@ -7,8 +7,8 @@ import os
 import shutil
 import time
 from collections.abc import Callable
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
-from contextlib import AbstractContextManager
+from concurrent.futures import FIRST_COMPLETED, FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
@@ -37,9 +37,9 @@ class Agents(Protocol):
     @property
     def model_calls(self) -> int: ...
 
-    def begin_worker_batch(self, count: int) -> None: ...
+    def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None: ...
 
-    def assumption(self) -> AbstractContextManager[None]: ...
+    def assumption(self, *, pending_workers: int | None = None) -> AbstractContextManager[None]: ...
 
     def act(
         self,
@@ -70,6 +70,7 @@ class Limits:
     model_calls: int = 200
     max_workers: int = 1
     max_worker_retries: int = 1
+    planner_mode: str = "batch"
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,7 @@ class Harness:
         self.selection: dict | None = None
         self._attempts: dict[int, int] = {}
         self.lock = RLock()
+        self.planner_lock = RLock()
         self.started = time.monotonic()
         self.state: dict = {
             "task": task.name, "status": "running", "phase": "starting",
@@ -116,6 +118,10 @@ class Harness:
         self.notified = 0
         self.pending: list[dict] = []
         self.saved_workers: dict[int, dict] = {}
+        self.rolling = limits.planner_mode == "rolling"
+        self.running: set[int] = set()
+        self.notified_experiments: set[int] = set()
+        self.deferred_stop = False
 
     def _snapshot(self, number: int, attempt: int, workspace: Path, repair: dict | None) -> None:
         """Keep the small records a repair overwrites; check data stays in the workspace."""
@@ -156,6 +162,13 @@ class Harness:
                 pending_experiments=list(self.pending),
                 **fields,
             )
+            if self.rolling:
+                self.state.update(
+                    planner_mode="rolling",
+                    running_experiments=sorted(self.running),
+                    planner_notified_experiments=sorted(self.notified_experiments),
+                    planner_deferred_stop=self.deferred_stop,
+                )
             quota = getattr(self.agents, "provider_quota", {})
             self.state["provider_quota"] = {
                 key: self._previous_quota.get(key, 0) + quota.get(key, 0)
@@ -456,20 +469,21 @@ class Harness:
         (job.workspace / "question.md").write_text(question + "\n")
         reply = self.directory / "work" / "planner" / f"worker{job.number}_reply.md"
         self._record("worker_question", experiment=job.number, question=question)
-        response = self._act(
-            "planner",
-            {
-                "mode": "answer_question",
-                "experiment": job.number,
-                "instruction": job.instruction,
-                "parent": job.request["parent"],
-                "parent_output_directory": job.request["parent_output_directory"],
-                "question": question,
-                "question_path": self._shared_path(job.workspace / "question.md"),
-                "reply_path": self._shared_path(reply),
-            },
-            materials=self._materials(),
-        )
+        with self.planner_lock:
+            response = self._act(
+                "planner",
+                {
+                    "mode": "answer_question",
+                    "experiment": job.number,
+                    "instruction": job.instruction,
+                    "parent": job.request["parent"],
+                    "parent_output_directory": job.request["parent_output_directory"],
+                    "question": question,
+                    "question_path": self._shared_path(job.workspace / "question.md"),
+                    "reply_path": self._shared_path(reply),
+                },
+                materials=self._materials(),
+            )
         answer = response.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise RelayError("Planner must return a nonempty text answer to the worker question")
@@ -601,7 +615,12 @@ class Harness:
             experiment=job.number,
             attempt=job.attempt,
         )
-        with self.agents.assumption(), span(self.directory, "assumption", experiment=job.number):
+        resources = (
+            self.agents.assumption(pending_workers=len(self.pending))
+            if self.rolling
+            else self.agents.assumption()
+        )
+        with resources, span(self.directory, "assumption", experiment=job.number):
             for repair_round in range(max_retries + 1):
                 result = self._assess(
                     job,
@@ -613,14 +632,9 @@ class Harness:
                 if revise and repair_round == max_retries:
                     result["retries_exhausted"] = True
                 terminal = not revise or repair_round == max_retries
-                with self.lock:
-                    if terminal:
-                        self.pending = [
-                            item for item in self.pending if item["number"] != job.number
-                        ]
-                    self._remember(result)
                 if terminal:
-                    return result
+                    break
+                self._remember(result)
                 prior_findings = result["review"]
                 job = self._prepare_worker(
                     job.number,
@@ -630,27 +644,21 @@ class Harness:
                     previous=result,
                     repair_round=repair_round + 1,
                 )
-        raise AssertionError("A pipeline must complete at least one attempt")
+            else:
+                raise AssertionError("A pipeline must complete at least one attempt")
+        with self.lock:
+            self.pending = [item for item in self.pending if item["number"] != job.number]
+            self.running.discard(job.number)
+            self._remember(result)
+        return result
 
-    def _parallel(self, jobs: list[_Worker], *, max_retries: int | None = None) -> list[dict]:
-        width = min(self.limits.max_workers, len(jobs))
-        self.agents.begin_worker_batch(width)
-        self._record(
-            "parallel_workers", experiments=[job.number for job in jobs], max_workers=width
-        )
+    @contextmanager
+    def _worker_pool(self, width: int):
         pool = ThreadPoolExecutor(max_workers=width, thread_name_prefix="harness-worker")
-        retries = self.limits.max_worker_retries if max_retries is None else max_retries
-        futures = [pool.submit(self._pipeline, job, retries) for job in jobs]
         try:
-            done, _ = wait(futures, return_when=FIRST_EXCEPTION)
-            for future in futures:
-                if future in done and future.exception() is not None:
-                    future.result()
-            # Return in submission order; history is kept sorted as pipelines finish.
-            results = [future.result() for future in futures]
+            yield pool
         except BaseException:
-            for future in futures:
-                future.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
             # Both execution layers must stop before joining pipelines blocked in either one.
             try:
                 self.evaluator.close()
@@ -659,14 +667,63 @@ class Harness:
             raise
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
+
+    def _parallel(self, jobs: list[_Worker], *, max_retries: int | None = None) -> list[dict]:
+        width = min(self.limits.max_workers, len(jobs))
+        self.agents.begin_worker_batch(width)
+        self._record(
+            "parallel_workers", experiments=[job.number for job in jobs], max_workers=width
+        )
+        retries = self.limits.max_worker_retries if max_retries is None else max_retries
+        with self._worker_pool(width) as pool:
+            futures = [pool.submit(self._pipeline, job, retries) for job in jobs]
+            done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+            for future in futures:
+                if future in done and future.exception() is not None:
+                    future.result()
+            # Return in submission order; history is kept sorted as pipelines finish.
+            results = [future.result() for future in futures]
         self.agents.begin_worker_batch(1)
         return results
 
-    def _research(self) -> None:
-        while True:
-            completed = {}
-            for result in self.history[self.notified :]:
-                completed[result["number"]] = {
+    def _completed(self, history: list[dict]) -> list[dict]:
+        if not self.rolling:
+            return history[self.notified :]
+        return [item for item in history if item["number"] not in self.notified_experiments]
+
+    def _finished_history(self) -> list[dict]:
+        # A review that initiated another repair is not a finished experiment.
+        pending = {item["number"] for item in self.pending}
+        return [item for item in self.history if item["number"] not in pending]
+
+    def _plan(self) -> bool:
+        with self.planner_lock:
+            with self.lock:
+                history = self._finished_history() if self.rolling else self.history
+                pending = bool(self.pending)
+                remaining_calls = max(0, self.limits.model_calls - self.agents.model_calls)
+                scheduling = (
+                    {
+                        "planner_mode": "rolling",
+                        "running_experiments": [
+                            item for item in self.pending if item["number"] in self.running
+                        ],
+                        "queued_experiments": [
+                            item for item in self.pending if item["number"] not in self.running
+                        ],
+                        "free_worker_slots": self.limits.max_workers - len(self.running),
+                        "remaining_wall_seconds": max(0, self.deadline - time.monotonic()),
+                        "remaining_model_calls": remaining_calls,
+                        "available_model_calls": min(
+                            remaining_calls,
+                            getattr(self.agents, "available_model_calls", remaining_calls),
+                        ),
+                    }
+                    if self.rolling
+                    else {}
+                )
+            completed = [
+                {
                     "number": result["number"],
                     "parent": result["parent"],
                     "parent_output_directory": result["parent_output_directory"],
@@ -678,39 +735,86 @@ class Harness:
                     "accepted": result["accepted"],
                     **({"retries_exhausted": True} if result.get("retries_exhausted") else {}),
                 }
+                for result in self._completed(history)
+            ]
             with span(self.directory, "planning", next_experiment=self.admitted + 1) as end:
                 proposal = self._act(
                     "planner",
                     {
-                        "history": self.history,
+                        "history": history,
                         "baseline": self.baseline,
                         "experiment_limit": self.limits.candidates,
                         "remaining_candidates": self.limits.candidates - self.admitted,
-                        "completed_experiments": list(completed.values()),
+                        "completed_experiments": completed,
+                        **scheduling,
                     },
                     materials=self._materials(),
                 )
-                batch = parse_experiments(
+                experiments = parse_experiments(
                     proposal,
                     self.limits.candidates - self.admitted,
-                    submitted={item["number"] for item in self.history},
+                    submitted={item["number"] for item in history},
+                    allow_empty=self.rolling and pending,
                 )
-                self.notified = len(self.history)
-                end["experiments"] = list(range(self.admitted + 1, self.admitted + len(batch) + 1))
-            if not batch:
-                number = proposal.get("selection")
-                if type(number) is not int or number < 0:
-                    raise RelayError("Stopped planner must select a nonnegative integer selection")
-                result = selected_result(proposal, self.baseline, self.history)
-                self.selection = result
-                self._record("selected", selection=result)
-                return
-            for experiment in batch:
-                self.admitted += 1
-                experiment["number"] = self.admitted
-            self.pending = batch
-            self._record("admitted")
-            self._run_pending()
+                end["experiments"] = list(
+                    range(self.admitted + 1, self.admitted + len(experiments) + 1)
+                )
+            with self.lock:
+                self.notified = len(history)
+                if self.rolling:
+                    self.notified_experiments.update(item["number"] for item in completed)
+                self.deferred_stop = proposal["stop"] and pending
+                if proposal["stop"] and not pending:
+                    self.selection = selected_result(proposal, self.baseline, history)
+                    self._record("selected", selection=self.selection)
+                    return True
+                for experiment in experiments:
+                    self.admitted += 1
+                    experiment["number"] = self.admitted
+                self.pending.extend(experiments)
+                self._record("admitted" if experiments else "planner_waiting")
+            return False
+
+    def _research(self) -> None:
+        if self.rolling:
+            self._rolling_research()
+        else:
+            while not self._plan():
+                self._run_pending()
+
+    def _run_rolling_experiment(self, item: dict) -> dict:
+        with self.lock:
+            self.running.add(item["number"])
+        job = self._prepare_worker(item["number"], item["instruction"], parent=item["parent"])
+        return self._pipeline(job, self.limits.max_worker_retries)
+
+    def _rolling_research(self) -> None:
+        width = self.limits.max_workers
+        self.agents.begin_worker_batch(width, rolling=True)
+        with self._worker_pool(width) as pool:
+            futures: dict[int, Future[dict]] = {}
+            while True:
+                for number, future in list(futures.items()):
+                    if future.done():
+                        future.result()
+                        del futures[number]
+                with self.lock:
+                    queued = [item for item in self.pending if item["number"] not in futures]
+                    plan = not self.pending or (
+                        not self.deferred_stop and bool(self._completed(self._finished_history()))
+                    )
+                for item in queued:
+                    futures[item["number"]] = pool.submit(self._run_rolling_experiment, item)
+                if plan:
+                    if self._plan():
+                        break
+                elif not wait(
+                    futures.values(),
+                    timeout=max(0, self.deadline - time.monotonic()),
+                    return_when=FIRST_COMPLETED,
+                ).done:
+                    raise TimeoutError("Run time budget exhausted")
+        self.agents.begin_worker_batch(1)
 
     def _run_pending(self) -> None:
         jobs = [
@@ -831,6 +935,9 @@ class Harness:
                 self.baseline = dict(baseline) if baseline is not None else None
                 self._restore_evaluations()
                 self.admitted, self.notified = resume.admitted, resume.notified
+                if self.rolling:
+                    self.notified_experiments = set(restored["planner_notified_experiments"])
+                    self.deferred_stop = restored["planner_deferred_stop"]
                 self.pending = list(resume.pending)
                 self.saved_workers = dict(resume.saved_workers)
                 self.started -= resume.elapsed
@@ -857,7 +964,8 @@ class Harness:
                     pending_experiments=[item["number"] for item in self.pending],
                 )
                 self._record("resumed", history=self.history, baseline=self.baseline)
-                self._run_pending()
+                if not self.rolling:
+                    self._run_pending()
             else:
                 (self.directory / "work").mkdir(exist_ok=True)
                 self._record("starting")
