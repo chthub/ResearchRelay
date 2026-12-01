@@ -148,6 +148,7 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 | `snapshot` | Pi `models.json` with the model descriptor (`researchrelay model-snapshot` writes one) |
 | `runtime_env`, `node_modules` | Python environment for sandboxes; Pi installation |
 | `cpus`, `max_workers` | total CPUs; parallel experiment limit (each gets a disjoint CPU subset) |
+| `planner_mode` | `"batch"` (default) asks the planner after the whole batch; `"rolling"` asks after each finished experiment, grouping results that arrive while the planner is busy |
 | `seconds`, `candidates`, `model_calls` | wall-clock, experiment and model-call budgets |
 | `max_worker_retries` | formal repairs per experiment after the first attempt (default 1) |
 | `default_tools`, `extensions`, `skills` | Pi tools and extensions given to roles |

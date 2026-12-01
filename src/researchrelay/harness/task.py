@@ -84,7 +84,11 @@ def _command(value: Any) -> tuple[str, ...]:
 
 
 def parse_experiments(
-    proposal: dict, remaining: int | None = None, *, submitted: Collection[int] = ()
+    proposal: dict,
+    remaining: int | None = None,
+    *,
+    submitted: Collection[int] = (),
+    allow_empty: bool = False,
 ) -> list[dict]:
     """One planner response parser, used for correction and owner-side admission."""
     if type(proposal.get("stop")) is not bool:
@@ -100,7 +104,7 @@ def parse_experiments(
     if "selection" in proposal:
         raise RelayError("Select a delivery only when stop is true")
     values = proposal.get("experiments")
-    if not isinstance(values, list) or not values:
+    if not isinstance(values, list) or (not values and not allow_empty):
         raise RelayError("Planner must submit a nonempty experiments list")
     if remaining is not None and len(values) > remaining:
         raise RelayError("Planner batch exceeds the remaining candidate budget")

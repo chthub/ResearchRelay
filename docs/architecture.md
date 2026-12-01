@@ -28,13 +28,20 @@ flowchart LR
 
 1. **Plan.** The planner returns `{"stop": false, "experiments": [...]}`. Each experiment has an
    `instruction` and an integer `parent`: `0` is the fixed baseline; any other value is an
-   earlier experiment whose output directory the worker starts from. Parsing and validation
+   completed experiment whose output directory the worker starts from. Parsing and validation
    are in `task.parse_experiments`.
 2. **Execute.** Each experiment is an *assumption* that owns one resource group for its whole
    lifecycle: worker → generation → scoring → experiment review, including repair rounds.
    Up to `max_workers` assumptions run at once. A finished assumption frees its slot for the
-   next queued one. The planner is consulted again once the whole submitted batch is done, so
-   one early success never discards its siblings.
+   next queued one. The runtime's `planner_mode` controls when the same planner session
+   receives results:
+   - `"batch"` (default): once the whole submitted batch finishes.
+   - `"rolling"`: after each experiment finishes, unless a stop is pending. Results that
+     arrive while the planner is busy are grouped in the next notification. The request
+     includes `completed_experiments`, `running_experiments`, `queued_experiments`,
+     `free_worker_slots`, `remaining_candidates`, `remaining_wall_seconds`,
+     `remaining_model_calls`, and `available_model_calls` (unreserved calls). The planner
+     can submit new experiments into free slots or return an empty list while work is pending.
 3. **Review.** The experiment reviewer must return `verdict`, `feedback` and `implementation`
    (`as_planned | deviated | incomplete | error`; `task.RESPONSE_FIELDS`,
    `task.IMPLEMENTATION_STATES`). A revise verdict reopens the *same* worker session with the
@@ -45,7 +52,10 @@ flowchart LR
    resumes its own session and reviews only unresolved findings and changed code.
 4. **Stop and select.** The planner ends with `{"stop": true, "experiments": [], "selection": N}`.
    `N` is `0` (baseline) or an accepted experiment. The harness never ranks by score or stops
-   early on its own: selection is always an explicit, reviewable decision.
+   early on its own: selection is always an explicit, reviewable decision. In rolling mode an
+   early stop leaves already admitted experiments in place. After they finish, the planner
+   receives the remaining results and makes a new decision; a selection only takes effect
+   with no experiment running or queued.
 5. **Deliver and finish review.** The selected candidate is run once more on the
    delivery inputs (`evaluator.finalize`). The finish reviewer sees the candidate, the delivery
    and the generation request. It returns `verdict`, `feedback` and `goal_met`. It may send the
@@ -56,7 +66,10 @@ The budgets are run-wide: wall-clock seconds, experiment count (`candidates`; re
 clarifications reuse the experiment's slot) and model calls. Concurrent assumptions *reserve*
 non-overlapping slices of the model-call budget and return unused calls when they finish
 (`agents.PiAgents._claim` / `_release`). CPUs are split into disjoint subsets, one per
-assumption. A worker's evaluations run on that worker's own CPUs.
+assumption. A worker's evaluations run on that worker's own CPUs. In rolling mode, each
+assumption claims its share when it starts, and overlapping planning turns draw only from
+unreserved model calls. A planning process uses one of the run's CPUs and does not occupy
+a worker slot.
 
 ### Worker ↔ planner questions
 
@@ -119,12 +132,14 @@ checks and the planner can read any experiment's code. Each experiment directory
 
 Host-to-role requests are an append-only JSON Lines file mounted read-only at
 `/materials/host/request.jsonl` (`harness/requests.py`). The first line carries the task and
-assignment; later lines carry only changed fields. Host bookkeeping (attempt counters,
-budgets, internal paths) stays in `agents/<role>/host/` and is never mounted.
+assignment; later lines carry field updates, including a fresh snapshot on each rolling
+planning turn. Host bookkeeping (attempt counters, native model-call caps, internal paths)
+stays in `agents/<role>/host/` and is never mounted.
 
 Session reuse keeps context without idle processes. The planner keeps one logical session.
-Its process is closed during worker batches and resumed from the native Pi session when
-needed. Each experiment's worker and reviewer keep their own sessions across repair rounds.
+In batch mode its process closes while workers run. In rolling mode it can stay open
+between notifications. A worker question can reopen it from the same native Pi session
+on the worker's resources; questions and planning turns never run concurrently. Each experiment's worker and reviewer keep their own sessions across repair rounds.
 A response with missing fields or files gets exactly one format correction in the same
 session, separate from formal repairs.
 
@@ -174,8 +189,9 @@ installation and global configuration untouched.
   or interrupted run continues in a *new* directory; the source is never modified. Sessions,
   request history, evaluations and budgets are carried over. Evaluations are reused only when
   the candidate fingerprint still matches. Resumed roles get one fixed message that the job
-  was interrupted, then their normal pending notification. Time extensions are recorded
-  cumulatively in `state.json`.
+  was interrupted, then their normal pending notification. A rolling run keeps queued work
+  and records which completed experiment IDs the planner has acknowledged. Time extensions
+  are recorded cumulatively in `state.json`.
 
 ## Relay across runs
 

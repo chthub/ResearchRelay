@@ -261,7 +261,10 @@ def load_resume(
     if any(item.get("evaluation_stale") for item in history):
         raise RelayError("Resume of an interrupted implementation repair is not supported")
     admitted = state["admitted"]
-    notified = _planner_notified(source, state)
+    # Rolling checkpoints acknowledge explicit experiment IDs, not a history prefix.
+    notified = state["planner_notified"] if limits.planner_mode == "rolling" else _planner_notified(
+        source, state
+    )
     pending = state["pending_experiments"]
     # Runs frozen before the structured parent field: keep the parent unknown (null) and let
     # the legacy instruction text name it, instead of guessing.
