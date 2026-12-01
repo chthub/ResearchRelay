@@ -205,10 +205,11 @@ The three built-in providers show the range:
   endpoint on host loopback, relayed into the sandbox over a Unix socket. The token is read
   from a private file and passed as one environment variable.
 - [`codex.py`](../src/researchrelay/providers/codex.py): subscription accounts through Pi OAuth.
-  It is proxied, has switchable accounts, parses usage-limit errors and refreshes access
-  tokens without the refresh token ever entering a sandbox.
-- [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API behind the logged
-  proxy. It supports model snapshots but is not enabled for harness roles (`harness = False`).
+  It supports account switching on usage-limit errors. The host refreshes OAuth tokens and
+  the model relay inserts the current access token for each request.
+- [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API reached through the
+  same host-side relay. Set `RELAY_DEEPSEEK_KEY_FILE` to the private file holding the API key.
+  Role sandboxes get a placeholder key.
 
 Register a new provider by adding it to `_register_builtins` in `providers/__init__.py`, or
 by calling `providers.register(MyProvider())` before the CLI runs.
