@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import tomllib
 from pathlib import Path
 from unittest.mock import Mock
@@ -20,7 +21,8 @@ from researchrelay.common import RelayError
 from researchrelay.harness import freeze as package
 from researchrelay.harness import pi_launch
 from researchrelay.harness.cli import dispatch, parser
-from researchrelay.harness.task import read_json, write_json
+from researchrelay.harness.evaluator import EvaluatorRunner
+from researchrelay.harness.task import Task, read_json, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -433,7 +435,8 @@ def test_freeze_shell_invocation_and_sealing_with_stub_cli(offline_package, monk
         path.chmod(0o700 if path.is_dir() else 0o600)
 
 
-def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package):
+@pytest.mark.parametrize("execute", [False, pytest.param(True, marks=pytest.mark.integration)])
+def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package, execute):
     root, _ = offline_package
     runtime = read_json(root / "runtime.json")
     del runtime["cpus"]
@@ -441,8 +444,15 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package):
     scorer = root / "external-evaluator"
     scorer.mkdir()
     (scorer / "score.py").write_text("# original scorer\n")
+    (scorer / "run").write_text(
+        '#!/bin/sh\nprintf \'{"valid":true,"score":1}\' > "$2"\n'
+    )
+    (scorer / "run").chmod(0o755)
+    # Absolute aliases into the source must refer to the frozen copy after sealing.
+    (scorer / "entry").symlink_to(scorer / "run")
+    scorer.chmod(0o500)  # A scorer can come from a sealed package.
     task = read_json(root / "task.json")
-    task["evaluator"]["directory"] = str(scorer)
+    task["evaluator"].update(directory=str(scorer), command=["/inputs/evaluator/entry"])
     write_json(root / "task.json", task)
     out = root / "package"
     args = parser().parse_args([
@@ -456,12 +466,105 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package):
         (scorer / "score.py").write_text("# changed scorer\n")
         frozen = Path(read_json(out / "task/task.json")["evaluator"]["directory"])
         assert (frozen / "score.py").read_text() == "# original scorer\n"
+        assert (frozen / "run").stat().st_mode & 0o700 == 0o500
+        assert (frozen / "entry").is_symlink()
+        assert (frozen / "entry").resolve() == frozen / "run"
         assert read_json(out / "runtime.template.json")["cpus"] == 1
         assert read_json(out / "deployment.json")["cpus"] == 1
+        if execute:
+            loaded = Task.load(out / "task/task.json")
+            assert loaded.baseline is not None
+            runner = EvaluatorRunner(
+                loaded, root / "executions", runtime_env=Path(sys.prefix), cpus=1,
+                deadline=time.monotonic() + 10,
+            )
+            try:
+                assert runner.evaluate(loaded.baseline).score == 1
+            finally:
+                runner.close()
     finally:
+        scorer.chmod(0o700)
         for path in (out, *out.rglob("*")):
             if path.is_dir():
                 path.chmod(0o700)
+
+
+@pytest.mark.parametrize("case", ["external-link", "nested-output", "public-descendant"])
+def test_freeze_rejects_invalid_scorer_paths(offline_package, monkeypatch, case):
+    root, _ = offline_package
+    scorer = root / "scorer"
+    scorer.mkdir()
+    path = root / "task.json"
+    task = read_json(path)
+    task["evaluator"]["directory"] = str(scorer)
+    out = root / "package"
+    if case == "external-link":
+        note = root / "note.txt"
+        note.write_text("author note")
+        (scorer / "note").symlink_to(note)
+        error = "Evaluator symlink.*outside"
+    elif case == "nested-output":
+        out = scorer / "package"
+        error = "Package directory.*inside.*evaluator"
+    else:
+        public = scorer / "files"
+        public.mkdir()
+        task["inputs"]["data"] = str(public)
+        error = "Public inputs.*overlap.*evaluator directory"
+    write_json(path, task)
+
+    if case != "external-link":
+        monkeypatch.setattr(package, "export_source", Mock(side_effect=AssertionError("too late")))
+    args = parser().parse_args([
+        "freeze", "--task", str(path), "--runtime", str(root / "runtime.json"),
+        "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
+        "--template-dir", str(ROOT / "examples/local"),
+    ])
+    try:
+        with pytest.raises(RelayError, match=error):
+            dispatch(args)
+        assert not (out / "task/evaluator").exists()
+        if case != "external-link":
+            assert not out.exists()
+    finally:
+        for candidate in (out, *out.rglob("*")):
+            if candidate.is_dir():
+                candidate.chmod(0o700)
+
+
+def test_freeze_accepts_public_root_alias_and_delivery_reference(offline_package):
+    root, _ = offline_package
+    public = root / "data"
+    (public / "README.md").write_text("public notes")
+    alias = root / "current-data"
+    alias.symlink_to(public, target_is_directory=True)
+    reference = root / "reference.txt"
+    reference.write_text("development reference")
+    path = root / "task.json"
+    task = read_json(path)
+    task["inputs"]["data"] = str(alias)
+    task["evaluator"].update(
+        finalize=["/bin/true"],
+        private_inputs={"reference": str(reference)},
+        delivery_inputs={"reference": str(reference)},
+    )
+    write_json(path, task)
+    out = root / "package"
+    args = parser().parse_args([
+        "freeze", "--task", str(path), "--runtime", str(root / "runtime.json"),
+        "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
+        "--template-dir", str(ROOT / "examples/local"),
+    ])
+    try:
+        assert dispatch(args)["sealed"]
+        frozen = read_json(out / "task/task.json")
+        assert frozen["inputs"]["data"] == str(public)
+        assert frozen["evaluator"]["private_inputs"] == frozen["evaluator"]["delivery_inputs"]
+        assert (out / "input-texts/data/README.md").read_text() == "public notes"
+    finally:
+        for candidate in (out, *out.rglob("*")):
+            if candidate.is_dir():
+                candidate.chmod(0o700)
 
 
 @pytest.mark.parametrize("provider", ["openai-codex", "glm-local"])
@@ -494,6 +597,44 @@ def test_freeze_preserves_role_models_override(offline_package, provider):
     config = read_json(out / "runtime.template.json")
     assert read_json(Path(config["roles"]["worker"]["snapshot"])) == models
     assert read_json(out / "runtime-comparison.json")["model_differences"] == []
+
+
+def test_freeze_builtin_codex_model_override(offline_package):
+    root, _ = offline_package
+    runtime_path = root / "runtime.json"
+    runtime = read_json(runtime_path)
+    model = "gpt-6.1-sol"
+    catalog = Path(runtime["node_modules"]) / "@earendil-works/pi-ai/dist/providers/data"
+    catalog.mkdir(parents=True)
+    write_json(catalog / "openai-codex.json", {
+        "openai-codex-responses": {f"chat:{model}": {"id": model, "contextWindow": 500000}},
+    })
+    runtime["roles"] = {"worker": {
+        "model": model,
+        "models": {"providers": {"openai-codex": {"modelOverrides": {
+            model: {"contextWindow": 100000}
+        }}}},
+    }}
+    write_json(runtime_path, runtime)
+    out = root / "package"
+    args = parser().parse_args([
+        "freeze", "--task", str(root / "task.json"), "--runtime", str(runtime_path),
+        "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
+        "--template-dir", str(ROOT / "examples/local"),
+        "--set", "roles.worker.contextWindow=120000",
+    ])
+    try:
+        assert dispatch(args)["sealed"]
+        assert read_json(out / "runtime-comparison.json")["model_differences"] == [
+            {"field": "worker", "old": 100000, "new": 120000}
+        ]
+        worker = read_json(out / "runtime.template.json")["roles"]["worker"]
+        codex = read_json(Path(worker["snapshot"]))["providers"]["openai-codex"]
+        assert codex["modelOverrides"][model] == {"contextWindow": 120000}
+    finally:
+        for path in (out, *out.rglob("*")):
+            if path.is_dir():
+                path.chmod(0o700)
 
 
 @pytest.mark.parametrize("window", [None, 230000])
@@ -777,6 +918,6 @@ def test_freeze_rejects_public_links_that_would_be_followed(offline_package, lin
         "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
     ])
 
-    with pytest.raises(RelayError, match="symlinks"):
+    with pytest.raises(RelayError, match="symlinks" if link_in_baseline else "private"):
         dispatch(args)
     assert not out.exists()

@@ -1,4 +1,5 @@
 import http.client
+import io
 import json
 import socket
 import time
@@ -8,6 +9,7 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread, current_thread
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -418,6 +420,48 @@ def test_claude_spend_keeps_terminal_sse_usage_after_disconnect(tmp_path, claude
         assert row["usd"] > 0 and row["output_tokens"] == 6
     else:
         assert row["usd"] is None and row["reason"] == "response interrupted"
+
+
+def test_claude_relay_prices_terminal_sse_in_a_later_chunk_after_disconnect(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    request = json.dumps({"model": claude.MODEL}).encode()
+    client = Mock()
+    client.makefile.return_value = io.BytesIO(
+        f"POST /messages HTTP/1.1\r\nContent-Length: {len(request)}\r\n\r\n".encode()
+        + request
+    )
+    client.sendall.side_effect = [None, BrokenPipeError()]
+    response = MagicMock(status=200, length=None)
+    response.__enter__.return_value = response
+    response.getheader.side_effect = lambda name, default: (
+        "text/event-stream" if name == "Content-Type" else default
+    )
+    response.getheaders.return_value = [("Content-Type", "text/event-stream")]
+    response.read1.side_effect = [
+        _sse({"type": "message_start", "message": {
+            "usage": {"input_tokens": 10, "output_tokens": 0},
+        }}),
+        _sse({"type": "message_delta", "usage": {"output_tokens": 6}},
+             {"type": "message_stop"}),
+    ]
+    upstream = Mock(sock=Mock())
+    upstream.getresponse.return_value = response
+    server = Mock(
+        spec=ModelRelay, host="example.invalid", port=443, scheme="https", paths=("/messages",),
+        credential=lambda: "synthetic", credential_header="x-api-key",
+        connect=lambda: upstream, track=Mock(), untrack=Mock(),
+        log_path=tmp_path / "network.jsonl",
+        spend=claude_spend.ClaudeSpend(
+            Decimal("1"), ledger, claude.MODEL,
+            {"cost": {"input": 1, "output": 1, "cacheRead": 1, "cacheWrite": 1}},
+        ),
+    )
+    modelrelay._Handler(client, None, server)
+
+    assert client.sendall.call_count == 2
+    assert response.read1.call_count == 2
+    row = json.loads(ledger.read_text())
+    assert row["usd"] == 0.000016 and row["output_tokens"] == 6
 
 
 def test_claude_spend_records_unreadable_usage(claude_relay):

@@ -23,7 +23,7 @@ PROVIDER = "openai-codex"
 def fake_pi(tmp_path):
     account = tmp_path / "agent-fake"
     account.mkdir()
-    auth = account / "renamed.json"
+    auth = account / "auth.json"
     original = {
         "type": "oauth",
         "access": "synthetic-old-access",
@@ -35,10 +35,14 @@ def fake_pi(tmp_path):
     script = tmp_path / "fake_pi.py"
     script.write_text("""import json, os, sys, time
 from pathlib import Path
-path = Path(sys.argv[1])
-home = path.parent
-assert path.name == "renamed.json"
-assert int(sys.argv[2]) > 3600000
+home = Path(os.environ["PI_CODING_AGENT_DIR"])
+path = home / "auth.json"
+assert sys.argv[1:] == [
+    "--print", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
+    "--no-prompt-templates", "--no-themes", "--no-context-files",
+    "--provider", "openai-codex", "--model", "fake",
+    "--thinking", "off", "--system-prompt", "Reply OK.", "OK",
+]
 with (home / "calls").open("a") as stream:
     stream.write("call\\n")
 mode = (home / "mode").read_text()
@@ -56,7 +60,6 @@ path.write_text(json.dumps(value))
 sys.exit(1 if mode == "quota" else 0)
 """)
     (account / "mode").write_text("ok")
-    (account / "auth.json").write_text("unused sibling")
     config = {"auth_refresh_command": [sys.executable, "-B", str(script)], "model": "fake"}
     return auth, config, original
 

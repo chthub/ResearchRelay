@@ -19,9 +19,10 @@ from .host_timeouts import NETWORK_CONNECT_SECONDS
 from .netproxy import record_network
 
 if TYPE_CHECKING:
-    from .providers.claude_spend import ClaudeSpend
+    from .providers.claude_spend import ClaudeSpend, ResponseUsage
 
 CHUNK_SIZE = 64 * 1024
+USAGE_DRAIN_SECONDS = 5
 HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -57,6 +58,21 @@ def route_model(
 
 def _hop_headers(connection: str) -> set[str]:
     return HOP_HEADERS | {name.strip().lower() for name in connection.split(",")}
+
+
+def _drain_usage(
+    response: http.client.HTTPResponse, peer: socket.socket, usage: ResponseUsage,
+) -> None:
+    deadline = time.monotonic() + USAGE_DRAIN_SECONDS
+    while usage.stream and not usage.stopped and usage.reason is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        peer.settimeout(remaining)
+        chunk = response.read1(CHUNK_SIZE)
+        if not chunk:
+            break
+        usage.feed(chunk)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -212,15 +228,27 @@ class _Handler(BaseHTTPRequestHandler):
                 has_body = response.status not in {204, 304}
                 if has_body:
                     self.send_header("Transfer-Encoding", "chunked")
-                self.end_headers()
-                if has_body:
+                connected = True
+                try:
+                    self.end_headers()
+                except OSError:
+                    connected = False
+                if has_body and connected:
                     while chunk := response.read1(CHUNK_SIZE):
                         if usage is not None:
                             usage.feed(chunk)
-                        self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                        try:
+                            self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                        except OSError:
+                            connected = False
+                            break
                         entry["bytes_down"] += len(chunk)
-                    if response.length:
+                    if connected and response.length:
                         raise ConnectionError
+                if not connected:
+                    if usage is not None:
+                        _drain_usage(response, peer, usage)
+                    return  # The finally block prices any terminal usage collected.
                 if usage is not None:
                     if not usage.finish(complete=True):
                         entry["spend_error"] = "ledger_write_failed"

@@ -87,8 +87,13 @@ def test_restore_evaluation_registers_valid_revokes_invalid_without_scoring(setu
 
 
 @pytest.mark.integration
-def test_real_generate_score_deliver_private_isolation(setup, tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("reuse_private", [False, True])
+def test_real_generate_score_deliver_private_isolation(
+    setup, tmp_path: Path, monkeypatch, reuse_private
+):
     task, candidate, root = setup
+    if reuse_private:
+        task.evaluator.delivery_inputs["extra"] = task.evaluator.private_inputs["truth"]
     instance = runner(task, root)
     run = instance._run
     generated_inodes = []
@@ -108,7 +113,9 @@ def test_real_generate_score_deliver_private_isolation(setup, tmp_path: Path, mo
         assert materials == {"generation_request": root / "execution_3/request"}
         request = json.loads((materials["generation_request"] / "request.json").read_text())
         assert request["phase"] == "delivery" and "private_inputs" not in request
-        assert (destination / "nested/delivered.txt").read_text() == "9"
+        assert (destination / "nested/delivered.txt").read_text() == (
+            "5" if reuse_private else "9"
+        )
         assert (destination / "nested/delivered.txt").stat().st_ino == generated_inodes[0]
         assert not (root / "execution_3/work/output/nested/delivered.txt").exists()
         assert (candidate / "program.py").is_file()

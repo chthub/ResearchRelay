@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import re
 import shutil
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from ..agentbox import PROXY_URL, RestrictedMount
 from ..common import RelayError, load_json, write_json
+from ..providers import codex
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT = PACKAGE_ROOT.parents[1]
@@ -23,6 +22,26 @@ def role_config(config: dict, role: str | None) -> dict:
     if "models" in override and "snapshot" not in override:
         effective.pop("snapshot", None)
     return effective
+
+
+def descriptor_model(descriptor: dict, config: dict) -> dict:
+    """Get the selected model's metadata, including Pi's Codex built-ins and overrides."""
+    provider_name, model_id = config["provider"], config["model"]
+    provider = descriptor["providers"][provider_name]
+    entries = provider.get("models", [])
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or not isinstance(entry.get("id"), str)
+        for entry in entries
+    ):
+        raise ValueError("Invalid models list")
+    matches = [entry for entry in entries if entry["id"] == model_id]
+    if not matches and provider_name == codex.NAME:
+        matches = [codex.builtin_model(Path(config["node_modules"]), model_id)]
+    if not matches:
+        raise KeyError(model_id)
+    if len(matches) != 1:
+        raise ValueError("Expected one selected model")
+    return matches[0] | provider.get("modelOverrides", {}).get(model_id, {})
 
 
 def resource_path(relative: str) -> Path:
@@ -41,35 +60,6 @@ def _extension_mounts(config: dict) -> list[tuple[Path, str, str]]:
     return mounts
 
 
-def web_search_config(path: Path) -> dict:
-    """Load keyless settings. Web tools execute in the role sandbox."""
-    value = load_json(path)
-    if not isinstance(value, dict):
-        raise RelayError(f"web_search_config must be an object: {path}")
-
-    def has_credentials(item: object) -> bool:
-        if isinstance(item, dict):
-            for key, entry in item.items():
-                field = re.sub(r"[^a-z]", "", key.lower())
-                if entry and (
-                    re.search(r"(apikey|apitoken|password|credential|authorization|cookie)", field)
-                    or field in {"token", "headers", "searxngheaders"}
-                ):
-                    return True
-                if has_credentials(entry):
-                    return True
-        elif isinstance(item, list):
-            return any(has_credentials(entry) for entry in item)
-        elif isinstance(item, str) and item.startswith(("https://", "http://")):
-            url = urlsplit(item)
-            return bool(url.username or url.password or url.query)
-        return False
-
-    if has_credentials(value):
-        raise RelayError(f"web_search_config must use credential-free settings: {path}")
-    return value
-
-
 def install_pi_home_extras(
     pi_home: Path, agent_home: Path, config: dict, mounts: tuple[RestrictedMount, ...]
 ) -> None:
@@ -78,7 +68,7 @@ def install_pi_home_extras(
         if not host.is_dir():
             raise RelayError(f"Extension directory missing: {host}")
     if config["web_search_config"]:
-        web = web_search_config(Path(config["web_search_config"]).expanduser())
+        web = load_json(Path(config["web_search_config"]).expanduser())
         if config["network"] == "logged_proxy":
             # The sandbox has no DNS: route fetches through the logging proxy explicitly and let
             # it resolve names (it only connects to public addresses).

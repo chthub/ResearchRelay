@@ -114,7 +114,13 @@ def _refresh_pi_command(config: dict, path: Path, minimum_ms: int) -> list[str]:
             not isinstance(item, str) or not item for item in override
         ):
             raise RelayError("auth_refresh_command must be a nonempty command list")
-        return [*override, str(path), str(minimum_ms)]
+        return [
+            *override,
+            "--print", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
+            "--no-prompt-templates", "--no-themes", "--no-context-files",
+            "--provider", NAME, "--model", config.get("model", MODEL),
+            "--thinking", "off", "--system-prompt", "Reply OK.", "OK",
+        ]
     # Use the same Node and pinned Pi installation as the research runtime.
     runtime = Path(config.get("runtime_env", "/missing"))
     node = shutil.which("node") or str(runtime / "bin/node")
@@ -130,6 +136,8 @@ def _refresh_pi_command(config: dict, path: Path, minimum_ms: int) -> list[str]:
 def _minimal_pi_refresh(path: Path, config: dict, deadline: float, minimum_ms: int) -> None:
     command = _refresh_pi_command(config, path, minimum_ms)
     environment = dict(os.environ)
+    if config.get("auth_refresh_command") is not None:
+        environment["PI_CODING_AGENT_DIR"] = str(path.parent)
     for key in ("PI_SESSION_ID", "PI_SESSION_FILE", "PI_PARENT_SESSION_ID"):
         environment.pop(key, None)
     # OAuth resolution is host-only; never expose stdout or stderr to role tools.
@@ -278,6 +286,12 @@ class _CodexAuthRefresh:
             if not attempt:
                 time.sleep(min(self.wait_seconds, max(0, deadline - time.monotonic())))
         return False
+
+
+def builtin_model(node_modules: Path, model_id: str) -> dict:
+    """Read Pi's bundled Codex catalog without starting Pi or reading a login."""
+    catalog = node_modules / "@earendil-works/pi-ai/dist/providers/data/openai-codex.json"
+    return load_json(catalog)["openai-codex-responses"][f"chat:{model_id}"]
 
 
 def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:

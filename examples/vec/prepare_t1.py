@@ -1,7 +1,7 @@
 """Prepare ordinary T1 task files from an existing local P3 manifest and baseline.
 
-Reads metadata and copies small candidate source and task-side notes. No model, data hashes,
-scorer execution, input updates or dependency installation.
+Reads metadata and copies small candidate source, scorer code and task-side notes.
+No model, data hashes, scorer execution, input updates or dependency installation.
 """
 
 from __future__ import annotations
@@ -113,6 +113,11 @@ def prepare(
             if (companions / filename).is_file() and not (baseline / filename).exists():
                 shutil.copyfile(companions / filename, baseline / filename)
     examples = Path(__file__).resolve().parent
+    # The public generation bridge and scoring sandbox need separate mount roots.
+    evaluator = output / "evaluator"
+    evaluator.mkdir()
+    for filename in ("t1_score.py", "score.py", "t1_program.py"):
+        shutil.copyfile(examples / filename, evaluator / filename)
     guidance = role_instructions_dir or examples / "role-instructions"
     public = {
         "panels": str(Path(manifest["panel"]["index"]["path"]).parent),
@@ -177,7 +182,7 @@ def prepare(
         "documentation_files": ["sources.json"],
         "baseline": str(baseline),
         "evaluator": {
-            "directory": str(examples),
+            "directory": str(evaluator),
             "command": ["/opt/venv/bin/python", "-B", "/inputs/evaluator/t1_score.py"],
             "generate": command,
             "finalize": command,

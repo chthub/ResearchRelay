@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import copy
 import io
+import os
 import re
 import shlex
 import shutil
@@ -24,7 +25,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..common import RelayError
-from .pi_launch import resource_path, role_config
+from .pi_launch import descriptor_model, resource_path, role_config
 from .task import INPUT_NAME, Task, check_evaluator_inputs, read_json, write_json
 
 
@@ -159,10 +160,26 @@ def export_source(
     return head
 
 
-def copy_tree(source: Path, target: Path) -> None:
-    shutil.copytree(source, target)
+def copy_tree(source: Path, target: Path, *, scorer: bool = False) -> None:
+    if target.is_relative_to(source):
+        raise RelayError(f"Cannot copy a tree into itself: {source}")
+    links: dict[Path, Path] = {}
+    if scorer:
+        for path in source.rglob("*"):
+            if path.is_symlink():
+                resolved = path.resolve()
+                if not resolved.is_relative_to(source):
+                    raise RelayError(f"Evaluator symlink points outside its directory: {path}")
+                links[path.relative_to(source)] = resolved.relative_to(source)
+    shutil.copytree(source, target, symlinks=scorer)
     for path in [target, *target.rglob("*")]:
-        path.chmod(0o700 if path.is_dir() else 0o600)
+        if not path.is_symlink():
+            executable = path.is_dir() or (scorer and path.stat().st_mode & 0o111)
+            path.chmod(0o700 if executable else 0o600)
+    for path, destination in links.items():
+        link = target / path
+        link.unlink()
+        link.symlink_to(os.path.relpath(target / destination, link.parent))
 
 
 def _linked_path(path: Path) -> bool:
@@ -171,17 +188,13 @@ def _linked_path(path: Path) -> bool:
 
 def absolute_task(path: Path) -> dict:
     task = read_json(path)
-    inputs = task.get("inputs", {})
     for mapping in (
-        inputs,
+        task.get("inputs", {}),
         task["evaluator"].get("private_inputs", {}),
         task["evaluator"].get("delivery_inputs", {}),
     ):
         for key, value in mapping.items():
-            source = path.parent / Path(value).expanduser()
-            if mapping is inputs and _linked_path(source):
-                raise RelayError(f"Public input {key} must use a path without symlinks")
-            mapping[key] = str(source.resolve())
+            mapping[key] = str((path.parent / Path(value).expanduser()).resolve())
     for obj, key in ((task, "baseline"), (task["evaluator"], "directory")):
         if obj.get(key):
             obj[key] = str((path.parent / Path(obj[key]).expanduser()).resolve())
@@ -213,14 +226,20 @@ def snapshots(config: dict, base: Path, out: Path) -> None:
                 raise RelayError(
                     "Model descriptor credentials must be environment-variable references"
                 )
-        provider = descriptor.get("providers", {}).get(effective["provider"], {})
-        matches = [m for m in provider.get("models", []) if m["id"] == effective["model"]]
-        if len(matches) != 1:
+        try:
+            descriptor_model(descriptor, effective)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise RelayError(
-                f"Model descriptor missing {effective['provider']}/{effective['model']}"
-            )
+                f"Invalid model descriptor for {effective['provider']}/{effective['model']}"
+            ) from None
         if "contextWindow" in override:
-            matches[0]["contextWindow"] = override.pop("contextWindow")
+            provider = descriptor["providers"][effective["provider"]]
+            model_id = effective["model"]
+            entry = next((m for m in provider.get("models", []) if m["id"] == model_id), None)
+            model_override = provider.get("modelOverrides", {}).get(model_id, {})
+            if entry is None or "contextWindow" in model_override:
+                entry = provider.setdefault("modelOverrides", {}).setdefault(model_id, {})
+            entry["contextWindow"] = override.pop("contextWindow")
             if role is not None:
                 name = f"{role}-models.json"
         target = out / name
@@ -245,10 +264,11 @@ def model_windows(config: dict) -> dict:
         if not isinstance(raw, (str, dict)):
             raise RelayError("Every model requires an explicit snapshot/models descriptor")
         descriptor = raw if isinstance(raw, dict) else read_json(Path(raw))
-        entries = descriptor.get("providers", {}).get(model["provider"], {}).get("models", [])
-        result[role] = next(
-            (item.get("contextWindow") for item in entries if item["id"] == model["model"]), None
-        )
+        try:
+            result[role] = descriptor_model(descriptor, model).get("contextWindow")
+        except (KeyError, FileNotFoundError):
+            # The inherited runtime being compared may not have this model.
+            result[role] = None
     return result
 
 
@@ -370,14 +390,16 @@ def freeze(args: argparse.Namespace) -> dict:
     baseline = args.baseline or (Path(task["baseline"]) if task.get("baseline") else None)
     original = baseline.resolve(strict=True) if baseline is not None else None
     private = tuple(Path(path) for path in task["evaluator"].get("private_inputs", {}).values())
-    for label, paths in (
-        ("Public inputs", task.get("inputs", {})),
-        ("Delivery inputs", task["evaluator"].get("delivery_inputs", {})),
-    ):
-        for key, path in paths.items():
-            check_evaluator_inputs(Path(path), private, original_evaluator, f"{label}.{key}")
+    for key, path in task.get("inputs", {}).items():
+        check_evaluator_inputs(Path(path), private, original_evaluator, f"Public inputs.{key}")
+    for key, path in task["evaluator"].get("delivery_inputs", {}).items():
+        check_evaluator_inputs(Path(path), (), original_evaluator, f"Delivery inputs.{key}")
+    if out.is_relative_to(original_evaluator) and not original_evaluator.is_relative_to(repo):
+        raise RelayError("Package directory cannot be inside the external evaluator directory")
     if original is not None:
         check_evaluator_inputs(original, private, original_evaluator, "Baseline")
+        if out.is_relative_to(original):
+            raise RelayError("Package directory cannot be inside the baseline directory")
         if any(path.is_symlink() for path in original.rglob("*")):
             raise RelayError("Cannot archive a baseline containing symlinks")
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
@@ -401,7 +423,7 @@ def freeze(args: argparse.Namespace) -> dict:
     evaluator = Path(task["evaluator"]["directory"])
     if not (evaluator.is_relative_to(out / "source") and evaluator.is_dir()):
         frozen = out / "task/evaluator"
-        copy_tree(original_evaluator, frozen)
+        copy_tree(original_evaluator, frozen, scorer=True)
         task["evaluator"]["directory"] = str(frozen)
         # Private truth is a separate mount. If stored below the scorer directory,
         # point the frozen task at the copied file as well.
@@ -551,10 +573,8 @@ def freeze(args: argparse.Namespace) -> dict:
     plan = run_plan(Task.load(out / "task/task.json"), checked, limits)
     submit = fill(template["submit"], replacements)
     plan += "\n| Role | contextWindow | compaction |\n|---|---|---|\n"
-    for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
+    for role, window in model_windows(config).items():
         model = role_config(config, role)
-        entries = read_json(Path(model["snapshot"]))["providers"][model["provider"]]["models"]
-        window = next(item["contextWindow"] for item in entries if item["id"] == model["model"])
         plan += f"| {role} | {window} | {model.get('compaction', {})} |\n"
     plan += "\n| Deployment | Configuration |\n|---|---|\n"
     plan += "\n".join(f"| {key} | {value} |" for key, value in settings.items())

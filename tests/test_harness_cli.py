@@ -47,6 +47,61 @@ def runtime(tmp_path):
     return path
 
 
+@pytest.mark.parametrize("field", ["models", "snapshot"])
+def test_check_accepts_inline_role_descriptor(runtime, field):
+    config = json.loads(runtime.read_text())
+    descriptor = {"providers": {"openai-codex": {"models": [{"id": "worker-model"}]}}}
+    config["roles"] = {"worker": {"model": "worker-model", field: descriptor}}
+    runtime.write_text(json.dumps(config))
+    loaded, _ = cli.runtime_config(runtime)
+    assert loaded["roles"]["worker"][field] == descriptor
+
+
+def test_check_loads_web_config_with_headers(runtime):
+    config = json.loads(runtime.read_text())
+    config["roles"] = {"worker": {"web_search_config": "web.json"}}
+    runtime.write_text(json.dumps(config))
+    web = runtime.parent / "web.json"
+    web.write_text(json.dumps({"searxng": {
+        "baseUrl": "https://example.invalid",
+        "headers": {"User-Agent": "offline-test"},
+    }}))
+    loaded, _ = cli.runtime_config(runtime)
+    assert loaded["roles"]["worker"]["web_search_config"] == str(web)
+
+
+def test_check_rejects_numeric_role_thinking(runtime):
+    config = json.loads(runtime.read_text())
+    config["roles"] = {"worker": {"thinking": 4}}
+    runtime.write_text(json.dumps(config))
+    with pytest.raises(RelayError, match=r"roles\.worker\.thinking"):
+        cli.runtime_config(runtime)
+
+
+@pytest.mark.parametrize("model", ["gpt-6.1-sol", "not-in-pi"])
+def test_check_validates_codex_model_override_against_pi_catalog(runtime, model):
+    config = json.loads(runtime.read_text())
+    config["model"] = model
+    runtime.write_text(json.dumps(config))
+    catalog = (
+        runtime.parent / "node_modules"
+        / "@earendil-works/pi-ai/dist/providers/data/openai-codex.json"
+    )
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(json.dumps({"openai-codex-responses": {
+        "chat:gpt-6.1-sol": {"id": "gpt-6.1-sol", "type": "chat", "contextWindow": 500000}
+    }}))
+    (runtime.parent / "models.json").write_text(json.dumps({
+        "providers": {"openai-codex": {"modelOverrides": {model: {"contextWindow": 100000}}}}
+    }))
+    if model == "not-in-pi":
+        with pytest.raises(RelayError, match="valid model descriptor"):
+            cli.runtime_config(runtime)
+    else:
+        loaded, _ = cli.runtime_config(runtime)
+        assert loaded["model"] == model
+
+
 def test_check_requires_only_task_io_and_evaluator():
     args = cli.parser().parse_args(["check", "--task", str(EXAMPLE)])
     assert cli.dispatch(args) == {
@@ -90,7 +145,7 @@ def test_cli_reports_missing_model_descriptor(
         ("no_python", "runtime_env", "python/bin/python"),
         ("missing_skill", "roles.worker.skills", "missing-skill"),
         ("tools_string", "default_tools", "runtime.json"),
-        ("search_key", "web_search_config", "web.json"),
+        ("corrupt_web", "web_search_config", "web.json"),
         ("typo_role", "roles.wroker", "runtime.json"),
     ],
 )
@@ -108,9 +163,9 @@ def test_offline_runtime_errors_name_key_and_path(runtime, command, change, key,
         config["default_tools"] = "bash,read"
     elif change == "typo_role":
         config["roles"] = {"wroker": {}}
-    elif change == "search_key":
+    elif change == "corrupt_web":
         config["web_search_config"] = "web.json"
-        (runtime.parent / "web.json").write_text('{"tavilyApiKey":"synthetic"}')
+        (runtime.parent / "web.json").write_text("{")
     runtime.write_text(json.dumps(config))
     args = cli.parser().parse_args([command, "--task", str(EXAMPLE), "--runtime", str(runtime)])
     with pytest.raises(RelayError) as caught:

@@ -33,11 +33,12 @@ rejected (`harness/task.py`, `Task.load`).
 | `evaluator.delivery_inputs` | name → input used only by `finalize`; a name shared with `inputs` replaces it |
 | `evaluator.parameters` | public JSON passed to candidate programs and the scorer; must not hold secrets |
 
-Public input names start with a letter or digit and cannot be `host`. Public inputs may not
-contain or sit inside a private input, and the reverse is also refused. Delivery inputs require
-a `finalize` command. They may include a development target explicitly supplied for a later
-phase, as in the prepared VEC T1 and research T2 tasks. These files are never mounted for
-research roles or development generation.
+Public input names start with a letter or digit and cannot be `host`. Public inputs and
+the baseline cannot overlap private scoring inputs. Public inputs, the baseline and delivery
+inputs cannot contain or sit inside the evaluator directory. Delivery inputs require a
+`finalize` command and may reuse a private scoring input, as the prepared VEC T1 and
+research T2 tasks do. Delivery-only mounts are available to the finalizer, with no mounts
+for research roles or development generation.
 
 The toy task ([`examples/toy/task.json`](../examples/toy/task.json)):
 
@@ -162,8 +163,8 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 
 | Field | Meaning |
 |---|---|
-| `provider`, `model`, `thinking` | defaults for all roles; `roles.<role>` can override model and tool settings |
-| `snapshot` | path to a Pi `models.json` descriptor (`researchrelay model-snapshot` writes one). A role can use a `snapshot` or `models` path to override the default; if the role sets both, its `snapshot` takes precedence. |
+| `provider`, `model`, `thinking` | defaults for all roles; `roles.<role>` can override them. `thinking` must be a nonempty string. |
+| `snapshot` | path to a Pi `models.json` descriptor (`researchrelay model-snapshot` writes one). A role can override it with a `snapshot` or `models` path or inline descriptor object; if the role sets both, its `snapshot` takes precedence. For Codex, a descriptor can use `modelOverrides` with a model bundled in the configured Pi installation. |
 | `runtime_env`, `node_modules` | Python environment with executable `bin/python`; Pi installation directory |
 | `cpus`, `max_workers` | total CPUs; parallel experiment limit (each gets a disjoint CPU subset) |
 | `planner_mode` | `"batch"` (default) asks the planner after the whole batch; `"rolling"` asks after each finished experiment, grouping results that arrive while the planner is busy |
@@ -172,7 +173,7 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 | `default_tools` | list of Pi tool names, or a list of incremental `+tool` / `-tool` entries; can be set per role |
 | `extensions`, `skills` | per-role extension entries `{ "mount": "HOST_DIR", "load": "RELATIVE_ENTRY" }` and paths to skill directories containing `SKILL.md` |
 | `compaction`, `lsp_dir` | per-role Pi compaction settings object and adapter directory with `lsp.lock.json`, `bin/` and `packages/` |
-| `web_search_config` | keyless web-search settings JSON, mounted read-only in the role's private Pi profile |
+| `web_search_config` | web-search settings JSON seeded into each role's private Pi profile. The role can read this file; provide only settings intended for that role. |
 | `auth_file`, `auth_fallbacks`, `quota_retry_seconds` | account file (can be set per role); fallback account list and quota retry interval are run-wide, for providers that support accounts |
 | `network`, `network_allowlist` | per-role network mode, default `logged_proxy`, and optional host allowlist |
 | `memory_guard` | stop the largest process before the job's memory limit (default true) |
@@ -341,7 +342,14 @@ The built-in providers show the range:
   the model relay inserts the current access token for each request. Override the default login
   path (`~/.pi/agent/auth.json`) with `RELAY_CODEX_AUTH_FILE` or set `auth_file` in the runtime.
   Per-role `auth_refresh_wait_seconds` controls how long to wait for a refreshed login (default 60);
-  `auth_refresh_command` can replace the host-side Pi command with a list of argv strings.
+  `auth_refresh_command` can replace the host-side Pi CLI executable and its leading
+  arguments. The host sets `PI_CODING_AGENT_DIR` to the selected account file's parent
+  directory and appends Pi's noninteractive print arguments: `--print --no-session
+  --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes
+  --no-context-files --provider openai-codex --model <model> --thinking off
+  --system-prompt "Reply OK." OK`. A wrapper that uses Pi's usual profile layout
+  should update `auth.json` in that directory. Omit the hook to refresh an
+  arbitrarily named account file with Pi's OAuth resolver, without inference.
 - [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API reached through the
   same host-side relay. Set `RELAY_DEEPSEEK_KEY_FILE` to the private file holding the API key.
   Role sandboxes get a placeholder key.

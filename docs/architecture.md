@@ -58,7 +58,8 @@ flowchart LR
      `free_worker_slots`, `remaining_candidates`, `remaining_wall_seconds`,
      `remaining_model_calls`, and `available_model_calls` (calls not yet granted, including
      those kept for selection and finish review). The planner
-     can submit new experiments into free slots or return an empty list while work is pending.
+     can submit new experiments into free slots or return
+     `{"stop": false, "experiments": []}` to wait while experiments are running or queued.
 3. **Review.** The experiment reviewer must return `verdict`, `feedback` and `implementation`
    (`as_planned | deviated | incomplete | error`; `task.RESPONSE_FIELDS`,
    `task.IMPLEMENTATION_STATES`). The host accepts an experiment when its evaluation is valid
@@ -189,13 +190,13 @@ A failed finalizer or missing finalizer output can use the final repair. Workers
 missing artifact's name or Python frames and exception class, without raw delivery stderr
 or exception text.
 
-`Task.load` rejects overlaps between private inputs and public inputs, the baseline or
-delivery inputs. None of these other mounts can contain the evaluator directory.
-Finalization can receive a separate development target named in `delivery_inputs` (as
-VEC T1 and research T2 do). Those delivery-only files are not mounted for research roles
-or development generation. The VEC evidence audit separately checks that no recorded role
-mount touches a private path (see
-[audit plugins](#offline-audit)).
+`Task.load` and `harness freeze` reject overlaps between private scoring inputs and
+public inputs or the baseline. Public inputs, the baseline and delivery inputs also
+cannot contain or sit inside the evaluator directory. Finalization can receive a
+development target named in `delivery_inputs` even when scoring uses the same file as
+a private input (as VEC T1 and research T2 do). Those delivery-only mounts are absent
+from research roles and development generation. The VEC evidence audit checks recorded
+role mounts against private paths (see [audit plugins](#offline-audit)).
 
 ### Statistical gates are task policy
 
@@ -231,9 +232,9 @@ When `lsp_dir` is configured, `harness/pi_launch.py` stages LSP state and writes
 `additionalWorkspaceRoots` in each role's `$HOME/.pi/agent/lsp.json`. The list uses the
 sandbox paths of directory mounts for task inputs and materials. Experiment reviewers
 also get their read-only experiment directory; finish reviewers get the selected
-experiment directory from the read-only shared `/work` mount. Single-file mounts and
-other experiments are not added. The mounts stay read-only, and runtime state is
-kept in the role's writable home. This requires an LSP adapter that supports
+experiment directory from the read-only shared `/work` mount, including after a provider
+restart. Single-file mounts and other experiments are not added. The mounts stay read-only,
+and runtime state is kept in the role's writable home. This requires an LSP adapter that supports
 `additionalWorkspaceRoots`.
 
 Host-to-role requests are an append-only JSON Lines file mounted read-only at
@@ -279,9 +280,9 @@ installation and global configuration untouched.
 - **Credentials**: All built-in providers keep credentials on the host. Pi gets placeholders
   in its private `/pi` config, outside the shared `/work` tree. The relay inserts the real
   credential when forwarding each request: `Authorization` with a Bearer token for Codex,
-  DeepSeek and local GLM, or `x-api-key` for Anthropic. Each role's keyless web-search
-  settings are seeded from the operator's file and mounted read-only at
-  `/pi/web-search.json`. Evidence export redacts known tokens.
+  DeepSeek and local GLM, or `x-api-key` for Anthropic. For web search, the role can read
+  the operator-provided settings seeded at `/pi/web-search.json`; choose settings intended
+  for that role. Evidence export redacts known tokens.
 - **Memory** (`memguard.py`): roles and evaluations share the job's memory limit. When
   anonymous and shared memory reach 90% of it, the guard stops the largest killable process
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a
@@ -306,14 +307,16 @@ installation and global configuration untouched.
   the model snapshot and appends it to the host-only ledger (`RELAY_CLAUDE_SPEND_FILE`,
   default `<key file>.spend.jsonl`).
   The relay refuses new requests once the recorded total reaches the cap. In-flight
-  requests can still finish and take the total over the cap. Terminal SSE usage counts
-  even if delivery to Pi fails. Unreadable usage and requests lost before a ledger append
-  do not count toward the total.
+  requests can still finish and take the total over the cap. After a downstream write
+  fails, the relay reads the upstream SSE for up to five more seconds to collect
+  terminal usage. Unreadable or missing terminal usage does not count toward the total.
 - **Token refresh** (`providers/codex.py`): the relay reads the current access token from the
   active account file for every request. On an authentication failure the host rereads the
   account file and restarts the role once in its native session. When the token cannot cover
   the remaining budget plus the one-hour margin, the host asks Pi's OAuth resolver to
-  refresh the exact configured account file under a lock. This does not run inference.
+  refresh the exact configured account file under a lock. The default resolver does not
+  run inference. An explicit `auth_refresh_command` uses the Pi CLI calling convention
+  described in [Writing a task](writing-a-task.md#providers).
 - **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): an
   interrupted run can continue in a *new* directory without modifying the source if it wrote
   a closed, current-format `result.json` before selection or during the initial delivery
@@ -348,13 +351,15 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   findings become task notes and role guidance.
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
-  and validation logs. Evaluator code outside the export is copied into the task directory.
-  External inputs can remain path references. Small Markdown and JSON files under public input
-  directories are archived by declared input name, skipping symlinks and avoiding a separate copy
-  of nested inputs. Use actual paths for declared public inputs; the copied baseline may not
-  contain symlinks. Freeze never submits a job or copies provider credentials from host account
-  files. Keep credentials and private answers out of tracked source: the Git export is an exact
-  copy.
+  and validation logs. Evaluator code outside the export is copied into the task directory
+  with executables still runnable and in-tree symlinks pointing into the copy. Freeze rejects
+  links out of the copied evaluator and package paths inside a tree being copied. The copied
+  baseline may not contain symlinks. External inputs can remain path references. Declared
+  public input roots are resolved before validation, as in direct runs. Small Markdown and
+  JSON files under those directories are archived by declared input name, skipping symlink
+  entries and avoiding a separate copy of nested inputs. Freeze never submits a job or
+  copies provider credentials from host account files. Keep credentials and private
+  answers out of tracked source: the Git export is an exact copy.
 
 ## Events, accounting and audit
 

@@ -19,7 +19,7 @@ from ..common import RelayError
 from .engine import Harness, Limits
 from .gpu_config import TOOLS as GPU_TOOLS
 from .gpu_config import gpu_plan, validate_gpu
-from .pi_launch import role_config, skill_mounts, web_search_config
+from .pi_launch import descriptor_model, role_config, skill_mounts
 from .task import Task, read_json, write_json
 
 ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
@@ -90,10 +90,16 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
 
     for name, settings in [(None, config), *roles.items()]:
         prefix = "" if name is None else f"roles.{name}."
+        if "thinking" in settings and (
+            not isinstance(settings["thinking"], str) or not settings["thinking"]
+        ):
+            raise RelayError(f"{path}: {prefix}thinking must be a nonempty string")
         for key in ("snapshot", "models", "runtime_env", "node_modules"):
             if key not in settings and (name is not None or key == "models"):
                 continue
             raw = settings.get(key)
+            if name is not None and key in {"snapshot", "models"} and isinstance(raw, dict):
+                continue
             if not isinstance(raw, str) or not raw:
                 raise RelayError(f"{path}: {prefix}{key} requires an explicit path")
             target = absolute(raw)
@@ -120,13 +126,13 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
                     raise RelayError(f"{path}: {prefix}{key}: {error}") from None
         if (web := settings.get("web_search_config")) is not None:
             if not isinstance(web, str) or not web:
-                raise RelayError(f"{path}: {prefix}web_search_config must name a keyless config")
+                raise RelayError(f"{path}: {prefix}web_search_config must name a JSON file")
             target = absolute(web)
             try:
-                web_search_config(target)
-            except (OSError, ValueError):
+                read_json(target)
+            except (OSError, ValueError, RelayError):
                 raise RelayError(
-                    f"{path}: {prefix}web_search_config must name a valid keyless config: {target}"
+                    f"{path}: {prefix}web_search_config must name a valid JSON object: {target}"
                 ) from None
             settings["web_search_config"] = str(target)
         if name is not None and isinstance(settings.get("auth_file"), str):
@@ -186,22 +192,20 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         label = f"roles.{role}.{key}" if key in override else key
         descriptor = effective[key]
         try:
-            if descriptor not in descriptors:
-                if Path(descriptor).name in {"auth.json", "models-store.json"}:
-                    raise ValueError
-                descriptors[descriptor] = read_json(Path(descriptor))
-            entries = descriptors[descriptor]["providers"][effective["provider"]]["models"]
-            if not isinstance(entries, list) or any(
-                not isinstance(entry, dict) or not isinstance(entry.get("id"), str)
-                for entry in entries
-            ):
-                raise ValueError
-            if sum(entry["id"] == effective["model"] for entry in entries) != 1:
-                raise ValueError
-        except (OSError, ValueError, KeyError, TypeError):
+            if isinstance(descriptor, dict):
+                models = descriptor
+            else:
+                if descriptor not in descriptors:
+                    if Path(descriptor).name in {"auth.json", "models-store.json"}:
+                        raise ValueError
+                    descriptors[descriptor] = read_json(Path(descriptor))
+                models = descriptors[descriptor]
+            descriptor_model(models, effective)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            location = "" if isinstance(descriptor, dict) else f" at {descriptor}"
             raise RelayError(
-                f"{path}: {label} at {descriptor} must be a valid model descriptor "
-                f"containing {effective['provider']}/{effective['model']}"
+                f"{path}: {label}{location} must be a valid model descriptor "
+                f"for {effective['provider']}/{effective['model']}"
             ) from None
         provider.validate_role(role, effective)
     return config, limits
