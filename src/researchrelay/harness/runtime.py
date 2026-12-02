@@ -82,18 +82,7 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
                     f"{path}: {prefix}web_search_config must name a valid JSON object: {target}"
                 ) from None
             settings["web_search_config"] = str(target)
-        if name is not None and isinstance(settings.get("auth_file"), str):
-            settings["auth_file"] = str(absolute(settings["auth_file"]))
-    if "auth_file" in config:
-        value = Path(config["auth_file"]).expanduser()
-        config["auth_file"] = str((value if value.is_absolute() else path.parent / value).resolve())
-    fallbacks = config.get("auth_fallbacks", [])
-    if not isinstance(fallbacks, list) or any(not isinstance(p, str) or not p for p in fallbacks):
-        raise RelayError("auth_fallbacks must be a list of auth file paths")
-    if "auth_fallbacks" in config:
-        config["auth_fallbacks"] = [
-            str((path.parent / Path(p).expanduser()).resolve()) for p in fallbacks
-        ]
+    providers.normalize_role_paths(config, absolute)
     seconds = config.get("seconds", 3600)
     if type(seconds) not in {int, float} or not math.isfinite(seconds) or seconds <= 0:
         raise RelayError("Runtime seconds must be finite and positive")

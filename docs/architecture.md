@@ -303,8 +303,9 @@ installation and global configuration untouched.
   exponential back-off from 10 s capped at 15 minutes (about 96 minutes in total), enough to
   ride out network outages (`agents.py`, the `retry` settings). Each attempt counts against
   `model_calls`.
-- **Quota exhaustion**: providers with switchable accounts list them as `auth_file` +
-  `auth_fallbacks`. On a usage-limit error the run switches to the next account and resends
+- **Quota exhaustion** (`providers/codex.py`): Codex lists accounts as `auth_file` +
+  `auth_fallbacks`. Its run-scoped recovery policy owns account selection and cooldowns,
+  records recovery events, and asks the role runner to restart with a note when needed. On a usage-limit error the run switches to the next account and resends
   the same request in the same native session. When every account is exhausted, the
   affected roles wait for the reset time or retry every 15 minutes if no reset time is known.
   Waiting counts against the wall-clock budget. Events record the account directory name only.

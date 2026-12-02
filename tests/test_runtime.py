@@ -204,7 +204,7 @@ def test_provider_lifecycle_clears_auth_and_sockets_on_all_exits(
                 entry = load_json(run / "pi-home/auth.json")[provider]
                 assert entry["access"].endswith(".placeholder") and entry["refresh"] == ""
             else:
-                assert resources.refresh is None and not load_json(run / "pi-home/auth.json")
+                assert resources.recovery is None and not load_json(run / "pi-home/auth.json")
                 saved = load_json(run / "pi-home/models.json")["providers"][provider]
                 api = {claude.NAME: claude, deepseek.NAME: deepseek, glm.NAME: glm}[provider]
                 assert saved["apiKey"] == api.PLACEHOLDER_KEY
@@ -255,10 +255,11 @@ def codex_resource(tmp_path, monkeypatch):
 def test_codex_provider_recognizes_auth_failure(codex_resource, error):
     run, config, _, _ = codex_resource
     with providers.provider_runtime(run, config) as resources:
-        assert resources.refresh is not None and resources.refresh.matches(error)
-        assert not resources.refresh.matches("429 quota exceeded")
-        assert not resources.refresh.matches("500 servers overloaded")
-        assert not resources.refresh.matches("WebSocket error")
+        assert isinstance(resources.recovery, codex._CodexAuthRefresh)
+        assert resources.recovery.matches(error)
+        assert not resources.recovery.matches("429 quota exceeded")
+        assert not resources.recovery.matches("500 servers overloaded")
+        assert not resources.recovery.matches("WebSocket error")
 
 
 @pytest.mark.parametrize(
@@ -323,21 +324,21 @@ def test_codex_provider_reads_immediately_then_waits_once(
     with providers.provider_runtime(run, config) as resources:
         if not delayed:
             update()
-        assert resources.refresh is not None
-        assert resources.refresh.reload(time.monotonic() + 120) == (change != "unchanged")
+        assert isinstance(resources.recovery, codex._CodexAuthRefresh)
+        assert resources.recovery.reload(time.monotonic() + 120) == (change != "unchanged")
         assert sleeps == ([60] if delayed or change == "unchanged" else [])
         assert load_json(run / "pi-home/auth.json")["openai-codex"]["refresh"] == ""
-    assert resources.refresh is None and load_json(run / "pi-home/auth.json") == {}
+    assert resources.recovery is None and load_json(run / "pi-home/auth.json") == {}
 
 
 def test_codex_provider_reload_failure_is_clear_and_does_not_expose_contents(codex_resource):
     run, config, auth, _ = codex_resource
     with providers.provider_runtime(run, config) as resources:
         auth.write_text("synthetic-invalid-credential-json")
-        assert resources.refresh is not None
+        assert isinstance(resources.recovery, codex._CodexAuthRefresh)
         relogin = "log in again or refresh this account on the host"
         with pytest.raises(RelayError, match=relogin) as caught:
-            resources.refresh.reload(time.monotonic() + 1)
+            resources.recovery.reload(time.monotonic() + 1)
         assert "synthetic" not in str(caught.value)
 
 

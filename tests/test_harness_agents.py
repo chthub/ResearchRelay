@@ -19,11 +19,12 @@ import pytest
 
 from researchrelay.common import write_json
 from researchrelay.harness import agents, pi_launch, worker_resources
-from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, AgentError, PiAgents
+from researchrelay.harness.agents import AgentError, PiAgents
 from researchrelay.harness.gpu_backends import JobSpec, JobStatus, LocalBackend
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
 from researchrelay.modelrelay import ModelRelay
 from researchrelay.providers import claude, claude_spend, codex, deepseek, glm
+from researchrelay.providers.codex import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE
 from researchrelay.runtime import providers
 from researchrelay.runtime.providers import ProviderResources
 
@@ -726,7 +727,7 @@ def test_quota_recovery(
     alternate_entry["openai-codex"]["access"] = "synthetic-new-access"
     alternate_entry["openai-codex"]["accountId"] = "synthetic-alternate-account"
     alternate.write_text(json.dumps(alternate_entry))
-    monkeypatch.setattr(agents, "QUOTA_RETRY_SECONDS", 2)
+    monkeypatch.setattr(codex, "QUOTA_RETRY_SECONDS", 2)
     if fallback:
         runner.config["auth_fallbacks"] = [str(alternate)]
     handles = _capture_handles(monkeypatch)
@@ -764,8 +765,11 @@ def test_quota_recovery(
         for role in agents.REQUIRED:
             assert runner._config(role)["auth_file"] == str(alternate)
         # The next role uses the new account even though its role override names the old one.
-        act(runner, tmp_path / "shared/review", "experiment_reviewer")
-        assert runner._active_auth == alternate
+        review = act(
+            runner, tmp_path / "shared/review", "experiment_reviewer",
+            sandbox_credential_probe=True,
+        )
+        assert review["account_id"] == "synthetic-alternate-account"
 
 
 @pytest.mark.parametrize("bad_at,quota_at", [(1, 2), (2, 1)])
@@ -801,9 +805,11 @@ def test_quota_switch_restarts_idle_planner_in_same_session(codex_setup, tmp_pat
     planner = tmp_path / "shared/planner"
     act(runner, planner, "planner")
     act(runner, tmp_path / "shared/work", quota_failures=1)
-    result = act(runner, planner, "planner")
+    result = act(runner, planner, "planner", sandbox_credential_probe=True)
     assert result["session_prompts"] == 2
-    assert runner._planner is not None and runner._planner.provider.auth_file == alternate
+    recovery = runner._planner.provider.recovery
+    assert isinstance(recovery, codex._CodexAuthRefresh)
+    assert recovery.auth_file == str(alternate)
 
 
 def test_quota_wait_stops_at_time_budget(codex_setup, tmp_path):

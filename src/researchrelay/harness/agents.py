@@ -1,9 +1,8 @@
 """Small synchronous Pi role runner over the existing sandbox and provider runtime.
 
 ``root`` owns private role profiles/logs; it is never mounted wholesale. Config uses
-the provider/model/thinking, snapshot (object or path),
-auth_file, default_tools, extensions and skills. ``roles`` optionally overrides
-those fields. Network defaults to logged_proxy; there is no model/account fallback.
+the provider/model/thinking, snapshot (object or path), default_tools, extensions
+and skills. ``roles`` optionally overrides those fields. Network defaults to logged_proxy.
 Only the caller's public inputs and materials belong in act(); evaluator-private
 inputs must remain with the evaluator. Deadlines are absolute time.monotonic().
 """
@@ -21,13 +20,15 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from .. import memguard, providers
 from ..agentbox import MODEL_PORT, PI_CLI, RestrictedMount, validate_role_mount_name
 from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
-from ..runtime.providers import ProviderQuota, ProviderResources, provider_runtime
+from ..providers.base import ProviderRun, RecoveryError
+from ..runtime.providers import ProviderResources, provider_runtime
 from .evaluator import EvaluatorRunner, check_outputs
 from .events import emit
 from .gpu import GPUJobs
@@ -116,6 +117,7 @@ class _Session:
     resources: ExitStack
     reservation: _Reservation
     provider: ProviderResources
+    provider_run: ProviderRun
     interrupted: bool = False
     closing: threading.Lock = field(default_factory=threading.Lock)
     disposed: bool = False
@@ -135,33 +137,6 @@ class _Session:
     question_ends: dict[str, bool] = field(default_factory=dict)
     gpu_requests: deque[dict] = field(default_factory=deque)
     worker_resources: str = ""
-
-
-QUOTA_RETRY_SECONDS = 900
-
-QUOTA_RESTART_NOTE = (
-    "The provider account reached its usage limit, so the run switched billing accounts and "
-    "restarted your process in the same session. Your previous turn may have been cut off, and "
-    "all background commands running at the time were terminated; their results will not "
-    "arrive. Check the existing files in your working directory for completeness, then continue "
-    "the current assignment.\n\n"
-)
-
-
-AUTH_RESTART_NOTE = (
-    "The provider credential expired and was reloaded, so your process was restarted in the same "
-    "session. Your previous turn may have been cut off, and all background commands running at "
-    "the time were terminated; their results will not arrive. Check the existing files in your "
-    "working directory for completeness, then continue the current assignment.\n\n"
-)
-
-
-def _with_restart_note(note: str, message: str) -> str:
-    """Prefix the message being resent; repeated restarts keep a single note."""
-    for previous in (QUOTA_RESTART_NOTE, AUTH_RESTART_NOTE):
-        while message.startswith(previous):
-            message = message[len(previous) :]
-    return note + message
 
 
 class PiAgents:
@@ -199,13 +174,7 @@ class PiAgents:
         self._closed = False
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
-        self._active_auth: Path | None = None
-        self._quota_accounts: list[Path] = []
-        self._quota_until: dict[Path, float] = {}
-        self._quota_switches = 0
-        self._quota_waits = 0
-        self._quota_wait_seconds = 0.0
-        self._quota_waiting: dict[str, float] = {}
+        self._provider_runs: dict[str, ProviderRun] = {}
         self._local = threading.local()
         self._question_order: deque[tuple[str, str]] = deque()
         self._evaluator = evaluator
@@ -407,8 +376,13 @@ class PiAgents:
             **role_config(self.config, role),
         }
         provider = providers.harness_provider(role, value)
-        if self._active_auth is not None and provider.accounts:
-            value["auth_file"] = str(self._active_auth)
+        with self._lock:
+            if provider.name not in self._provider_runs:
+                self._provider_runs[provider.name] = provider.start_run(
+                    self.config, self.runtime_env, self.node_modules, self._condition,
+                    lambda: self._closed, partial(emit, self.root.parent),
+                )
+            self._provider_runs[provider.name].configure(value)
         if role == "worker":
             tools = list(value["default_tools"])
             incremental = tools and all(tool.startswith(("+", "-")) for tool in tools)
@@ -747,6 +721,7 @@ class PiAgents:
         current_candidate: str | None = None,
     ) -> _Session:
         config = self._config(role)
+        provider_run = self._provider_runs[config["provider"]]
         with self._lock:
             self._sequence += 1
             instance = f"{role}_{self._sequence}"
@@ -847,7 +822,7 @@ class PiAgents:
                         "runtime_env": str(self.runtime_env),
                         "node_modules": str(self.node_modules),
                     },
-                    on_refresh=self._token_refresh_event,
+                    on_refresh=provider_run.token_refreshed,
                 )
             )
             pairs = []
@@ -951,6 +926,7 @@ class PiAgents:
                 stack,
                 reservation,
                 resources,
+                provider_run,
                 interrupted=interrupted,
                 worker_resources=worker_resources,
             )
@@ -981,134 +957,11 @@ class PiAgents:
     @property
     def provider_quota(self) -> dict:
         with self._lock:
-            waiting = sum(time.monotonic() - start for start in self._quota_waiting.values())
-            return {
-                "switches": self._quota_switches,
-                "waits": self._quota_waits,
-                "wait_seconds": round(self._quota_wait_seconds + waiting, 3),
-            }
-
-    def _token_refresh_event(self, account: str, success: bool) -> None:
-        emit(
-            self.root.parent,
-            "provider_token_refresh",
-            account=account,
-            result="success" if success else "failed",
-        )
-
-    def _quota_recover(self, session: _Session, quota: ProviderQuota, deadline: float) -> None:
-        """Share exhausted-account cooldowns and the selected billing account run-wide."""
-        account, covers = session.provider.auth_file, session.provider.covers
-        if account is None or covers is None:
-            raise AgentError("Provider quota recovery requires an account file")
-        fields = {
-            "role": session.role,
-            "instance": session.private.name,
-            "instance_id": session.handle.context.instance_id,
-            "experiment": self._experiment(session),
-        }
-        with self._condition:
-            if not self._quota_accounts:
-                fallbacks = [
-                    Path(p).expanduser().resolve() for p in self.config.get("auth_fallbacks", [])
-                ]
-                self._quota_accounts = list(dict.fromkeys([account, *fallbacks]))
-            delay = (
-                QUOTA_RETRY_SECONDS if quota.reset_seconds is None else max(1, quota.reset_seconds)
-            )
-            self._quota_until[account] = time.monotonic() + delay
-            self._condition.notify_all()
-            while True:
-                if self._closed:
-                    raise AgentError("Role runner closed")
-                now = time.monotonic()
-                if now >= deadline:
-                    raise AgentError("Run time budget exhausted while waiting for provider quota")
-                preferred = self._active_auth or account
-                accounts = list(dict.fromkeys([preferred, *self._quota_accounts]))
-                # Accounts whose access token cannot cover the remaining run are retried later.
-                # Recovered accounts that still cannot cover the run get a fresh cooldown, so the
-                # wait below never computes a non-positive timeout and spins.
-                ready = []
-                for candidate in accounts:
-                    if self._quota_until.get(candidate, 0) > now:
-                        continue
-                    # Host auth may block on I/O. Let other roles keep accounting
-                    # and running while this role checks a fallback.
-                    self._condition.release()
-                    try:
-                        eligible = covers(
-                            candidate,
-                            deadline,
-                            self.config
-                            | {
-                                "runtime_env": str(self.runtime_env),
-                                "node_modules": str(self.node_modules),
-                            },
-                            self._token_refresh_event,
-                        )
-                    finally:
-                        self._condition.acquire()
-                    if self._closed:
-                        raise AgentError("Role runner closed")
-                    checked = time.monotonic()
-                    if self._quota_until.get(candidate, 0) > checked:
-                        continue  # Another role hit quota while the lock was released.
-                    if eligible:
-                        ready.append(candidate)
-                    else:
-                        self._quota_until[candidate] = checked + QUOTA_RETRY_SECONDS
-                now = time.monotonic()
-                if now >= deadline:
-                    raise AgentError("Run time budget exhausted while waiting for provider quota")
-                # Later probes can release the lock after an earlier account was checked.
-                ready = [p for p in ready if self._quota_until.get(p, 0) <= now]
-                # Try unused fallbacks in order before cycling recovered accounts.
-                available = next((p for p in ready if p not in self._quota_until), None)
-                if available is None:
-                    available = next(iter(ready), None)
-                if available is not None:
-                    previous = self._active_auth or account
-                    self._active_auth = available
-                    if previous != available:
-                        self._quota_switches += 1
-                        emit(
-                            self.root.parent,
-                            "provider_quota",
-                            **fields,
-                            action="switch",
-                            account=available.parent.name,
-                        )
-                    self._condition.notify_all()
-                    return
-                first_ready = min(self._quota_until.get(p, 0) for p in accounts)
-                seconds = min(deadline, first_ready) - now
-                if seconds <= 0:
-                    # A cooldown expired during another account's bounded Pi refresh.
-                    continue
-                self._quota_waits += 1
-                key = fields["instance_id"]
-                self._quota_waiting[key] = now
-                emit(
-                    self.root.parent,
-                    "provider_quota",
-                    **fields,
-                    action="wait",
-                    account=account.parent.name,
-                    retry_seconds=round(seconds, 3),
-                )
-                try:
-                    self._condition.wait_for(
-                        lambda: (
-                            self._closed
-                            or any(
-                                self._quota_until.get(p, 0) <= time.monotonic() for p in accounts
-                            )
-                        ),
-                        timeout=seconds,
-                    )
-                finally:
-                    self._quota_wait_seconds += time.monotonic() - self._quota_waiting.pop(key)
+            stats: dict[str, int | float] = {}
+            for provider in self._provider_runs.values():
+                for key, value in provider.quota_stats().items():
+                    stats[key] = stats.get(key, 0) + value
+            return {"switches": 0, "waits": 0, "wait_seconds": 0.0} | stats
 
     def _restart(
         self, previous: _Session, workspace: Path, mounts: tuple, deadline: float
@@ -1247,16 +1100,14 @@ class PiAgents:
                 ).is_file()
             )
             session = self._planner if role == "planner" else None
-            account_restart = (
-                session is not None
-                and session.signature == signature
-                and session.provider.quota is not None
-                and self._active_auth is not None
-                and session.provider.auth_file != self._active_auth
+            restart_note = (
+                session.provider_run.restart_note(session.provider)
+                if session is not None and session.signature == signature
+                else None
             )
             # Consultations reopen the planner on the asking assumption's CPU slot.
             if session is not None and (
-                scoped or session.signature != signature or account_restart
+                scoped or session.signature != signature or restart_note
             ):
                 self._shutdown(session)
                 session = None
@@ -1438,111 +1289,41 @@ class PiAgents:
                 # A repair that reopens the worker's original session already has these facts.
                 if session.worker_resources and not (request.get("repair") and resume_worker):
                     message += "\n\n" + session.worker_resources
-                provider_retried = False
-                quota_retried = False
-                if account_restart:
-                    message = _with_restart_note(QUOTA_RESTART_NOTE, message)
+                retries: set[str] = set()
                 for attempt in range(2):
                     while True:
-                        if (
-                            session.provider.quota is not None
-                            and self._active_auth is not None
-                            and session.provider.auth_file != self._active_auth
-                        ):
+                        if note := session.provider_run.restart_note(session.provider):
                             session = self._restart(session, workspace, mounts, effective)
-                            message = _with_restart_note(QUOTA_RESTART_NOTE, message)
+                            restart_note = note
                         session.last_provider_error = None
                         self._command(
-                            session, {"type": "prompt", "message": message}, effective, settle=True
+                            session, {"type": "prompt", "message": (restart_note or "") + message},
+                            effective, settle=True,
                         )
-                        quota = (
-                            session.provider.quota(session.last_provider_error)
-                            if session.provider.quota is not None and session.last_provider_error
-                            else None
-                        )
-                        if quota is not None:
-                            quota_retried = True
-                            self._quota_recover(session, quota, effective)
-                            session = self._restart(session, workspace, mounts, effective)
-                            message = _with_restart_note(QUOTA_RESTART_NOTE, message)
-                            continue
-                        if quota_retried and not session.last_provider_error:
-                            emit(
-                                self.root.parent,
-                                "provider_quota",
-                                role=role,
-                                instance=session.private.name,
-                                instance_id=session.handle.context.instance_id,
-                                experiment=self._experiment(session),
-                                action="resume",
-                                account=session.provider.auth_file.parent.name
-                                if session.provider.auth_file
-                                else "",
-                            )
-                            quota_retried = False
-                        refresh = session.provider.refresh
-                        if (
-                            refresh is None
-                            or not session.last_provider_error
-                            or not refresh.matches(session.last_provider_error)
-                        ):
-                            break
                         fields = {
                             "role": role,
                             "instance": session.private.name,
                             "instance_id": session.handle.context.instance_id,
-                            "experiment": request.get(
-                                "number",
-                                request.get(
-                                    "experiment", request.get("selection", {}).get("number")
-                                ),
-                            ),
+                            "experiment": self._experiment(session),
                         }
-                        if provider_retried:
-                            emit(
-                                self.root.parent,
-                                "provider_auth_refresh",
-                                **fields,
-                                result="retry_exhausted",
-                            )
-                            raise AgentError(refresh.failure_message)
                         try:
-                            changed = refresh.reload(effective)
-                        except RelayError as error:
-                            emit(
-                                self.root.parent,
-                                "provider_auth_refresh",
-                                **fields,
-                                result="reload_failed",
+                            restart = session.provider_run.after_prompt(
+                                session.provider, session.last_provider_error, effective,
+                                fields, retries,
                             )
-                            raise AgentError(refresh.failure_message) from error
-                        if not changed:
-                            emit(
-                                self.root.parent,
-                                "provider_auth_refresh",
-                                **fields,
-                                result="unchanged",
-                            )
-                            raise AgentError(refresh.failure_message)
+                        except RecoveryError as error:
+                            raise AgentError(str(error)) from error.__cause__
+                        if restart is None:
+                            break
                         try:
                             session = self._restart(session, workspace, mounts, effective)
                         except Exception:
-                            emit(
-                                self.root.parent,
-                                "provider_auth_refresh",
-                                **fields,
-                                result="relaunch_failed",
-                            )
+                            if restart.finished is not None:
+                                restart.finished(None)
                             raise
-                        emit(
-                            self.root.parent,
-                            "provider_auth_refresh",
-                            **fields,
-                            result="restarted",
-                            new_instance_id=session.handle.context.instance_id,
-                        )
-                        message = _with_restart_note(AUTH_RESTART_NOTE, message)
-                        provider_retried = True
+                        if restart.finished is not None:
+                            restart.finished(session.handle.context.instance_id)
+                        restart_note = restart.note
                     try:
                         value = read_response(response)
                         if role == "worker":
@@ -1616,6 +1397,7 @@ class PiAgents:
                             if planning
                             else "Do not start a new experiment or repeat the full review."
                         )
+                        restart_note = None
                         message = (
                             "FORMAT/OUTPUT CORRECTION ONLY for your current "
                             f"{assignment} assignment. "
