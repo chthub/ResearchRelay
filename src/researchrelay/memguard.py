@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -55,7 +56,22 @@ class Proc:
 
     @property
     def command(self) -> str:
-        return " ".join(" ".join(self.argv).split())[:COMMAND_CHARS]
+        if not self.argv:
+            return ""
+        executable = os.path.basename(self.argv[0])
+        script = ""
+        if re.fullmatch(r"python(?:\d+(?:\.\d+)?)?|bash|sh|node|Rscript", executable):
+            for arg in self.argv[1:]:
+                # Skip only switches that take no value; never scan past inline code,
+                # a module name, or an option whose argument might look like a script.
+                if executable.startswith("python") and arg in {
+                    "-B", "-E", "-I", "-O", "-OO", "-s", "-S", "-u",
+                }:
+                    continue
+                if not arg.startswith("-") and (executable, arg) != ("node", "inspect"):
+                    script = os.path.basename(arg)
+                break
+        return " ".join(f"{executable} {script}".split())[:COMMAND_CHARS]
 
 
 def memory_cgroups(

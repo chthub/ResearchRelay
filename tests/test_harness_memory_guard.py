@@ -95,6 +95,28 @@ def test_only_infrastructure_is_never_killed(tmp_path, monkeypatch):
     assert "infrastructure" in event["reason"] and killed == []
 
 
+@pytest.mark.parametrize(
+    "argv,label",
+    [
+        (
+            ["/opt/venv/bin/python3.12", "-u", "/hidden/score.py", "--value", "secret"],
+            "python3.12 score.py",
+        ),
+        (["/opt/venv/bin/python", "-c", "secret", "/hidden/data.py"], "python"),
+        (["/opt/bin/scorer", "/hidden/data.py", "secret"], "scorer"),
+    ],
+)
+def test_memory_guard_event_only_names_executable_and_script(tmp_path, monkeypatch, argv, label):
+    fake_proc(tmp_path, 100, 1, 2, ["bwrap"], "101")
+    fake_proc(tmp_path, 101, 100, 800, argv)
+    monkeypatch.setattr(memguard, "tightest", lambda _: (95, 100))
+    guard = memguard.MemoryGuard(100, [], proc_root=tmp_path, kill=lambda pid, sig: None)
+    record = guard.check()
+    assert record is not None and record["killed"]
+    assert record["command"] == label and f"({label})" in memguard.message(record)
+    assert "/hidden/" not in json.dumps(record) and "secret" not in json.dumps(record)
+
+
 def event(root, *, killed=True):
     return {
         "root": root,

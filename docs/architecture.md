@@ -244,8 +244,9 @@ installation and global configuration untouched.
 - **Memory** (`memguard.py`): roles and evaluations share the job's memory limit. When
   anonymous and shared memory reach 90% of it, the guard stops the largest killable process
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a
-  fixed steering message; a stopped evaluation returns invalid with the reason. The guard
-  can be turned off with `memory_guard: false`.
+  fixed steering message; a stopped evaluation returns invalid with the reason. Guard
+  events and feedback name the executable and, when identifiable, the script, using only
+  their base names and no other arguments. The guard can be turned off with `memory_guard: false`.
 
 ## Long unattended runs
 
