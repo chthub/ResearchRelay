@@ -337,7 +337,7 @@ def audit(
         report.update(
             mechanical.snapshot(source, report, segment_options, private_paths or [], record_cache)
         )
-        report.update(closeout.audit(source, report, segment_options, record_cache))
+        report.update(closeout.audit(source, report, record_cache))
         report["warnings"].extend(record_cache.get("_warnings", []))
         del record_cache
         with (destination / "report.md").open("a") as stream:
