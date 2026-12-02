@@ -29,7 +29,7 @@ from ..agentbox import MODEL_PORT, PI_CLI, RestrictedMount
 from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
 from ..runtime.providers import ProviderQuota, ProviderResources, provider_runtime
-from .contracts import Principal, decode, digest
+from .contracts import Principal, digest
 from .evaluator import EvaluatorRunner, check_outputs
 from .events import emit
 from .gpu import GPUJobs
@@ -41,7 +41,7 @@ from .pi_launch import (
     read_only_mounts,
     resource_path,
 )
-from .requests import HOST_FIELDS, append_request, response_path
+from .requests import HOST_FIELDS, append_request, read_response, response_path
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
 from .task import RESPONSE_FIELDS as REQUIRED
 from .task import parse_experiments, selected_result, validate_review, validate_worker_response
@@ -1553,16 +1553,11 @@ class PiAgents:
                         message = _with_restart_note(AUTH_RESTART_NOTE, message)
                         provider_retried = True
                     try:
-                        if response.is_symlink() or not response.is_file():
-                            raise ValueError("Response must be a regular JSON file")
-                        with response.open("rb") as stream:
-                            value = decode(stream.read(1024 * 1024 + 1), limit=1024 * 1024)
+                        value = read_response(response)
                         if role == "worker":
                             outputs = request.get("task", {}).get("outputs", [])
                             if outputs:
                                 check_outputs(workspace / "output", tuple(outputs))
-                        if not isinstance(value, dict) or not value:
-                            raise ValueError("Response must be a nonempty JSON object")
                         missing = [key for key in required if key not in value]
                         if missing:
                             raise ValueError(

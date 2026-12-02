@@ -192,10 +192,20 @@ def test_saved_worker_assessed_then_next_experiment_and_delivery(tmp_path):
     }
 
 
-def test_incomplete_initial_worker_restarts_empty_without_changing_source_or_saved_worker(tmp_path):
+@pytest.mark.parametrize(
+    "response", [None, b'{"summary":', b"\xff", b'{"summary": []}', "missing-output"]
+)
+def test_incomplete_initial_worker_restarts_empty_without_changing_source_or_saved_worker(
+    tmp_path, response
+):
     source, task, config, limits = source_run(tmp_path)
     pair = source / "work/worker_reviewer1"
-    (pair / "worker-response.json").unlink()
+    if response is None:
+        (pair / "worker-response.json").unlink()
+    elif response == "missing-output":
+        (pair / "output/answer.txt").unlink()
+    else:
+        (pair / "worker-response.json").write_bytes(response)
     (pair / "unfinished.txt").write_text("partial initial worker")
     saved_pair = source / "work/worker_reviewer2"
     (saved_pair / "output").mkdir(parents=True)
@@ -246,6 +256,13 @@ def test_incomplete_initial_worker_restarts_empty_without_changing_source_or_sav
     assert original == {
         p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()
     }
+
+
+def test_resume_uses_closed_checkpoint_with_truncated_event_tail(tmp_path):
+    source, task, config, limits = source_run(tmp_path)
+    (source / "events.jsonl").write_bytes(b'{"type":"planning_end"}\n{"type":"worker')
+    resume = load_resume(source, task, config, limits)
+    assert resume.notified == 0 and resume.saved_workers == {1: {"summary": "Already implemented"}}
 
 
 @pytest.mark.parametrize("tail", ["\n", '\n{"type":"message"', ""])

@@ -281,7 +281,9 @@ installation and global configuration untouched.
   SIGKILL or a node failure cannot be resumed from `state.json`. Interrupted repairs and
   runs interrupted after selection are unsupported. Sessions, request history, evaluations
   and budgets are carried over. A candidate without a matching evaluation fingerprint
-  cannot be selected. Resumed roles get a fixed interruption message before their normal
+  cannot be selected. An unfinished worker's response is reused only if the response and
+  declared outputs are valid. Otherwise the worker continues its native session if usable,
+  or restarts with an empty workspace. Resumed roles get an interruption message before their normal
   pending notification. Batch mode uses the saved planner notification count; rolling mode
   keeps queued work and acknowledged experiment IDs. Time extensions are recorded
   cumulatively in `state.json`.

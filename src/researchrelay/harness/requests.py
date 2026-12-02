@@ -5,12 +5,25 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .contracts import decode
+
 
 def response_path(role: str, workspace: str) -> str:
     if role == "experiment_reviewer":
         return "/pi/review.json"
     filename = "worker-response.json" if role == "worker" else "response.json"
     return f"{workspace}/{filename}"
+
+
+def read_response(path: Path) -> dict:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Response must be a regular JSON file")
+    limit = 1024 * 1024
+    with path.open("rb") as stream:
+        value = decode(stream.read(limit + 1), limit=limit)
+    if not isinstance(value, dict) or not value:
+        raise ValueError("Response must be a nonempty JSON object")
+    return value
 
 
 def request_records(path: Path) -> list[dict]:

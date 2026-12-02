@@ -16,8 +16,8 @@ from pathlib import Path
 from ..common import RelayError
 from .engine import Limits
 from .evaluator import check_outputs
-from .requests import read_request
-from .task import Task, read_json
+from .requests import read_request, read_response
+from .task import Task, read_json, validate_worker_response
 
 
 @dataclass
@@ -239,19 +239,24 @@ def load_resume(
         if any(req.get("attempt", 0) or req.get("repair") for _, req in requests):
             raise RelayError("Resume of an interrupted worker repair is not supported")
         response = pair / "worker-response.json"
-        if requests and not response.is_file():
-            session = _worker_session(source / "sessions" / worker / "worker.jsonl")
-            if session is not None:
-                continuing[number] = session
-            else:
-                restart.append(number)
-            continue
-        if response.exists():
-            value = read_json(response)
-            if not isinstance(value.get("summary"), str):
-                raise RelayError(f"Experiment {number} has an invalid worker response")
+        try:
+            response.lstat()
+            value = read_response(response)
+            validate_worker_response(value)
             check_outputs(pair / "output", task.outputs)
+        except FileNotFoundError:
+            if not requests:
+                continue  # The worker has not started.
+        except (OSError, ValueError, RelayError):
+            pass  # An incomplete submission is equivalent to no submission.
+        else:
             saved[number] = value
+            continue
+        session = _worker_session(source / "sessions" / worker / "worker.jsonl")
+        if session is not None:
+            continuing[number] = session
+        else:
+            restart.append(number)
     return Resume(
         source, state, pending, saved, restart, continuing, admitted, notified, extra_seconds
     )
