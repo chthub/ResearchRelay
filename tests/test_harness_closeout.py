@@ -160,7 +160,16 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     report = audit(run, out, {"frozen_package": str(run)})
-    assert report["waiting"]["max_job_status_calls"] == 6
+    (experiment,) = report["waiting"]["experiments"]
+    polls = [
+        (job["tool"], job["launch"], job["job_id"], job["status_calls"])
+        for job in experiment["jobs"]
+    ]
+    assert polls == [
+        ("bash_jobs", "first", "job", 2),
+        ("gpu_status", None, "gpu", 6),
+        ("bash_jobs", "second", "job", 2),
+    ]
     assert report["waiting"]["all_gpu_status_calls"] == 2
     assert report["waiting"]["sleep_bash_calls"] == 2
     assert report["waiting"]["sleep_seconds"] == 3
