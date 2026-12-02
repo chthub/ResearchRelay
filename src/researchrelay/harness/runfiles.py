@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from pathlib import Path
+
+from .requests import read_request
 
 
 def read_json(path: Path, *, strict: bool = False) -> dict:
@@ -122,6 +125,136 @@ def session_files(run: Path, directory: Path | None = None, pattern: str = "*.js
         if resolved.is_relative_to(root) and resolved.is_file():
             files.append(resolved)
     return list(dict.fromkeys(files))
+
+
+def mount_snapshots(run: Path) -> list[dict]:
+    snapshots = []
+    for agent in sorted((run / "agents").glob("*")):
+        role = read_json(agent / "host/role.json", strict=True).get("role", "unknown")
+        path = agent / "host/paths.json"
+        if path.exists():
+            snapshots.append(
+                {
+                    "instance": agent.name,
+                    "role": role,
+                    "file": str(path),
+                    "paths": read_json(path, strict=True).get("paths", []),
+                }
+            )
+    return snapshots
+
+
+def frozen_package(run: Path) -> Path | None:
+    runtime = read_json(run / "runtime-config.json", strict=True)
+    # A snapshot locates a referenced package, not necessarily the resume launcher.
+    snapshot = runtime.get("snapshot")
+    if snapshot:
+        parent = Path(snapshot).parent
+        if (parent / "runtime.template.json").is_file():
+            return parent
+    for snapshot in mount_snapshots(run):
+        for mount in snapshot["paths"]:
+            if not mount.get("source"):
+                continue
+            for parent in Path(mount["source"]).parents:
+                if (parent / "runtime.template.json").is_file():
+                    return parent
+    return None
+
+
+def frozen_task(run: Path) -> Path | None:
+    for path in (run / "task.json", run.parent / "task.json"):
+        if path.is_file():
+            return path
+    package = frozen_package(run)
+    if package:
+        path = package / "task/task.json"
+        if path.is_file():
+            return path
+    return None
+
+
+def _expected_bash_command(command: str) -> bool:
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="&")
+    lexer.whitespace_split = True
+    try:
+        words = list(lexer)
+    except ValueError:
+        return False
+    while words:
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        elif words[0] == "cd" and "&&" in words:
+            words = words[words.index("&&") + 1 :]
+        elif (
+            words[0] == "timeout"
+            and len(words) > 1
+            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", words[1])
+        ):
+            words = words[2:]
+        else:
+            return words[0] in {"diff", "cmp", "grep", "rg", "test", "["}
+    return False
+
+
+def tool_outcome(event: dict, args: dict) -> str:
+    if event.get("toolName") == "bash" and isinstance(command := args.get("command"), str):
+        result = event.get("result") or {}
+        code = (result.get("structuredContent") or {}).get("exit_code")
+        if code is None and event.get("isError"):
+            # Some Pi bash results carry the exit status only as a trailing status line.
+            content = result.get("content") or []
+            if content and content[-1].get("type") == "text":
+                text = content[-1].get("text", "").rstrip()
+                if text.rpartition("\n")[2] == "Command exited with code 1":
+                    code = 1
+        if type(code) is int and code == 1 and _expected_bash_command(command):
+            return "expected_nonzero"
+    return "error" if event.get("isError") else "success"
+
+
+def tool_calls(run: Path) -> list[dict]:
+    """Read RPC tool invocations, including codemode children."""
+    calls = []
+    for agent in sorted((run / "agents").glob("*")):
+        role = read_json(agent / "host/role.json", strict=True).get("role", "unknown")
+        req = read_request(agent / "host/request.jsonl")
+        launch, starts, seen = None, {}, set()
+        for line, event in read_jsonl(agent / "logs/trajectory.jsonl", strict=True):
+            if event.get("type") == "role_launch":
+                launch = event.get("instance_id")
+            key = (launch, event.get("toolCallId"))
+            if event.get("type") == "tool_execution_start" and key not in seen:
+                seen.add(key)
+                item = {
+                    "role": role,
+                    "instance": agent.name,
+                    "experiment": req.get("number"),
+                    "cwd": req.get("workspace"),
+                    "response_path": req.get("response_path"),
+                    "file": str(agent / "logs/trajectory.jsonl"),
+                    "line": line,
+                    "launch": launch,
+                    "tool": event.get("toolName", "unknown"),
+                    "arguments": event.get("args", {}),
+                    "duration_seconds": None,
+                }
+                starts[key] = item
+                calls.append(item)
+            if event.get("type") == "tool_execution_end" and key in starts:
+                outcome = tool_outcome(event, starts[key]["arguments"])
+                starts[key].update(
+                    duration_seconds=(event["durationMs"] / 1000)
+                    if event.get("durationMs") is not None
+                    else None,
+                    is_error=outcome == "error",
+                    expected_nonzero=outcome == "expected_nonzero",
+                )
+                if starts[key]["tool"] == "bash" and outcome == "success":
+                    ack = (event.get("result") or {}).get("structuredContent") or {}
+                    if ack.get("status") == "running" and isinstance(ack.get("job_id"), str):
+                        starts[key]["background_job_id"] = ack["job_id"]
+    return calls
 
 
 TOKEN_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens")

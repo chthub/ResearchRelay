@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from researchrelay.harness.plugins.generic import read
+from researchrelay.harness.runfiles import frozen_task, lineage_runs, read_json
 
 
 def parent(instruction: str) -> int | str:
@@ -123,12 +123,10 @@ def _delivery(run: Path, parameters: dict, cases: list[dict]) -> list[dict]:
 
 
 def private_paths(run_dir: Path, options: dict | None = None) -> list[str]:
-    from researchrelay.harness.plugins.mechanical import frozen_task, source_runs
-
     paths = set()
-    for source in source_runs(run_dir):
+    for source in [*reversed(lineage_runs(run_dir)), run_dir]:
         task_path = frozen_task(source)
-        task = read(task_path) if task_path else {}
+        task = read_json(task_path, strict=True) if task_path else {}
         evaluator = task.get("evaluator", {})
         paths.update(evaluator.get("private_inputs", {}).values())
         public = set(task.get("inputs", {}).values())
@@ -137,7 +135,9 @@ def private_paths(run_dir: Path, options: dict | None = None) -> list[str]:
 
 
 def _audit(run_dir: Path, out_dir: Path, options: dict | None = None) -> dict:
-    result = read(run_dir / "result.json") or read(run_dir / "state.json")
+    result = read_json(run_dir / "result.json", strict=True) or read_json(
+        run_dir / "state.json", strict=True
+    )
     baseline = result.get("baseline")
     candidates = ([baseline] if baseline else []) + result.get("history", [])
     evaluations = {c["number"]: c.get("evaluation", {}) for c in candidates}
@@ -150,7 +150,9 @@ def _audit(run_dir: Path, out_dir: Path, options: dict | None = None) -> dict:
     if any("generation_seed" in row for row in all_rows):
         return _sibling("t1_audit").audit(run_dir, out_dir, options or {}, _change_excerpt)
     kinds = families
-    task_name = result.get("task", read(run_dir / "task-view.json").get("name", ""))
+    task_name = result.get(
+        "task", read_json(run_dir / "task-view.json", strict=True).get("name", "")
+    )
     if kinds == {"T3"} or (not kinds and re.search(r"(?:^|_)t3(?:_|$)", task_name, re.I)):
         return _sibling("t3_audit").audit(run_dir, out_dir, options or {}, _change_excerpt)
     if not kinds and re.search(r"(?:^|_)t1(?:_|$)", task_name, re.I):

@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from researchrelay.harness.plugins.mechanical import mount_snapshots, read
+from researchrelay.harness.runfiles import mount_snapshots, read_json
 
 KEYS = ("replicate_id", "training_seed", "generation_seed", "scorer_seed")
 LOCKED_KEYS = {(f"r{i}", 100 + i, 100 + i, s) for i in range(1, 11) for s in range(1000, 1010)}
@@ -124,7 +124,7 @@ def _delivery(run: Path, parameters: dict) -> list[dict]:
                 break
         if panel_source:
             break
-    index = read(panel_source / "index.json") if panel_source else {}
+    index = read_json(panel_source / "index.json", strict=True) if panel_source else {}
     board = parameters.get("delivery", {}).get("board", "T1:test")
     panel = index.get(board)
     expected = (
@@ -133,7 +133,7 @@ def _delivery(run: Path, parameters: dict) -> list[dict]:
         else None
     )
     results = []
-    files = read(run / "task-view.json").get("delivery_outputs") or ["r1.h5ad"]
+    files = read_json(run / "task-view.json", strict=True).get("delivery_outputs") or ["r1.h5ad"]
     for filename in files:
         path = run / "delivery" / filename
         if not path.is_file():
@@ -216,7 +216,9 @@ def _delivery(run: Path, parameters: dict) -> list[dict]:
 
 def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
     common = _common()
-    result = read(run / "result.json") or read(run / "state.json")
+    result = read_json(run / "result.json", strict=True) or read_json(
+        run / "state.json", strict=True
+    )
     candidates = ([result["baseline"]] if result.get("baseline") else []) + result.get(
         "history", []
     )
@@ -388,7 +390,7 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
         )
     parameters = {}
     for path in sorted((run / "evaluations").glob("*/request/request.json")):
-        parameters = read(path).get("parameters", {})
+        parameters = read_json(path, strict=True).get("parameters", {})
         if parameters.get("development"):
             break
     report = {

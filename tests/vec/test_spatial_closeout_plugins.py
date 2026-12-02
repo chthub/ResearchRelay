@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy import sparse
 
-from researchrelay.harness.plugins.mechanical import records
+from researchrelay.harness.runfiles import read_jsonl
 
 from .test_vec_closeout_plugins import load, put
 
@@ -510,13 +510,12 @@ def test_private_wt_override_is_not_opened_and_public_duplicate_is_not_forbidden
 def test_truncated_final_record_warning_is_distinct_from_complete_malformed_line(tmp_path, suffix):
     path = tmp_path / "trajectory.jsonl"
     path.write_text('{"valid":1}\n' + suffix)
-    cache = {}
+    warnings: list[dict] = []
     before = path.read_bytes()
     if suffix.endswith("\n"):
         with pytest.raises(ValueError, match="Malformed audit input"):
-            list(records(path, cache))
+            list(read_jsonl(path, strict=True, warnings=warnings))
     else:
-        assert list(records(path, cache)) == [(1, {"valid": 1})]
-        assert list(records(path, cache)) == [(1, {"valid": 1})]
-        assert len(cache["_warnings"]) == 1 and cache["_warnings"][0]["line"] == 2
+        assert list(read_jsonl(path, strict=True, warnings=warnings)) == [(1, {"valid": 1})]
+        assert len(warnings) == 1 and warnings[0]["line"] == 2
     assert path.read_bytes() == before

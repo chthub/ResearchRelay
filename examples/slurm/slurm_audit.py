@@ -9,7 +9,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from researchrelay.harness.plugins.mechanical import source_runs
+from researchrelay.harness.runfiles import lineage_runs
 
 FIELDS = (
     "JobID,JobName,State,ExitCode,Start,End,Elapsed,ElapsedRaw,AllocCPUS,CPUTimeRAW,TotalCPU,MaxRSS"
@@ -31,7 +31,7 @@ def audit(run_dir: Path, out_dir: Path, options: dict | None = None) -> dict:
         jobs = str(jobs).split(",")
     jobs = [str(j) for j in jobs]
     if not jobs:
-        for run in source_runs(run_dir):
+        for run in [*reversed(lineage_runs(run_dir)), run_dir]:
             match = re.search(r"(?:^|[-_])(\d{5,10})$", run.parent.name)
             if match:
                 jobs.append(match[1])

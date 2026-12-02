@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..events import event_intervals, intervals_summary, seconds
-from ..runfiles import UsageCollector, read_json
+from ..runfiles import UsageCollector, read_json, tool_outcome
 from . import closeout, mechanical
 
 
@@ -92,7 +92,7 @@ def _agents(
                     tool_seen.add(key)
                     tool = event.get("toolName", "unknown")
                     proc["tools"][tool] += 1
-                    outcome = mechanical.tool_outcome(event, bash_args.pop(key[-1], {}))
+                    outcome = tool_outcome(event, bash_args.pop(key[-1], {}))
                     if outcome == "expected_nonzero":
                         proc["expected_nonzero"] += 1
                     elif outcome == "error":

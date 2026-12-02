@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from ..requests import read_request
-from ..runfiles import experiment_number, lineage_runs, read_json, read_jsonl
+from ..runfiles import (
+    experiment_number,
+    lineage_runs,
+    mount_snapshots,
+    read_json,
+    read_jsonl,
+    tool_outcome,
+)
 from ..runfiles import session_files as locate_sessions
 
 
@@ -46,92 +52,6 @@ def request(agent: Path) -> dict:
 
 def source_runs(run: Path) -> list[Path]:
     return [*reversed(lineage_runs(run)), run]
-
-
-def mount_snapshots(run: Path) -> list[dict]:
-    snapshots = []
-    for agent in sorted((run / "agents").glob("*")):
-        role = read(agent / "host/role.json").get("role", "unknown")
-        path = agent / "host/paths.json"
-        if path.exists():
-            snapshots.append(
-                {
-                    "instance": agent.name,
-                    "role": role,
-                    "file": str(path),
-                    "paths": read(path).get("paths", []),
-                }
-            )
-    return snapshots
-
-
-def frozen_package(run: Path) -> Path | None:
-    runtime = read(run / "runtime-config.json")
-    # A snapshot locates a referenced package, not necessarily the resume launcher.
-    snapshot = runtime.get("snapshot")
-    if snapshot:
-        parent = Path(snapshot).parent
-        if (parent / "runtime.template.json").is_file():
-            return parent
-    for snapshot in mount_snapshots(run):
-        for mount in snapshot["paths"]:
-            if not mount.get("source"):
-                continue
-            for parent in Path(mount["source"]).parents:
-                if (parent / "runtime.template.json").is_file():
-                    return parent
-    return None
-
-
-def frozen_task(run: Path) -> Path | None:
-    for path in (run / "task.json", run.parent / "task.json"):
-        if path.is_file():
-            return path
-    package = frozen_package(run)
-    if package:
-        path = package / "task/task.json"
-        if path.is_file():
-            return path
-    return None
-
-
-def _expected_bash_command(command: str) -> bool:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars="&")
-    lexer.whitespace_split = True
-    try:
-        words = list(lexer)
-    except ValueError:
-        return False
-    while words:
-        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
-            words = words[1:]
-        elif words[0] == "cd" and "&&" in words:
-            words = words[words.index("&&") + 1 :]
-        elif (
-            words[0] == "timeout"
-            and len(words) > 1
-            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", words[1])
-        ):
-            words = words[2:]
-        else:
-            return words[0] in {"diff", "cmp", "grep", "rg", "test", "["}
-    return False
-
-
-def tool_outcome(event: dict, args: dict) -> str:
-    if event.get("toolName") == "bash" and isinstance(command := args.get("command"), str):
-        result = event.get("result") or {}
-        code = (result.get("structuredContent") or {}).get("exit_code")
-        if code is None and event.get("isError"):
-            # Some Pi bash results carry the exit status only as a trailing status line.
-            content = result.get("content") or []
-            if content and content[-1].get("type") == "text":
-                text = content[-1].get("text", "").rstrip()
-                if text.rpartition("\n")[2] == "Command exited with code 1":
-                    code = 1
-        if type(code) is int and code == 1 and _expected_bash_command(command):
-            return "expected_nonzero"
-    return "error" if event.get("isError") else "success"
 
 
 def snapshot(

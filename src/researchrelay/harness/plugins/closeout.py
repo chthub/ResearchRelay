@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..runfiles import tool_calls
 from . import mechanical
 
 
@@ -125,51 +126,6 @@ def native_requests(run: Path, cache: dict) -> dict:
         completed = [c for c in completed if c["call_id"] in own]
         starts = {k: v for k, v in starts.items() if v["call_id"] in own}
     return {"requests": completed, "unpaired_starts": list(starts.values()), "errors": errors}
-
-
-def tool_calls(run: Path, cache: dict | None = None) -> list[dict]:
-    """Read RPC tool invocations, including codemode children."""
-    cache = cache if cache is not None else {}
-    calls = []
-    for agent in sorted((run / "agents").glob("*")):
-        role = mechanical.read(agent / "host/role.json").get("role", "unknown")
-        req = mechanical.request(agent)
-        launch, starts, seen = None, {}, set()
-        for line, event in mechanical.records(agent / "logs/trajectory.jsonl", cache):
-            if event.get("type") == "role_launch":
-                launch = event.get("instance_id")
-            key = (launch, event.get("toolCallId"))
-            if event.get("type") == "tool_execution_start" and key not in seen:
-                seen.add(key)
-                item = {
-                    "role": role,
-                    "instance": agent.name,
-                    "experiment": req.get("number"),
-                    "cwd": req.get("workspace"),
-                    "response_path": req.get("response_path"),
-                    "file": str(agent / "logs/trajectory.jsonl"),
-                    "line": line,
-                    "launch": launch,
-                    "tool": event.get("toolName", "unknown"),
-                    "arguments": event.get("args", {}),
-                    "duration_seconds": None,
-                }
-                starts[key] = item
-                calls.append(item)
-            if event.get("type") == "tool_execution_end" and key in starts:
-                outcome = mechanical.tool_outcome(event, starts[key]["arguments"])
-                starts[key].update(
-                    duration_seconds=(event["durationMs"] / 1000)
-                    if event.get("durationMs") is not None
-                    else None,
-                    is_error=outcome == "error",
-                    expected_nonzero=outcome == "expected_nonzero",
-                )
-                if starts[key]["tool"] == "bash" and outcome == "success":
-                    ack = (event.get("result") or {}).get("structuredContent") or {}
-                    if ack.get("status") == "running" and isinstance(ack.get("job_id"), str):
-                        starts[key]["background_job_id"] = ack["job_id"]
-    return calls
 
 
 def background_bash(run: Path, calls: list[dict], roles: set[str], cache: dict) -> dict:
@@ -346,7 +302,7 @@ def audit(run: Path, report: dict, cache: dict) -> dict:
                 unfinished_experiments=sorted(set(unfinished).union(pending)),
                 unfinished_source="dispatch_or_assumption_events_and_state_pending",
             )
-    calls = tool_calls(run, cache)
+    calls = tool_calls(run)
     jobs = Counter()
     waiting = defaultdict(
         lambda: {

@@ -7,8 +7,8 @@ import subprocess
 from pathlib import Path
 
 from researchrelay.harness.audit import run_audit
-from researchrelay.harness.plugins import closeout
 from researchrelay.harness.plugins.generic import audit
+from researchrelay.harness.runfiles import tool_calls
 
 
 def put(path, value):
@@ -163,7 +163,7 @@ def test_audit_separates_expected_bash_nonzero_exits(tmp_path):
     assert report["tool_review"]["worker"]["expected_nonzero"] == 6
     assert report["accounting"]["tool_review"]["worker"]["expected_nonzero"] == 6
     assert "Expected non-zero: 6" in (out / "report.md").read_text()
-    assert [call["expected_nonzero"] for call in closeout.tool_calls(root)] == (
+    assert [call["expected_nonzero"] for call in tool_calls(root)] == (
         [True] * 6 + [False] * 3
     )
 

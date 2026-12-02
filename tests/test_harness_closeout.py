@@ -6,6 +6,7 @@ import pytest
 
 from researchrelay.harness.plugins import closeout
 from researchrelay.harness.plugins.generic import audit
+from researchrelay.harness.runfiles import tool_calls
 
 
 def put(path, value):
@@ -206,7 +207,7 @@ def test_boundaries_exclude_only_the_roles_recorded_response(tmp_path):
             },
         ],
     )
-    roles = closeout.boundaries(closeout.tool_calls(run))["roles"]
+    roles = closeout.boundaries(tool_calls(run))["roles"]
     assert roles["experiment_reviewer"]["outside_write_calls"] == 1
     assert roles["experiment_reviewer"]["outside_writes"][0]["paths"] == [
         "/pi/review.json.extra"
