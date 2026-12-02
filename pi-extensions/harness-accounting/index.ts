@@ -37,36 +37,29 @@ export function install(
     pi.appendEntry("harness_budget_exhausted", { instance_id: config.instance_id });
     throw Error("Harness provider budget or deadline exhausted");
   }
-  const api = new Proxy(pi, {
-    get(target, key) {
-      if (key !== "registerProvider") return Reflect.get(target, key);
-      return (provider: string, definition: any) => target.registerProvider(provider, {
-        ...definition,
-        streamSimple(model: any, context: any, options: any) {
-          const budget = readBudget();
-          if (model.provider !== config.provider || model.id !== config.model)
-            throw Error("Unapproved harness model");
-          if (!Number.isSafeInteger(budget.max_calls) || budget.max_calls < 0 ||
-              !Number.isFinite(budget.deadline_ms) || Date.now() >= budget.deadline_ms ||
-              used >= budget.max_calls) exhausted();
-          if (budget.shared) {
-            return lazyStream(model, async () => {
-              const id = String(++sequence);
-              const granted = new Promise<boolean>(resolve => pending.set(id, resolve));
-              pi.appendEntry("harness_call_request", { instance_id: config.instance_id, id });
-              if (!(await granted) || Date.now() >= budget.deadline_ms) exhausted();
-              if (options?.signal?.aborted) throw Error("Provider attempt aborted");
-              ++used;
-              return definition.streamSimple(model, context, options);
-            });
-          }
+  installAccounting(pi, config.instance_id, delegate, config.provider, (stream) =>
+    (model, context, options) => {
+      const budget = readBudget();
+      if (model.provider !== config.provider || model.id !== config.model)
+        throw Error("Unapproved harness model");
+      if (!Number.isSafeInteger(budget.max_calls) || budget.max_calls < 0 ||
+          !Number.isFinite(budget.deadline_ms) || Date.now() >= budget.deadline_ms ||
+          used >= budget.max_calls) exhausted();
+      if (budget.shared) {
+        return lazyStream(model, async () => {
+          const id = String(++sequence);
+          const granted = new Promise<boolean>(resolve => pending.set(id, resolve));
+          pi.appendEntry("harness_call_request", { instance_id: config.instance_id, id });
+          if (!(await granted) || Date.now() >= budget.deadline_ms) exhausted();
+          if (options?.signal?.aborted) throw Error("Provider attempt aborted");
           ++used;
-          return definition.streamSimple(model, context, options);
-        },
-      });
+          return stream(model, context, options);
+        });
+      }
+      ++used;
+      return stream(model, context, options);
     },
-  });
-  installAccounting(api, config.instance_id, delegate, config.provider);
+  );
   installQuestions(pi, config);
   installGpu(pi, config);
   // Work on the native request sections, including later tool/prompt patches.
