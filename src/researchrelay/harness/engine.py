@@ -109,8 +109,11 @@ class Harness:
         self.planner_lock = RLock()
         self.started = time.monotonic()
         self.state: dict = {
-            "task": task.name, "status": "running", "phase": "starting",
-            "original_seconds": limits.seconds, "effective_seconds": limits.seconds,
+            "task": task.name,
+            "status": "running",
+            "phase": "starting",
+            "original_seconds": limits.seconds,
+            "effective_seconds": limits.seconds,
             "time_extensions": [],
         }
         self._previous_quota: dict = {}
@@ -496,19 +499,23 @@ class Harness:
 
     def _evaluation_fingerprint(self, candidate: Path) -> dict[str, str]:
         fingerprint = {}
+        declared = set(self.task.outputs) | set(self.task.delivery_outputs)
         for path in sorted(candidate.rglob("*")):
             relative = path.relative_to(candidate)
-            if (
-                not path.is_file()
-                or "__pycache__" in relative.parts
-                or any(
-                    relative.match(pattern)
-                    for pattern in ("*.md", "*.log", "*.pyc", *self.task.documentation_files)
+            name = relative.as_posix()
+            if not path.is_file() or (
+                name not in declared
+                and (
+                    "__pycache__" in relative.parts
+                    or any(
+                        relative.match(pattern)
+                        for pattern in ("*.md", "*.log", "*.pyc", *self.task.documentation_files)
+                    )
                 )
             ):
                 continue
             with path.open("rb") as stream:
-                fingerprint[relative.as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+                fingerprint[name] = hashlib.file_digest(stream, "sha256").hexdigest()
         return fingerprint
 
     def _restore_evaluations(self) -> None:
@@ -952,7 +959,8 @@ class Harness:
                 self.state["effective_seconds"] = resume.effective_seconds(self.limits)
                 if resume.extra_seconds:
                     emit(
-                        self.directory, "time_budget_extended",
+                        self.directory,
+                        "time_budget_extended",
                         **self.state["time_extensions"][-1],
                         effective_seconds=self.state["effective_seconds"],
                     )

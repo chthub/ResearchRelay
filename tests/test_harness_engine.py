@@ -560,6 +560,44 @@ def test_repair_reuses_only_valid_scores_with_unchanged_evaluation_files(
         assert reviewed[0]["evaluation"] == latest["evaluation"]
 
 
+@pytest.mark.parametrize(
+    ("name", "documentation_files", "delivery_only"),
+    [
+        ("report.md", (), False),
+        ("predictions.log", (), False),
+        ("nested/__pycache__/predictions.pyc", (), False),
+        ("notes/source.json", ("notes/*.json",), False),
+        ("submission.md", (), True),
+    ],
+)
+def test_repair_rescores_changed_declared_outputs(
+    tmp_path, name, documentation_files, delivery_only
+):
+    class ChangeOutput(ScriptedAgents):
+        def act(self, role, request, **kwargs):
+            response = super().act(role, request, **kwargs)
+            if role == "worker":
+                path = kwargs["workspace"] / "output" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(str(request["attempt"]))
+            return response
+
+    task = Task.load(EXAMPLE)
+    task = replace(
+        task,
+        outputs=task.outputs if delivery_only else (*task.outputs, name),
+        delivery_outputs=(name,) if delivery_only else (),
+        evaluator=replace(task.evaluator, finalize=("true",)) if delivery_only else task.evaluator,
+        documentation_files=documentation_files,
+    )
+    result, _, evaluator, _ = run(
+        tmp_path, task=task, agents=ChangeOutput((42, 42), ("revise", "approve"))
+    )
+    assert result["status"] == "completed", result
+    assert len(evaluator.evaluated) == 2
+    assert result["selection"]["evaluation_fingerprint"][name] == hashlib.sha256(b"1").hexdigest()
+
+
 def test_repair_does_not_reuse_invalid_evaluation(tmp_path):
     class InitiallyInvalid(FakeEvaluator):
         def evaluate(self, candidate):

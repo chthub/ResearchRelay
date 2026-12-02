@@ -22,7 +22,7 @@ rejected (`harness/task.py`, `Task.load`).
 | `inputs` | name → file or directory. Public: read-only for every role and every candidate program |
 | `outputs` | files a worker must leave in its output directory, usually the program |
 | `delivery_outputs` | files the final generation must produce; requires `evaluator.finalize`. Defaults to `outputs` |
-| `documentation_files` | globs under the output directory (e.g. `METHOD.md`) that are ignored when deciding whether a repaired candidate changed |
+| `documentation_files` | globs for undeclared files under the output directory (e.g. `METHOD.md`) to ignore when deciding whether a repaired candidate changed |
 | `baseline` | fixed starting candidate, mounted read-only at `/materials/baseline`, scored once per run |
 | `role_instructions` | role → text, for `planner`, `worker`, `experiment_reviewer`, `finish_reviewer`; each role sees only its own |
 | `evaluator.directory` | trusted scorer code, mounted only into the scoring sandbox at `/inputs/evaluator` |
