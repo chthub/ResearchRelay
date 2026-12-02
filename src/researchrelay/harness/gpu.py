@@ -327,10 +327,11 @@ class GPUJobs:
                 else {"jobs": [self._view(job) for job in jobs]}
             )
 
-    def _cancel(self, jobs: list[dict], reason: str) -> None:
-        pending = [job for job in jobs if job["state"] in ACTIVE or job.get("needs_cancel")]
+    def _cancel(self, jobs: list[dict], reason: str | None) -> None:
+        """Request cancellation if a reason is given; otherwise just wait for its result."""
+        pending = [job for job in jobs if job["state"] in ACTIVE]
         for job in pending:
-            if not job.get("cancel_reason") or job.get("cancel_error"):
+            if reason is not None and (not job.get("cancel_reason") or job.get("cancel_error")):
                 job.update(cancel_reason=reason, cancel_error=None)
                 job.pop("cancel_sent", None)
                 self._save(job)
@@ -345,11 +346,7 @@ class GPUJobs:
         self.changed.wait_for(
             lambda: (
                 self.failure is not None
-                or all(
-                    (job["state"] not in ACTIVE and not job.get("needs_cancel"))
-                    or job.get("cancel_error")
-                    for job in pending
-                )
+                or all(job["state"] not in ACTIVE or job.get("cancel_error") for job in pending)
             )
         )
         if self.failure is not None or any(job.get("cancel_error") for job in pending):
@@ -372,17 +369,14 @@ class GPUJobs:
 
     def cancel_experiment(self, experiment: int, reason: str) -> None:
         with self.changed:
-            self._cancel(self._selected(experiment), reason)
+            self._cancel(self._selected(experiment), None if self.closing else reason)
 
     def close(self) -> None:
         try:
             with self.changed:
-                if self.closing:
-                    if self.failure or any(job.get("cancel_error") for job in self.jobs.values()):
-                        raise RelayError("GPU job shutdown was not confirmed")
-                    return
+                reason = None if self.closing else "run closed"
                 self.closing = True
-                self._cancel(list(self.jobs.values()), "run closed")
+                self._cancel(list(self.jobs.values()), reason)
         finally:
             self._thread.join()
 
@@ -468,7 +462,7 @@ class GPUJobs:
                         job
                         for job in self.jobs.values()
                         if (
-                            (job["state"] in ACTIVE or job.get("needs_cancel"))
+                            job["state"] in ACTIVE
                             and job.get("cancel_reason")
                             and not job.get("cancel_error")
                             and not job.get("cancel_sent")
@@ -566,8 +560,7 @@ class GPUJobs:
                 self._cancel_failed(job, str(error))
             return
         with self.changed:
-            job.pop("needs_cancel", None)
-            if job["state"] in ACTIVE and status is not None:
+            if status is not None and status.state not in ACTIVE:
                 self._copy_previous_logs(job)
                 self._update(job, status)
             else:
@@ -579,15 +572,8 @@ class GPUJobs:
         try:
             statuses = self.backend.poll([job["backend_handle"] for job in jobs])
         except Exception as error:
-            for job in jobs:
-                with self.changed:
-                    job.update(needs_cancel=not job.get("cancel_sent"), unknown_usage=True)
-                    job.setdefault("cancel_reason", "backend status failed")
-                    job["worker_message"] = "The GPU job state could not be checked."
-                    self._update(job, JobStatus("failed", message=str(error)))
-                if job["needs_cancel"]:
-                    self._finish_cancel(job)
-            return
+            _LOG.warning("Could not check GPU job status: %s", error)
+            statuses = {}
         with self.changed:
             for job in jobs:
                 status = statuses.get(job["backend_handle"])

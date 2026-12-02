@@ -9,6 +9,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -146,6 +147,128 @@ def test_limits_evidence_and_cancellation(managed):
     assert backend.cancelled == [second]
     with pytest.raises(RelayError, match="max_jobs_per_experiment=2"):
         manager.submit(1, workspace, (), command)
+
+
+def test_poll_error_leaves_running_job_active(managed, monkeypatch):
+    manager, workspace, backend = managed
+    identifier = manager.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    backend.states[identifier] = JobStatus("running")
+    await_state(manager, 1, identifier, "running")
+    original_poll = backend.poll
+    failed, retried = Event(), Event()
+
+    def poll(handles):
+        if not failed.is_set():
+            failed.set()
+            raise RelayError("Scheduler unavailable")
+        retried.set()
+        return original_poll(handles)
+
+    monkeypatch.setattr(backend, "poll", poll)
+    assert retried.wait(3), "The manager stopped polling after one failed query"
+    status = manager.status(1, {"job_id": identifier}, deadline=time.monotonic())
+    assert status["state"] == "running"
+    assert backend.cancelled == []
+
+
+def test_experiment_cancel_waits_for_terminal_status_after_poll_error(managed, monkeypatch):
+    manager, workspace, backend = managed
+    identifier = manager.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    backend.states[identifier] = JobStatus("running")
+    await_state(manager, 1, identifier, "running")
+    original_poll = backend.poll
+    failed = False
+
+    def poll(handles):
+        nonlocal failed
+        if backend.cancelled:
+            if not failed:
+                failed = True
+                raise RelayError("Scheduler unavailable")
+            return {identifier: JobStatus("cancelled")}
+        return original_poll(handles)
+
+    monkeypatch.setattr(backend, "poll", poll)
+    monkeypatch.setattr(backend, "cancel", backend.cancelled.append)
+    manager.cancel_experiment(1, "worker submitted result")
+    assert failed
+    assert backend.cancelled == [identifier]
+    assert manager.jobs[identifier]["state"] == "cancelled"
+
+
+def test_close_reports_unconfirmed_cancellation_on_poll_timeout(tmp_path, monkeypatch):
+    workspace = workspace_at(tmp_path)
+    backend = FakeBackend()
+    manager = GPUJobs(tmp_path, GPU, Path(sys.prefix), backend=backend)
+    identifier = manager.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    backend.states[identifier] = JobStatus("running")
+    await_state(manager, 1, identifier, "running")
+    original_poll = backend.poll
+
+    def poll(handles):
+        if backend.cancelled:
+            with manager.changed:
+                manager.jobs[identifier]["cancel_sent"] -= 91
+            raise RelayError("Scheduler unavailable")
+        return original_poll(handles)
+
+    monkeypatch.setattr(backend, "poll", poll)
+    monkeypatch.setattr(backend, "cancel", backend.cancelled.append)
+    with pytest.raises(RelayError, match="Backend did not confirm cancellation within 90 seconds"):
+        manager.close()
+    record = json.loads((manager.root / identifier / "record.json").read_text())
+    assert record["state"] == "running"
+    assert record["cancel_error"] == "Backend did not confirm cancellation within 90 seconds"
+    assert record["backend_handle"] == identifier
+    assert backend.cancelled == [identifier]
+
+
+def test_experiment_cleanup_after_failed_close_does_not_retry(tmp_path, monkeypatch):
+    workspace = workspace_at(tmp_path)
+    backend = FakeBackend()
+    manager = GPUJobs(tmp_path, GPU, Path(sys.prefix), backend=backend)
+    identifier = manager.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    backend.states[identifier] = JobStatus("running")
+    await_state(manager, 1, identifier, "running")
+
+    def cancel(handle):
+        backend.cancelled.append(handle)
+        raise RelayError("Scheduler unavailable")
+
+    monkeypatch.setattr(backend, "cancel", cancel)
+    with pytest.raises(RelayError, match="Scheduler unavailable"):
+        manager.close()
+    assert not manager._thread.is_alive()
+    errors = []
+
+    def cleanup():
+        try:
+            manager.cancel_experiment(1, "worker stopped")
+        except RelayError as error:
+            errors.append(str(error))
+
+    worker = Thread(target=cleanup, daemon=True)
+    worker.start()
+    try:
+        worker.join(timeout=3)
+        assert not worker.is_alive(), "Worker cleanup waited for the stopped manager"
+        assert errors == ["Could not cancel GPU jobs: Scheduler unavailable"]
+        assert manager.jobs[identifier]["cancel_error"] == "Scheduler unavailable"
+        assert backend.cancelled == [identifier]
+    finally:
+        if worker.is_alive():
+            with manager.changed:
+                manager.failure = RelayError("Release the regression test waiter")
+                manager.changed.notify_all()
+            worker.join(timeout=3)
 
 
 @pytest.mark.parametrize(
