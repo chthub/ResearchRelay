@@ -56,3 +56,17 @@ def test_worker_omits_memory_when_neither_source_is_readable(host_files):
     assert worker_resources.worker_resource_message(2, 3) == (
         "CPUs assigned to this experiment: 2. Configured parallel workers: 3."
     )
+
+
+@pytest.mark.usefixtures("host_files")
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [
+        ("slurm", "GPU jobs get their own CPUs and memory from the scheduler"),
+        ("local", "GPU jobs run on this machine and use the run's shared CPUs and memory."),
+    ],
+)
+def test_worker_is_told_whether_gpu_jobs_share_its_resources(backend, expected):
+    message = worker_resources.worker_resource_message(2, 3, backend)
+    assert expected in message
+    assert "GPU jobs" not in worker_resources.worker_resource_message(2, 3)

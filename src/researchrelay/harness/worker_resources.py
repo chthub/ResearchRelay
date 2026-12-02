@@ -23,7 +23,16 @@ def memory_capacity() -> tuple[int | None, bool]:
     return (int(total[1]) * 1024 if total else None), False
 
 
-def worker_resource_message(cpus: int, max_workers: int) -> str:
+GPU_JOB_RESOURCES = {
+    "slurm": (
+        "GPU jobs get their own CPUs and memory from the scheduler: they do not use this "
+        "experiment's CPUs or the run's shared memory, and several can run at the same time."
+    ),
+    "local": "GPU jobs run on this machine and use the run's shared CPUs and memory.",
+}
+
+
+def worker_resource_message(cpus: int, max_workers: int, gpu_backend: str | None = None) -> str:
     """Describe the experiment's assigned CPUs and the run's shared memory capacity."""
     facts = [f"CPUs assigned to this experiment: {cpus}."]
     memory, limited = memory_capacity()
@@ -33,4 +42,6 @@ def worker_resource_message(cpus: int, max_workers: int) -> str:
             f"{label}: {memory / 1e9:.1f} GB, shared by all roles and evaluations in this run."
         )
     facts.append(f"Configured parallel workers: {max_workers}.")
+    if gpu_backend is not None:
+        facts.append(GPU_JOB_RESOURCES[gpu_backend])
     return " ".join(facts)

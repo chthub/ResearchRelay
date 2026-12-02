@@ -181,7 +181,9 @@ When an experiment starts, the worker's opening message reports the CPU count
 assigned to that experiment and the configured parallel worker limit. Concurrent
 experiments get disjoint CPU subsets. All roles and evaluations in the run share
 memory. The message reports the smallest readable cgroup memory limit, or the host's
-physical memory if there is no readable cgroup limit.
+physical memory if there is no readable cgroup limit. When GPU jobs are configured, it
+also says whether they use separately allocated CPUs and memory (`slurm`) or share the
+run's (`local`).
 
 ### Worker GPU jobs
 
