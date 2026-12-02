@@ -2,7 +2,7 @@
   "providers": {
     "glm-local": {
       "api": "openai-completions",
-      "apiKey": "$RELAY_GLM_TOKEN",
+      "apiKey": "model-relay-placeholder",
       "baseUrl": "http://127.0.0.1:18080/v1",
       "compat": {
         "maxTokensField": "max_tokens",

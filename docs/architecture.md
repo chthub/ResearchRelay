@@ -220,18 +220,17 @@ installation and global configuration untouched.
   is gone. The actual bind arguments and CPU set of every role launch are saved to
   `agents/<instance>/host/paths.json` for audit.
 - **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`): a role sandbox has no route of
-  its own. Codex, DeepSeek and Anthropic reach their fixed HTTPS endpoints through a
-  host-side model relay on a Unix socket; local GLM uses its existing model socket. Tools
+  its own. A host-side model relay on a Unix socket forwards requests to fixed endpoints:
+  HTTPS for Codex, DeepSeek and Anthropic, and HTTP on host loopback for local GLM. Tools
   reach public hosts through a separate proxy when `network: "logged_proxy"` (the default)
   is enabled.
   `network_allowlist` restricts the proxy's destinations. The proxy and credential relay
   share the role's `logs/network.jsonl`. Model relay records include upstream host, time
   and body byte counts, without headers or payloads.
-- **Credentials**: Codex OAuth tokens and the DeepSeek and Anthropic API keys stay on the
-  host. Pi gets placeholders in its private `/pi` config, outside the shared `/work` tree.
-  The relay inserts the real credential when forwarding each request: `Authorization` with
-  a Bearer token for Codex and DeepSeek, or `x-api-key` for Anthropic. Local GLM still receives
-  its gateway token in an environment variable. Evidence export redacts known tokens.
+- **Credentials**: All built-in providers keep credentials on the host. Pi gets placeholders
+  in its private `/pi` config, outside the shared `/work` tree. The relay inserts the real
+  credential when forwarding each request: `Authorization` with a Bearer token for Codex,
+  DeepSeek and local GLM, or `x-api-key` for Anthropic. Evidence export redacts known tokens.
 - **Memory** (`memguard.py`): roles and evaluations share the job's memory limit. When
   anonymous and shared memory reach 90% of it, the guard stops the largest killable process
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a

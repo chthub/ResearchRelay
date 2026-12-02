@@ -164,7 +164,7 @@ def test_state_waits_for_settled_and_not_acceptance_or_agent_end():
 class FakeService:
     active: list[Path] = []
 
-    def __init__(self, path, *args):
+    def __init__(self, path, *args, **kwargs):
         self.path = path
 
     def __enter__(self):
@@ -180,7 +180,7 @@ class FakeService:
 @pytest.fixture
 def provider_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(providers, "LoggedProxy", FakeService)
-    monkeypatch.setattr(glm, "TcpRelay", FakeService)
+    monkeypatch.setattr(glm, "ModelRelay", FakeService)
     monkeypatch.setattr(glm, "glm_token", lambda: "synthetic-glm-secret")
     monkeypatch.setattr(deepseek, "deepseek_key", lambda: "synthetic-deepseek-secret")
     monkeypatch.setattr(claude, "claude_key", lambda: "synthetic-claude-secret")
@@ -225,13 +225,10 @@ def test_provider_lifecycle_clears_auth_secrets_sockets_on_all_exits(
                 assert not resources.secrets
             else:
                 assert resources.refresh is None and not load_json(run / "pi-home/auth.json")
-                if provider in {deepseek.NAME, claude.NAME}:
-                    assert not resources.secrets
-                    saved = load_json(run / "pi-home/models.json")["providers"][provider]
-                    api = claude if provider == claude.NAME else deepseek
-                    assert saved["apiKey"] == api.PLACEHOLDER_KEY
-                else:
-                    assert resources.secrets == {glm.KEY_ENV: "synthetic-glm-secret"}
+                assert not resources.secrets
+                saved = load_json(run / "pi-home/models.json")["providers"][provider]
+                api = {claude.NAME: claude, deepseek.NAME: deepseek, glm.NAME: glm}[provider]
+                assert saved["apiKey"] == api.PLACEHOLDER_KEY
             if fail:
                 raise RuntimeError("synthetic startup/run failure")
     except RuntimeError:
@@ -404,7 +401,7 @@ def test_provider_instances_have_independent_lifetimes(provider_fixture):
         with providers.provider_runtime(second, config) as two:
             assert one.proxy_socket != two.proxy_socket and one.model_socket != two.model_socket
             assert len(FakeService.active) == 4
-        assert not two.secrets and one.secrets and len(FakeService.active) == 2
+        assert not two.secrets and not one.secrets and len(FakeService.active) == 2
     assert not one.secrets
 
 

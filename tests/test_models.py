@@ -59,21 +59,21 @@ def test_snapshot_rejects_routing_secrets(tmp_path):
         snapshot(tmp_path, tmp_path / "out.json")
 
 
-def test_glm_snapshot_replaces_key_with_env_reference(tmp_path):
+def test_glm_snapshot_replaces_key_with_placeholder(tmp_path):
     profile = tmp_path / "profile"
     profile.mkdir()
     provider = {
         "baseUrl": "http://127.0.0.1:18080/v1",
         "api": "openai-completions",
-        "apiKey": "!cat /private/token",
+        "apiKey": "synthetic-profile-gateway-token",
         "compat": {"supportsStore": False},
         "models": [{"id": "glm-5.3-flash-local", "contextWindow": 1000, "maxTokens": 100}],
     }
     write_json(profile / "models.json", {"providers": {"glm-local": provider}})
     snapshot_glm(profile, tmp_path / "glm.json")
     saved = load_json(tmp_path / "glm.json")["providers"]["glm-local"]
-    assert saved["apiKey"] == "$RELAY_GLM_TOKEN"
-    assert "/private/token" not in (tmp_path / "glm.json").read_text()
+    assert saved["apiKey"] == "model-relay-placeholder"
+    assert provider["apiKey"] not in (tmp_path / "glm.json").read_text()
     provider["baseUrl"] = "http://10.0.0.5:18080/v1"
     write_json(profile / "models.json", {"providers": {"glm-local": provider}}, exclusive=False)
     with pytest.raises(RelayError, match="loopback"):
