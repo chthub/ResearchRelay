@@ -62,7 +62,9 @@ def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
         def _finish(self):
             assert self.selection is not None
             with span(
-                self.directory, "delivery", experiment=self.selection["number"],
+                self.directory,
+                "delivery",
+                experiment=self.selection["number"],
                 attempt=delivery_attempt,
             ):
                 raise _ExecutionFailure("old candidate delivery failure")
@@ -72,8 +74,12 @@ def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
     limits = Limits(**config)
     source = tmp_path / "source"
     first = OldFatalHarness(
-        task, source, agents=ScriptedAgents(answers=(40, 41)), evaluator=FakeEvaluator(),
-        limits=limits, deadline=time.monotonic() + 30,
+        task,
+        source,
+        agents=ScriptedAgents(answers=(40, 41)),
+        evaluator=FakeEvaluator(),
+        limits=limits,
+        deadline=time.monotonic() + 30,
     ).run()
     assert first["status"] == "interrupted" and first["selection"]["number"] == 2
     for name, value in (("task-view.json", task.public_view()), ("runtime-config.json", config)):
@@ -89,7 +95,11 @@ def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
     evaluator = DeliveryEvaluator()
     output = tmp_path / "continued"
     result = Harness(
-        task, output, agents=agents, evaluator=evaluator, limits=limits,
+        task,
+        output,
+        agents=agents,
+        evaluator=evaluator,
+        limits=limits,
         deadline=time.monotonic() + 30,
     ).run(resume=resume)
     assert result["status"] == "completed" and result["shutdown_confirmed"]
@@ -217,7 +227,7 @@ def test_incomplete_worker_keeps_pair_and_native_session(tmp_path, tail):
     resume.copy_to(destination)
     assert (destination / "work/worker_reviewer1/unfinished.txt").read_text() == "work in progress"
     assert (
-        destination / "sessions/worker_reviewer1/worker.jsonl"
+        destination / "sessions/worker_reviewer1-worker/worker.jsonl"
     ).read_bytes() == session.read_bytes()
     assert original == {
         p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()
@@ -237,7 +247,7 @@ def test_unparseable_worker_session_falls_back_to_empty_restart(tmp_path, conten
     destination.mkdir()
     resume.copy_to(destination)
     assert not (destination / "work/worker_reviewer1").exists()
-    assert not (destination / "sessions/worker_reviewer1/worker.jsonl").exists()
+    assert not (destination / "sessions/worker_reviewer1-worker/worker.jsonl").exists()
 
 
 @pytest.mark.parametrize(

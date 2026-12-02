@@ -35,5 +35,5 @@ approved with an explanation.
 
 Write {"verdict":"approve","feedback":"brief reasons","implementation":"as_planned"} or
 {"verdict":"revise","feedback":"specific defects, fixes and acceptance conditions","implementation":"incomplete"}
-at request.response_path, the pair's review.json. The worker reads this feedback;
-implementation repair retries are bounded by the run configuration.
+at request.response_path. The host makes the validated feedback available to the worker
+for implementation repair.

@@ -15,16 +15,18 @@ const arg = name => {
 const sessionDirectory = arg('--session-dir');
 const sessionId = arg('--session-id');
 const explicitSession = arg('--session');
-const sessionFile = explicitSession || (sessionId && path.join(sessionDirectory, sessionId + '.fake.json'));
+const nativeSession = explicitSession || sessionId === 'reviewer';
+const sessionFile = explicitSession || (sessionId && path.join(sessionDirectory,
+  sessionId === 'reviewer' ? 'fake_reviewer.jsonl' : sessionId + '.fake.json'));
 let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
-  ? explicitSession
+  ? nativeSession
     ? fs.readFileSync(sessionFile, 'utf8').split('\n').filter(line => {
         try { return JSON.parse(line).message?.role === 'user'; } catch { return false; }
       }).length
     : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
 let used = 0, prompts = 0, pendingQuestion;
 const pendingGpu = new Map();
-fs.writeFileSync(path.join(process.cwd(), 'fake.pid'), String(process.pid));
+fs.writeFileSync(path.join(sessionId === 'reviewer' ? '/pi' : process.cwd(), 'fake.pid'), String(process.pid));
 readline.createInterface({input:process.stdin}).on('line', async line => {
   const command = JSON.parse(line);
   const reply = data => out({type:'response', id:command.id, command:command.type, success:true, data});
@@ -72,15 +74,16 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   const outputDirectory = request.output_directory || path.join(workspace, 'output');
   const responsePath = request.response_path;
   if (!path.isAbsolute(responsePath)) throw Error('Expected an absolute request.response_path');
+  const scratch = path.dirname(responsePath);
   const responseBefore = fs.existsSync(responsePath) ? fs.readFileSync(responsePath,'utf8') : null;
-  fs.appendFileSync(path.join(workspace, 'fake.prompts.jsonl'),
+  fs.appendFileSync(path.join(scratch, 'fake.prompts.jsonl'),
     JSON.stringify({...command,response_before:responseBefore})+'\n');
   if (sessionFile) {
     fs.mkdirSync(sessionDirectory, {recursive:true});
     ++sessionPrompts;
-    if (explicitSession) {
+    if (nativeSession) {
       if (!fs.existsSync(sessionFile)) fs.writeFileSync(sessionFile,
-        JSON.stringify({type:'session',version:3,id:'fake-worker',cwd:process.cwd()}) + '\n');
+        JSON.stringify({type:'session',version:3,id:sessionId || 'fake-worker',cwd:process.cwd()}) + '\n');
       fs.appendFileSync(sessionFile, '\n' + JSON.stringify({type:'message',id:'fake-'+sessionPrompts,
         parentId:null,message:{role:'user',content:command.message}}) + '\n');
     } else fs.writeFileSync(sessionFile, JSON.stringify({prompts:sessionPrompts}));
@@ -116,7 +119,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   }
   const authFailure = request.auth_failure &&
     (request.auth_failure === 'always' || sessionPrompts === (request.auth_failure_at || 1));
-  if (authFailure) fs.writeFileSync(path.join(workspace, 'fake.auth_failed'), 'failed');
+  if (authFailure) fs.writeFileSync(path.join(scratch, 'fake.auth_failed'), 'failed');
   const quotaStart = request.quota_failure_at || 1;
   const quotaFailure = sessionPrompts >= quotaStart &&
     sessionPrompts < quotaStart + (request.quota_failures || 0);
@@ -239,8 +242,12 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
         [target, fs.readFileSync(target, 'utf8')]));
       response.shared_writes = {};
       for (const target of probe.write) {
-        try { fs.appendFileSync(target, config.instance_id + '\n'); response.shared_writes[target] = true; }
-        catch (error) { response.shared_writes[target] = error.code; }
+        try {
+          // For session files, try to open an existing file for writing without creating it.
+          if (target.startsWith('/pi/shared-sessions/')) fs.closeSync(fs.openSync(target, 'r+'));
+          else fs.appendFileSync(target.replace('$HOME', process.env.HOME), config.instance_id + '\n');
+          response.shared_writes[target] = true;
+        } catch (error) { response.shared_writes[target] = error.code; }
       }
       response.hidden_paths = Object.fromEntries(probe.hidden.map(target => [target, !fs.existsSync(target)]));
       response.private_auth_verified =

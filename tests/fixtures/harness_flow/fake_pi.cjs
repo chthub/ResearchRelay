@@ -10,7 +10,6 @@ const emit = record => process.stdout.write(JSON.stringify(record) + '\n');
 const entry = (customType, data) => emit({type: 'entry_appended', entry: {customType,
   data: {instance_id: config.instance_id, ...data}}});
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const save = (name, value) => fs.writeFileSync(path.join(process.cwd(), name), JSON.stringify(value));
 const trace = (stage, data = {}) => fs.appendFileSync('question_trace.jsonl',
   JSON.stringify({stage, at: Date.now(), instance_id: config.instance_id, ...data}) + '\n');
 const plannerAnswer = (experiment, instruction, question) =>
@@ -66,11 +65,13 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   entry('research_model_call', {phase: 'start', call_id});
   const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const request = Object.assign({}, ...requests);
+  const scratch = path.dirname(request.response_path);
+  const save = (name, value) => fs.writeFileSync(path.join(scratch, name), JSON.stringify(value));
   const affinity = fs.readFileSync('/proc/self/status', 'utf8').match(/^Cpus_allowed_list:\s+(.+)$/m)[1];
   const observation = {request, role, session, affinity, remembered_findings: memory};
-  fs.appendFileSync('observed_requests.jsonl', JSON.stringify(observation) + '\n');
-  fs.appendFileSync('observed_messages.jsonl', JSON.stringify(command) + '\n');
-  fs.writeFileSync(`observed_${role}_prompt.md`, fs.readFileSync('/task.md'));
+  fs.appendFileSync(path.join(scratch, 'observed_requests.jsonl'), JSON.stringify(observation) + '\n');
+  fs.appendFileSync(path.join(scratch, 'observed_messages.jsonl'), JSON.stringify(command) + '\n');
+  fs.writeFileSync(path.join(scratch, `observed_${role}_prompt.md`), fs.readFileSync('/task.md'));
   const start = Date.now();
   const asks = request.task.instructions.includes('Ask the planner');
   const parallel = request.task.instructions.includes('parallel batch');
@@ -166,9 +167,14 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     if (request.delivery_execution.kind === 'generated') {
       const file = request.delivery_execution.request;
       const generation_request = JSON.parse(fs.readFileSync(file, 'utf8'));
-      let readonly = true;
-      try {fs.appendFileSync(file, 'bad'); readonly = false;} catch {}
-      save('observed_delivery.json', {generation_request, readonly,
+      const paths = [file, path.join(request.selection.candidate, request.task.outputs[0]),
+        path.join('/materials/delivery', request.delivery_execution.outputs[0])];
+      const access = paths.map(target => {
+        fs.readFileSync(target);
+        try {fs.closeSync(fs.openSync(target, 'r+')); return 'rw';}
+        catch (error) {return error.code;}
+      });
+      save('observed_delivery.json', {generation_request, access,
         private_truth_visible: fs.existsSync('/inputs/private/expected')});
     }
     response = request.task.instructions.includes('Request one delivery repair') && !request.prior_findings
@@ -184,7 +190,8 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
         parentId:null,message:{role:'user',content:command.message}}) + '\n');
     } else fs.writeFileSync(sessionFile, JSON.stringify(memory));
   }
-  fs.appendFileSync('process_intervals.jsonl', JSON.stringify({role, start, end: Date.now(), affinity}) + '\n');
+  fs.appendFileSync(path.join(scratch, 'process_intervals.jsonl'),
+    JSON.stringify({role, start, end: Date.now(), affinity}) + '\n');
   entry('research_model_call', {phase: 'end', call_id, outcome: 'success'});
   fs.writeFileSync(request.response_path, JSON.stringify(response));
   emit({type: 'agent_end'}); emit({type: 'agent_settled'});

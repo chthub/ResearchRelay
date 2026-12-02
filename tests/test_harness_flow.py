@@ -163,7 +163,10 @@ def prepare(
             assert {"generation_start", "generation_end"} <= types
     observations = [
         json.loads(line)
-        for path in (out / "work").rglob("observed_requests.jsonl")
+        for path in (
+            *(out / "work").rglob("observed_requests.jsonl"),
+            *(out / "agents").glob("*-reviewer/pi-home/observed_requests.jsonl"),
+        )
         for line in path.read_text().splitlines()
     ]
     for observed in observations:
@@ -171,7 +174,10 @@ def prepare(
         assert req["task"]["role_instruction"] == f"Only {role} guidance."
         assert "private_inputs" not in json.dumps(req)
         assert req["workspace"].startswith("/work/")
-        assert req["response_path"].startswith(req["workspace"] + "/")
+        if role == "experiment_reviewer":
+            assert req["response_path"] == "/pi/review.json"
+        else:
+            assert req["response_path"].startswith(req["workspace"] + "/")
         if role == "worker":
             assert observed["session"]["file"] == "/pi/shared-sessions/worker.jsonl"
         if role in ("planner", "experiment_reviewer"):
@@ -300,8 +306,10 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
         assert development == [1, 0, 0]  # Overwrite is followed by an actual fresh score.
         staged = json.loads((out / "work/finish_reviewer/observed_delivery.json").read_text())
         assert staged["generation_request"]["phase"] == "delivery"
-        assert staged["readonly"] and not staged["private_truth_visible"]
-        assert json.loads((pair / "observed_result_stage.json").read_text()) == {
+        assert staged["access"] == ["EROFS", "EROFS", "EROFS"]
+        assert not staged["private_truth_visible"]
+        reviewer_home = out / "agents/worker_reviewer1-reviewer/pi-home"
+        assert json.loads((reviewer_home / "observed_result_stage.json").read_text()) == {
             "source_readable": True,
             "delivery_output_present": False,
             "generation_records_present": False,
@@ -400,13 +408,14 @@ def test_new_worker_reads_previous_worker_folder_without_session_reuse(tmp_path,
     expected = {"parent": 1, "parent_output_directory": "/work/worker_reviewer1/output"}
     for role in ("worker", "experiment_reviewer"):
         request = next(
-            o["request"] for o in observations
+            o["request"]
+            for o in observations
             if o["role"] == role and o["request"].get("number") == 2
         )
         assert {key: request[key] for key in expected} == expected
     assert {key: result["history"][1][key] for key in expected} == expected
-    assert (out / "sessions/worker_reviewer1/worker.jsonl").is_file()
-    assert (out / "sessions/worker_reviewer2/worker.jsonl").is_file()
+    assert (out / "sessions/worker_reviewer1-worker/worker.jsonl").is_file()
+    assert (out / "sessions/worker_reviewer2-worker/worker.jsonl").is_file()
     access = json.loads((out / "work/worker_reviewer2/parent_access.json").read_text())
     assert access == {
         "source": "/work/worker_reviewer1/output/answer.txt",

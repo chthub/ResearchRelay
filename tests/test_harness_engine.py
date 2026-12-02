@@ -47,11 +47,11 @@ class ScriptedAgents:
         assert all("private" not in str(path) for path in materials.values())
         assert request["workspace"] == "/work/" + workspace.name
         assert request["output_directory"] == request["workspace"] + "/output"
-        response_name = {
-            "worker": "worker-response.json",
-            "experiment_reviewer": "review.json",
-        }.get(role, "response.json")
-        assert request["response_path"] == request["workspace"] + "/" + response_name
+        if role == "experiment_reviewer":
+            assert request["response_path"] == "/pi/review.json"
+        else:
+            filename = "worker-response.json" if role == "worker" else "response.json"
+            assert request["response_path"] == request["workspace"] + "/" + filename
         assert str(workspace.parent.parent) not in json.dumps(request)
         if role == "planner":
             if self.proposals:

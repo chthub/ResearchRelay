@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
+from types import SimpleNamespace
 
 import pytest
 
@@ -117,14 +118,13 @@ def request(role="worker", *, workspace, **extra):
         "finish_reviewer": {"verdict": "revise", "feedback": "fix this", "goal_met": False},
     }[role]
     sandbox = f"/work/{workspace.name}"
-    filename = {
-        "worker": "worker-response.json",
-        "experiment_reviewer": "review.json",
-    }.get(role, "response.json")
+    filename = "worker-response.json" if role == "worker" else "response.json"
     return {
         "workspace": sandbox,
         "output_directory": f"{sandbox}/output",
-        "response_path": f"{sandbox}/{filename}",
+        "response_path": "/pi/review.json"
+        if role == "experiment_reviewer"
+        else f"{sandbox}/{filename}",
         "response": response,
         "response_required": agents.REQUIRED[role],
         "attempts": 1,
@@ -178,12 +178,18 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
     backend = Backend()
     monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _: backend)
     make, _ = setup
-    runner = make(gpu={
-        "backend": "local", "roles": ["worker"], "max_gpus_per_job": 1,
-        "max_minutes_per_job": 2, "max_running_jobs_per_experiment": 1,
-        "max_jobs_per_experiment": 2, "max_gpu_hours": 1,
-        "local": {"cpus_per_gpu": 1, "memory_per_gpu": "1G"},
-    })
+    runner = make(
+        gpu={
+            "backend": "local",
+            "roles": ["worker"],
+            "max_gpus_per_job": 1,
+            "max_minutes_per_job": 2,
+            "max_running_jobs_per_experiment": 1,
+            "max_jobs_per_experiment": 2,
+            "max_gpu_hours": 1,
+            "local": {"cpus_per_gpu": 1, "memory_per_gpu": "1G"},
+        }
+    )
     workspace = runner.root.parent / "work/worker_reviewer1"
     assert "run_gpu" in runner._config("worker")["default_tools"]
     assert "run_gpu" not in runner._config("experiment_reviewer")["default_tools"]
@@ -366,23 +372,28 @@ def test_copied_role_context_continues_with_current_notification(
     target = runner.root / source_request.relative_to(first.root)
     target.parent.mkdir(parents=True)
     shutil.copyfile(source_request, target)
-    previous_prompts = (workspace / "fake.prompts.jsonl").read_text().splitlines()
+    prompt_log = (
+        source_request.parents[1] / "pi-home" if role == "experiment_reviewer" else workspace
+    ) / "fake.prompts.jsonl"
+    previous_prompts = prompt_log.read_text().splitlines()
     result = act(runner, workspace, role, fake=None, **extra)
     assert result["session_prompts"] == 3
-    prompts = [
-        json.loads(line)
-        for line in (workspace / "fake.prompts.jsonl")
-        .read_text()
-        .splitlines()[len(previous_prompts) :]
-    ]
+    if role == "experiment_reviewer":
+        prompt_log = target.parents[1] / "pi-home/fake.prompts.jsonl"
+        prompts = [json.loads(line) for line in prompt_log.read_text().splitlines()]
+    else:
+        prompts = [
+            json.loads(line)
+            for line in prompt_log.read_text().splitlines()[len(previous_prompts) :]
+        ]
     assert len(prompts) == 1
     message = prompts[0]["message"]
     assert message.startswith("The job was interrupted, and all background commands")
     assert "then continue the current assignment.\n\n" + notice in message
     assert f"You are the {role}" not in message
     assert "session" not in message and "restart" not in message
-    assert request_records(target)[-1]["response_path"] == f"/work/{role}/" + (
-        "review.json" if role == "experiment_reviewer" else "response.json"
+    assert request_records(target)[-1]["response_path"] == (
+        "/pi/review.json" if role == "experiment_reviewer" else f"/work/{role}/response.json"
     )
     if role == "experiment_reviewer":
         assert "incremental review" in message
@@ -393,9 +404,7 @@ def test_copied_role_context_continues_with_current_notification(
         assert "Do not start a new experiment" in correction
         assert "You may submit experiments" not in correction
     act(runner, workspace, role, fake=None, **extra)
-    ordinary = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[-1])[
-        "message"
-    ]
+    ordinary = json.loads(prompt_log.read_text().splitlines()[-1])["message"]
     assert "The job was interrupted" not in ordinary
 
 
@@ -408,7 +417,7 @@ def test_worker_repair_reopens_original_session_or_starts_fresh(
     runner = make()
     workspace = tmp_path / "work/worker_reviewer1"
     first = act(runner, workspace, attempt=0)
-    session = runner.root.parent / "sessions" / workspace.name / "worker.jsonl"
+    session = runner.root.parent / "sessions" / f"{workspace.name}-worker" / "worker.jsonl"
     original = session.read_text()
     assert first["session_prompts"] == 1
     feedback = {
@@ -605,7 +614,8 @@ def test_auth_failure_reloads_host_file_and_relaunches_same_native_session(
     runner, released, replace = codex_setup
     handles = _capture_handles(monkeypatch)
     work = tmp_path / "shared" / role
-    thread, updated = _replace_after_failure(work, replace)
+    scratch = runner.root / f"{role}-reviewer/pi-home" if role == "experiment_reviewer" else work
+    thread, updated = _replace_after_failure(scratch, replace)
     try:
         result = act(runner, work, role, auth_failure="once", number=7)
     finally:
@@ -613,7 +623,9 @@ def test_auth_failure_reloads_host_file_and_relaunches_same_native_session(
     assert updated.is_set()
     assert result["account_id"] == "synthetic-account" and result["refresh_hidden"]
     assert result["session_prompts"] == 2 and runner.model_calls == 2
-    prompts = [json.loads(line) for line in (work / "fake.prompts.jsonl").read_text().splitlines()]
+    prompts = [
+        json.loads(line) for line in (scratch / "fake.prompts.jsonl").read_text().splitlines()
+    ]
     assert len(prompts) == len(handles) == 2
     assert handles[0].process.pid != handles[1].process.pid
     assert prompts[1]["message"] == AUTH_RESTART_NOTE + prompts[0]["message"]
@@ -804,14 +816,40 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     workspace = tmp_path / "shared" / "review"
     candidate = tmp_path / "shared/worker_reviewer1/output"
     candidate.mkdir(parents=True)
+    web = tmp_path / "web-search.json"
+    web.write_text("{}")
+    lsp = tmp_path / "lsp"
+    (lsp / "bin").mkdir(parents=True)
+    (lsp / "lsp.lock.json").write_text("{}")
+    runner.config["roles"] = {
+        "experiment_reviewer": {"web_search_config": str(web), "lsp_dir": str(lsp)}
+    }
+    agent_home = "/pi/home/.pi/agent"
     result = act(
         runner,
         workspace,
         role="experiment_reviewer",
         scope="result",
         current_candidate="/work/worker_reviewer1/output",
+        shared_probe={
+            "read": [
+                "/pi/web-search.json",
+                f"{agent_home}/web-search.json",
+                f"{agent_home}/lsp/lsp.lock.json",
+            ],
+            "write": [f"{agent_home}/lsp/logs/probe"],
+            "hidden": [],
+        },
     )
-    message = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[0])["message"]
+    reads = result["shared_reads"]
+    assert json.loads(reads["/pi/web-search.json"]) == json.loads(
+        reads[f"{agent_home}/web-search.json"]
+    )
+    assert reads[f"{agent_home}/lsp/lsp.lock.json"] == "{}"
+    assert result["shared_writes"][f"{agent_home}/lsp/logs/probe"] is True
+    assert not (workspace / "home").exists()
+    prompts = runner.root / "review-reviewer/pi-home/fake.prompts.jsonl"
+    message = json.loads(prompts.read_text().splitlines()[0])["message"]
     assert result["verdict"] == "approve"
     assert message.startswith("RESULT REVIEW ONLY")
     assert "Inspect request.current_candidate" in message
@@ -824,7 +862,7 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     assert "/materials/candidate" not in message
     assert "/materials/original" not in message
     assert "/materials/best" not in message
-    assert result["response_path"] == "/work/review/review.json"
+    assert result["response_path"] == "/pi/review.json"
     assert "DESIGN REVIEW" not in message
 
 
@@ -900,8 +938,11 @@ def test_parent_gets_one_same_session_format_correction(setup, tmp_path, initial
     runner = make()
     workspace = tmp_path / "shared/planner"
     result = act(
-        runner, workspace, "planner",
-        fake="planner_parent_once", initial_parent=initial,
+        runner,
+        workspace,
+        "planner",
+        fake="planner_parent_once",
+        initial_parent=initial,
         history=[{"number": 1, "accepted": False}],
         response={"stop": False, "experiments": [{"instruction": "Extend", "parent": 1}]},
     )
@@ -929,7 +970,9 @@ def test_invalid_parent_stops_after_one_correction(setup, tmp_path):
     runner = make()
     with pytest.raises(AgentError, match="after one correction"):
         act(
-            runner, tmp_path / "shared/planner", "planner",
+            runner,
+            tmp_path / "shared/planner",
+            "planner",
             response={"stop": False, "experiments": [{"instruction": "Sum", "parent": 1}]},
         )
     assert runner.model_calls == 2
@@ -971,9 +1014,8 @@ def test_implementation_gets_one_same_session_format_correction(setup, tmp_path,
     )
     assert result["implementation"] == "as_planned"
     assert result["prompts"] == runner.model_calls == 2
-    prompts = [
-        json.loads(line) for line in (workspace / "fake.prompts.jsonl").read_text().splitlines()
-    ]
+    prompt_log = runner.root / "review-reviewer/pi-home/fake.prompts.jsonl"
+    prompts = [json.loads(line) for line in prompt_log.read_text().splitlines()]
     correction = prompts[1]["message"]
     assert correction.startswith("FORMAT/OUTPUT CORRECTION ONLY")
     assert "current experiment_reviewer assignment" in correction
@@ -1289,8 +1331,9 @@ def test_shared_work_is_readable_but_only_own_directory_is_writable(setup, tmp_p
         shared_probe={"read": read, "write": write, "hidden": hidden},
     )
     assert result["shared_reads"] == {f"/work/{name}/visible.txt": name for name in names}
+    writable = role != "experiment_reviewer"
     for target, outcome in result["shared_writes"].items():
-        if target.startswith(f"/work/{own}/"):
+        if writable and target.startswith(f"/work/{own}/"):
             assert outcome is True, (target, outcome)
         else:
             assert outcome in {"EROFS", "EACCES", "EPERM"}, (target, outcome)
@@ -1309,11 +1352,11 @@ def test_shared_work_is_readable_but_only_own_directory_is_writable(setup, tmp_p
         "kind": "bind",
         "source": str(shared / own),
         "target": f"/work/{own}",
-        "mode": "rw",
+        "mode": "rw" if writable else "ro",
     }
     assert mounts["/pi/auth.json"]["mode"] == "ro"
     for name in names:
-        if name != own:
+        if not writable or name != own:
             assert (shared / name / "visible.txt").read_text() == name
             assert not (shared / name / "created.txt").exists()
     assert not (shared / "root.txt").exists()
@@ -1321,36 +1364,128 @@ def test_shared_work_is_readable_but_only_own_directory_is_writable(setup, tmp_p
     assert not list(shared.rglob("auth.json"))
 
 
+@pytest.mark.parametrize("resume_layout", [None, "split", "legacy"])
 def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
-    setup, tmp_path, monkeypatch
+    setup, tmp_path, monkeypatch, resume_layout
 ):
+    from test_harness_resume import source_run
+
+    from researchrelay.dashboard.model.facts import session_files
+    from researchrelay.harness.resume import load_resume
+
     make, released = setup
     runner = make()
     handles = _capture_handles(monkeypatch)
-    workspace = tmp_path / "shared/worker_reviewer1"
-    worker = act(runner, workspace, marker="worker output")
+    source, task, config, limits = source_run(tmp_path)
+    runner.root = source / "agents"
+    workspace = source / "work/worker_reviewer1"
+    worker = act(runner, workspace, number=1, marker="worker output")
     target = "/work/worker_reviewer1/output/candidate.txt"
-    probe = {
-        "read": [target],
-        "write": [target],
-        "hidden": [str(runner.root), "/work/worker_reviewer1/pi-home"],
+    worker_session = "/pi/shared-sessions/worker.jsonl"
+    reviewer_session = "/pi/shared-sessions/fake_reviewer.jsonl"
+    evidence = {
+        "checks/check.txt": "worker check",
+        "notes.md": "worker note",
+        "evaluation.json": "{}",
     }
-    first = act(runner, workspace, "experiment_reviewer", scope="result", shared_probe=probe)
-    assert first["shared_reads"][target] == "worker output"
-    assert first["shared_writes"][target] is True
-    act(runner, workspace, marker="repaired output")
+    (workspace / "checks").mkdir()
+    for path, value in evidence.items():
+        (workspace / path).write_text(value)
+    readable = {target: "worker output"} | {
+        f"/work/{workspace.name}/{path}": value for path, value in evidence.items()
+    }
+    response_path = f"/work/{workspace.name}/worker-response.json"
+    readable[response_path] = (workspace / "worker-response.json").read_text()
+    probe = {
+        "read": list(readable),
+        "write": [*readable, worker_session, "/pi/scratch.txt", "$HOME/home-probe"],
+        "hidden": [str(runner.root), "/work/worker_reviewer1/pi-home", worker_session],
+    }
+    first = act(
+        runner,
+        workspace,
+        "experiment_reviewer",
+        scope="result",
+        number=1,
+        response={
+            "verdict": "revise",
+            "feedback": "Repair the output",
+            "implementation": "incomplete",
+        },
+        shared_probe=probe,
+    )
+    assert first["shared_reads"] == readable
+    for path in readable:
+        assert first["shared_writes"][path] == "EROFS"
+    assert first["hidden_paths"][worker_session]
+    assert first["shared_writes"][worker_session] == "ENOENT"
+    assert first["shared_writes"]["/pi/scratch.txt"] is True
+    assert first["shared_writes"]["$HOME/home-probe"] is True
+    assert first["verdict"] == "revise"
+    assert (workspace / "output/candidate.txt").read_text() == "worker output"
+    assert first["response_path"] == "/pi/review.json"
+    assert not (workspace / "review.json").exists()  # Only the engine publishes the review.
+    write_json(workspace / "review.json", first)
+    if resume_layout:
+        runner.close()
+        sessions = source / "sessions"
+        if resume_layout == "legacy":
+            # Recreate the old shared host directory, without changing the session headers.
+            pair = sessions / workspace.name
+            pair.mkdir()
+            for suffix in ("worker", "reviewer"):
+                name = f"{workspace.name}-{suffix}"
+                for path in (sessions / name).glob("*.jsonl"):
+                    path.rename(pair / path.name)
+                link = runner.root / name / "pi-home/sessions"
+                link.unlink()
+                link.symlink_to(pair, target_is_directory=True)
+        for suffix, path in (("worker", worker_session), ("reviewer", reviewer_session)):
+            assert [
+                p.name
+                for p in session_files(
+                    SimpleNamespace(role_root=runner.root), f"{workspace.name}-{suffix}"
+                )
+            ] == [Path(path).name]
+        runner = make()
+        destination = runner.root.parent
+        load_resume(source, task, config, limits).copy_to(destination)
+        runner.root = destination / "agents"
+        workspace = destination / "work" / workspace.name
+    review_path = f"/work/{workspace.name}/review.json"
+    repair = act(
+        runner,
+        workspace,
+        number=1,
+        marker="repaired output",
+        repair=first,
+        evaluation_path=f"/work/{workspace.name}/evaluation.json",
+        shared_probe={
+            "read": [review_path],
+            "write": [reviewer_session],
+            "hidden": [reviewer_session],
+        },
+    )
+    assert json.loads(repair["shared_reads"][review_path]) == first
+    assert repair["session_prompts"] == 2
+    assert repair["hidden_paths"][reviewer_session]
+    assert repair["shared_writes"][reviewer_session] == "ENOENT"
     second = act(
         runner,
         workspace,
         "experiment_reviewer",
         scope="result",
+        number=1,
         incremental=True,
-        shared_probe={**probe, "write": []},
+        prior_findings=first,
+        shared_probe={**probe, "write": [worker_session]},
     )
     assert second["shared_reads"][target] == "repaired output"
     assert first["private_auth_verified"] and second["private_auth_verified"]
-    assert first["instance_id"] != second["instance_id"]
+    if not resume_layout:
+        assert first["instance_id"] != second["instance_id"]
     assert all(first["hidden_paths"].values()) and all(second["hidden_paths"].values())
+    assert second["shared_writes"][worker_session] == "ENOENT"
     assert first["prompts"] == second["prompts"] == 1
     assert first["session_prompts"] == 1 and second["session_prompts"] == 2
     assert first["session_directory"] == second["session_directory"] == "/pi/shared-sessions"
@@ -1359,21 +1494,22 @@ def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
     assert (
         json.loads((workspace / "worker-response.json").read_text())["summary"] == worker["summary"]
     )
-    assert json.loads((workspace / "review.json").read_text())["session_prompts"] == 2
+    reviewer = runner.root / f"{workspace.name}-reviewer"
+    scratch = reviewer / "pi-home"
+    assert json.loads((scratch / "review.json").read_text()) == second
+    assert json.loads((workspace / "review.json").read_text()) == first
     assert len({handle.process.pid for handle in handles}) == 4
     assert len(released) == 4 and not runner._sessions
     assert all(
         handle.receipt is not None and handle.process.poll() is not None for handle in handles
     )
-    sessions = runner.root.parent / "sessions" / workspace.name
-    assert (sessions / "reviewer.fake.json").is_file()
-    for home in runner.root.glob("*-reviewer/pi-home"):
-        assert (home / "sessions").is_symlink()
-        assert (home / "sessions").resolve() == sessions.resolve()
+    sessions = runner.root.parent / "sessions" / reviewer.name
+    assert (sessions / Path(reviewer_session).name).is_file()
+    assert (reviewer / "pi-home/sessions").resolve() == sessions.resolve()
     assert not list(workspace.rglob("*.fake.json"))
     prompts = [
         json.loads(line)["message"]
-        for line in (workspace / "fake.prompts.jsonl").read_text().splitlines()
+        for line in (scratch / "fake.prompts.jsonl").read_text().splitlines()
     ]
     assert "incremental review" in prompts[-1]
     assert "/materials/original" not in prompts[-1]
@@ -1582,16 +1718,30 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
     provider, model = api.NAME, api.MODEL
     upstream = f"https://{codex.UPSTREAM_HOST}{codex.BASE_PATH}" if api is codex else api.URL
     runner.config.update(
-        provider=provider, model=model,
-        snapshot={"providers": {provider: {
-            "baseUrl": upstream, "models": [{"id": model, "baseUrl": upstream}],
-        }}},
+        provider=provider,
+        model=model,
+        snapshot={
+            "providers": {
+                provider: {
+                    "baseUrl": upstream,
+                    "models": [{"id": model, "baseUrl": upstream}],
+                }
+            }
+        },
     )
     if provider == codex.NAME:
-        write_json(host_file, {provider: {
-            "type": "oauth", "access": real, "refresh": refresh, "accountId": "fake-account",
-            "expires": (time.time() + 86400) * 1000,
-        }})
+        write_json(
+            host_file,
+            {
+                provider: {
+                    "type": "oauth",
+                    "access": real,
+                    "refresh": refresh,
+                    "accountId": "fake-account",
+                    "expires": (time.time() + 86400) * 1000,
+                }
+            },
+        )
         runner.config["auth_file"] = str(host_file)
         monkeypatch.setenv("OPENAI_API_KEY", real)
     else:
@@ -1639,15 +1789,30 @@ def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch)
     claude.snapshot(claude.CATALOG, planner_snapshot, opus)
     # Use only bundled DeepSeek model metadata; production evidence scans are not needed here.
     entry = json.loads(deepseek.CATALOG.read_text())[deepseek.API][f"chat:{deepseek.MODEL}"]
-    write_json(default_snapshot, {"providers": {deepseek.NAME: {
-        "baseUrl": deepseek.URL, "api": deepseek.API, "models": [entry],
-    }}})
+    write_json(
+        default_snapshot,
+        {
+            "providers": {
+                deepseek.NAME: {
+                    "baseUrl": deepseek.URL,
+                    "api": deepseek.API,
+                    "models": [entry],
+                }
+            }
+        },
+    )
     runner.config.update(
-        provider=deepseek.NAME, model=deepseek.MODEL, snapshot=str(default_snapshot),
+        provider=deepseek.NAME,
+        model=deepseek.MODEL,
+        snapshot=str(default_snapshot),
         network_allowlist=[],
-        roles={"planner": {
-            "provider": claude.NAME, "model": opus, "models": str(planner_snapshot),
-        }},
+        roles={
+            "planner": {
+                "provider": claude.NAME,
+                "model": opus,
+                "models": str(planner_snapshot),
+            }
+        },
     )
     received = []
     payload = b'{"usage":{"input_tokens":10,"output_tokens":2}}'
@@ -1655,9 +1820,14 @@ def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch)
     class Upstream(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            received.append((
-                self.path, body["model"], self.headers["x-api-key"], self.headers["authorization"],
-            ))
+            received.append(
+                (
+                    self.path,
+                    body["model"],
+                    self.headers["x-api-key"],
+                    self.headers["authorization"],
+                )
+            )
             self.send_response_only(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -1668,6 +1838,7 @@ def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch)
         worker = Thread(target=upstream.serve_forever)
         worker.start()
         try:
+
             def connect(relay):
                 assert relay.host in {claude.UPSTREAM_HOST, deepseek.UPSTREAM_HOST}
                 return http.client.HTTPConnection("127.0.0.1", upstream.server_port, timeout=5)
@@ -1718,10 +1889,18 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
     (descriptor,) = json.loads(snapshot.read_text())["providers"][claude.NAME]["models"]
     received = []
     frames = [
-        ("message_start", {"message": {
-            "id": "msg_test", "role": "assistant", "model": fallback_model or model,
-            "content": [], "usage": {"input_tokens": 10, "output_tokens": 0},
-        }}),
+        (
+            "message_start",
+            {
+                "message": {
+                    "id": "msg_test",
+                    "role": "assistant",
+                    "model": fallback_model or model,
+                    "content": [],
+                    "usage": {"input_tokens": 10, "output_tokens": 0},
+                }
+            },
+        ),
         ("content_block_start", {"index": 0, "content_block": {"type": "text", "text": "OK"}}),
         ("content_block_stop", {"index": 0}),
         ("message_delta", {"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}}),
@@ -1745,6 +1924,7 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
         worker = Thread(target=upstream.serve_forever)
         worker.start()
         try:
+
             def connect(relay):
                 assert relay.host == claude.UPSTREAM_HOST
                 return http.client.HTTPConnection("127.0.0.1", upstream.server_port, timeout=5)
@@ -1754,25 +1934,39 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
             runner = PiAgents(
                 tmp_path / "run/agents",
                 config={
-                    "provider": claude.NAME, "model": model, "thinking": thinking,
-                    "snapshot": str(snapshot), "default_tools": [], "network_allowlist": [],
+                    "provider": claude.NAME,
+                    "model": model,
+                    "thinking": thinking,
+                    "snapshot": str(snapshot),
+                    "default_tools": [],
+                    "network_allowlist": [],
                     "memory_guard": False,
                 },
-                runtime_env=Path(sys.prefix), node_modules=PROJECT / "node_modules",
-                cpus=1, deadline=deadline, max_model_calls=1,
+                runtime_env=Path(sys.prefix),
+                node_modules=PROJECT / "node_modules",
+                cpus=1,
+                deadline=deadline,
+                max_model_calls=1,
             )
             workspace = tmp_path / "run/work/planner"
             workspace.mkdir(parents=True)
             reservation = runner._claim("planner", deadline)
             try:
                 session = runner._launch(
-                    "planner", workspace, (), (str(workspace), ()), deadline, reservation,
+                    "planner",
+                    workspace,
+                    (),
+                    (str(workspace), ()),
+                    deadline,
+                    reservation,
                     mode="plan",
                 )
                 runner._prepare_session(session, deadline)
                 runner._command(
-                    session, {"type": "prompt", "message": "Reply exactly OK, with no tools."},
-                    deadline, settle=True,
+                    session,
+                    {"type": "prompt", "message": "Reply exactly OK, with no tools."},
+                    deadline,
+                    settle=True,
                 )
             finally:
                 runner._release(reservation)
@@ -1801,12 +1995,14 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
     (relay,) = request_records(logs / "network.jsonl")
     assert relay["transport"] == "model_relay" and relay["http_status"] == 200
     messages = [
-        event["message"] for event in request_records(logs / "trajectory.jsonl")
+        event["message"]
+        for event in request_records(logs / "trajectory.jsonl")
         if event["type"] == "message_end" and event["message"]["role"] == "assistant"
     ]
     assert messages[-1]["content"] == [{"type": "text", "text": "OK"}]
     (call,) = [
-        event for event in request_records(runner.root.parent / "events.jsonl")
+        event
+        for event in request_records(runner.root.parent / "events.jsonl")
         if event["type"] == "model_request" and event["data"]["phase"] == "end"
     ]
     assert (call["provider"], call["model"]) == (claude.NAME, model)
@@ -2037,13 +2233,21 @@ def test_rolling_worker_and_planner_reservations_share_the_run_budget(setup, tmp
             assert 0 < available < 12 - runner.model_calls
             pending = [{"number": 1, "parent": 0, "instruction": "Still running"}]
             turn = act(
-                runner, planner, "planner", history=[], running_experiments=pending,
+                runner,
+                planner,
+                "planner",
+                history=[],
+                running_experiments=pending,
                 response={"stop": False, "experiments": []},
             )
             assert turn["pid"] == first["pid"] and turn["prompts"] == 2
             assert runner.available_model_calls == available - 1
             early = act(
-                runner, planner, "planner", history=[], running_experiments=pending,
+                runner,
+                planner,
+                "planner",
+                history=[],
+                running_experiments=pending,
                 response={"stop": True, "experiments": [], "selection": 1},
             )
             assert early["selection"] == 1 and early["prompts"] == 3

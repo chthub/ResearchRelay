@@ -330,8 +330,13 @@ def restricted_sandbox_command(
                 args += ["--ro-bind", source, source]
     environment = {
         "PATH": "/opt/venv/bin:/opt/node/bin:/usr/bin:/bin:/opt/relay/bin",
-        # Pi roles and their GPU jobs keep their home in /work.
-        "HOME": work_target + "/home" if pi_home is not None or gpus else "/home/agent",
+        "HOME": (
+            "/pi/home"
+            if pi_home is not None and not writable_workspace
+            else work_target + "/home"
+            if pi_home is not None or gpus
+            else "/home/agent"
+        ),
         "LANG": "C.UTF-8",
         "PYTHONNOUSERSITE": "1",
         "TMPDIR": "/tmp",

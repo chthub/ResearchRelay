@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from ..common import RelayError
 from .evaluator import _ExecutionFailure, check_outputs, extract_python_traceback
 from .events import emit, span
+from .requests import response_path
 from .task import (
     RESPONSE_FIELDS,
     Evaluation,
@@ -109,8 +110,11 @@ class Harness:
         self.planner_lock = RLock()
         self.started = time.monotonic()
         self.state: dict = {
-            "task": task.name, "status": "running", "phase": "starting",
-            "original_seconds": limits.seconds, "effective_seconds": limits.seconds,
+            "task": task.name,
+            "status": "running",
+            "phase": "starting",
+            "original_seconds": limits.seconds,
+            "effective_seconds": limits.seconds,
             "time_extensions": [],
         }
         self._previous_quota: dict = {}
@@ -258,16 +262,12 @@ class Harness:
                     request["evaluation"], request.get("evaluation_path")
                 )
             public_workspace = self._shared_path(workspace)
-            response_name = {
-                "worker": "worker-response.json",
-                "experiment_reviewer": "review.json",
-            }.get(role, "response.json")
             request = {
                 "task": self.task.public_view(role),
                 **request,
                 "workspace": public_workspace,
                 "output_directory": public_workspace + "/output",
-                "response_path": public_workspace + "/" + response_name,
+                "response_path": response_path(role, public_workspace),
             }
             if "execution_contract" in request["task"]:
                 request["task"]["execution_contract"]["output_directory"] = request[
@@ -952,7 +952,8 @@ class Harness:
                 self.state["effective_seconds"] = resume.effective_seconds(self.limits)
                 if resume.extra_seconds:
                     emit(
-                        self.directory, "time_budget_extended",
+                        self.directory,
+                        "time_budget_extended",
                         **self.state["time_extensions"][-1],
                         effective_seconds=self.state["effective_seconds"],
                     )
