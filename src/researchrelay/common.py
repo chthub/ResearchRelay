@@ -5,9 +5,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_NETWORK_LOG_LOCK = threading.Lock()
+
+
+def record_network(log_path: Path, entry: dict) -> None:
+    """Append a network record; model relays share the role's proxy log."""
+    with _NETWORK_LOG_LOCK, log_path.open("a") as handle:
+        handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
 class RelayError(ValueError):

@@ -14,9 +14,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from .agentbox import MODEL_PORT
-from .common import load_json, utc_now, write_json
+from .common import load_json, record_network, utc_now, write_json
 from .host_timeouts import NETWORK_CONNECT_SECONDS
-from .netproxy import record_network
 
 if TYPE_CHECKING:
     from .providers.claude_spend import ClaudeSpend, ResponseUsage

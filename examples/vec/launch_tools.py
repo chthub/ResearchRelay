@@ -10,22 +10,25 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 
 from vec_tools.paths import add_root
 
 from researchrelay.common import RelayError
-from researchrelay.harness.freeze import (
+from researchrelay.deploy.freeze import (
     add_command,
     export_source,
     freeze,
     overrides,
     snapshots,
 )
-from researchrelay.harness.task import Task, read_json, write_json
+from researchrelay.harness.runtime import run_plan, runtime_config
+from researchrelay.harness.task import RESPONSE_FIELDS, Task, read_json, write_json
 
-ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
 REPO = Path(__file__).resolve().parents[2]
+SLURM = REPO / "src/researchrelay/deploy/slurm"
 
 
 def parser() -> argparse.ArgumentParser:
@@ -85,7 +88,33 @@ def prepare_named_task(args: argparse.Namespace, temporary: Path) -> None:
         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(REPO / "src")),
     )
     args.task = temporary / "task/task.json"
-    args.temporary_prepare_dir = temporary
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Yield every string nested in a JSON-like value."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def check_prepared_task(task: dict, out: Path, *, prepared: Path) -> None:
+    # The temporary directory disappears after freeze; the package itself stays valid.
+    leftover = sorted(
+        {
+            value
+            for value in _strings(task)
+            if Path(value).is_absolute()
+            and Path(value).is_relative_to(prepared)
+            and not Path(value).is_relative_to(out)
+        }
+    )
+    if leftover:
+        raise RelayError(f"Frozen task still points into its temporary prepare dir: {leftover}")
 
 
 def default_runtime(root: Path) -> dict:
@@ -93,7 +122,7 @@ def default_runtime(root: Path) -> dict:
         "provider": "glm-local",
         "model": "glm-5.3-flash-local",
         "thinking": "high",
-        "snapshot": str(REPO / "examples/slurm/glm-models.json"),
+        "snapshot": str(SLURM / "glm-models.json"),
         "runtime_env": str(root / "vec-agent/envs/experiment"),
         "node_modules": str(root / "vec-agent/node_modules"),
         "cpus": 6,
@@ -112,7 +141,7 @@ def default_runtime(root: Path) -> dict:
         "network": "logged_proxy",
         "web_search_config": "~/.pi/agent/web-search.json",
         "lsp_dir": "~/.pi/agent/lsp",
-        "roles": {role: {"thinking": "high"} for role in ROLES},
+        "roles": {role: {"thinking": "high"} for role in RESPONSE_FIELDS},
         "compaction": {"enabled": True, "reserveTokens": 50000, "keepRecentTokens": 20000},
     }
 
@@ -176,7 +205,7 @@ def prepare_smoke(args: argparse.Namespace) -> dict:
         provider="glm-local",
         model="glm-5.3-flash-local",
         thinking="high",
-        snapshot=str(REPO / "examples/slurm/glm-models.json"),
+        snapshot=str(SLURM / "glm-models.json"),
         cpus=args.cpus,
         max_workers=1,
         candidates=1,
@@ -185,7 +214,7 @@ def prepare_smoke(args: argparse.Namespace) -> dict:
         compaction={"enabled": True, "reserveTokens": 50000, "keepRecentTokens": 20000},
     )
     config.pop("auth_file", None)
-    for role in config.setdefault("roles", {role: {} for role in ROLES}).values():
+    for role in config.setdefault("roles", {role: {} for role in RESPONSE_FIELDS}).values():
         for key in (
             "provider",
             "model",
@@ -201,8 +230,6 @@ def prepare_smoke(args: argparse.Namespace) -> dict:
         raise RelayError("Use --cpus for both the runtime CPU budget and taskset limit")
     snapshots(config, out, out)
     write_json(out / "runtime.json", config)
-    from researchrelay.harness.cli import run_plan, runtime_config
-
     checked, limits = runtime_config(out / "runtime.json", check_allocation=False)
     (out / "README.md").write_text(run_plan(Task.load(out / "task.json"), checked, limits))
     command = [
@@ -229,7 +256,7 @@ def prepare_smoke(args: argparse.Namespace) -> dict:
         f"OPENBLAS_NUM_THREADS={args.cpus}",
     ]
     run = [*env_command, "taskset", "-c", affinity, *command]
-    deployment = read_json(REPO / "examples/slurm/providers.json")
+    deployment = read_json(SLURM / "providers.json")
     preflights = []
     for role in ({}, *config.get("roles", {}).values()):
         command = deployment.get((config | role)["provider"], {}).get("preflight")
@@ -299,8 +326,14 @@ def main() -> int:
             result = prepare_smoke(args)
         else:
             with tempfile.TemporaryDirectory(prefix="vec-launch-task-") as temporary:
-                prepare_named_task(args, Path(temporary))
-                result = freeze(args)
+                prepared = Path(temporary).resolve()
+                prepare_named_task(args, prepared)
+                check = (
+                    partial(check_prepared_task, prepared=prepared)
+                    if args.task == prepared / "task/task.json"
+                    else None
+                )
+                result = freeze(args, check_task=check)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     except (RelayError, OSError, ValueError, subprocess.SubprocessError) as error:

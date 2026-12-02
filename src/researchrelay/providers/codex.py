@@ -19,7 +19,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -271,12 +271,6 @@ class _CodexAuthRefresh:
         return False
 
 
-def builtin_model(node_modules: Path, model_id: str) -> dict:
-    """Read Pi's bundled Codex catalog without starting Pi or reading a login."""
-    catalog = node_modules / "@earendil-works/pi-ai/dist/providers/data/openai-codex.json"
-    return load_json(catalog)["openai-codex-responses"][f"chat:{model_id}"]
-
-
 def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
     """Copy one model descriptor from a Pi profile and scan it for known secrets."""
     store = load_json(profile / "models-store.json")
@@ -321,6 +315,23 @@ def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
 class CodexProvider(Provider):
     name = NAME
     accounts = True
+
+    def secret_files(self, config: dict | None = None) -> Mapping[str, str]:
+        config = config or {}
+        files = dict.fromkeys((DEFAULT_AUTH_FILE, default_auth_file()), "PI_OAUTH")
+        for override in ({}, *config.get("roles", {}).values()):
+            effective = config | override
+            if effective.get("provider") != NAME:
+                continue
+            if path := effective.get("auth_file"):
+                files[path] = "PI_OAUTH"
+            files.update(dict.fromkeys(effective.get("auth_fallbacks", []), "PI_OAUTH"))
+        return files
+
+    def builtin_model(self, node_modules: Path, model_id: str) -> dict:
+        """Read Pi's bundled Codex catalog without starting Pi or reading a login."""
+        catalog = node_modules / "@earendil-works/pi-ai/dist/providers/data/openai-codex.json"
+        return load_json(catalog)["openai-codex-responses"][f"chat:{model_id}"]
 
     def acquire(
         self,

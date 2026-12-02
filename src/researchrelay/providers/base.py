@@ -115,9 +115,13 @@ class Provider:
     def validate_role(self, role: str, config: dict) -> None:
         """Validate the effective role config offline, without credentials or model calls."""
 
-    def secret_files(self) -> Mapping[str, str]:
+    def secret_files(self, config: dict | None = None) -> Mapping[str, str]:
         """Host credential files (path -> label) that evidence scans search for."""
         return {}
+
+    def builtin_model(self, node_modules: Path, model_id: str) -> dict | None:
+        """Return built-in Pi model metadata when the provider supplies it."""
+        return None
 
     def acquire(
         self,

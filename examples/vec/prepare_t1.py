@@ -14,6 +14,8 @@ from pathlib import Path
 
 from vec_tools.paths import add_root
 
+from researchrelay.harness.task import RESPONSE_FIELDS
+
 INSTRUCTIONS = """Task 1: forecast single-cell log1p(CP10K) expression. Keep the submitted method
 in predict.py, using the existing REQUEST_JSON ABI. A public helper input named
 program calls predict.py with the correct phase-specific request; do not modify it.
@@ -174,7 +176,7 @@ def prepare(
             role: (guidance / f"{role}.md").read_text()
             + "\n"
             + (guidance / f"t1-{role}.md").read_text()
-            for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer")
+            for role in RESPONSE_FIELDS
         },
         "inputs": public,
         "outputs": ["predict.py"],

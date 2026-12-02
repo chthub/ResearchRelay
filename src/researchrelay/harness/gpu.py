@@ -19,18 +19,18 @@ from ..common import RelayError
 from .events import emit
 from .gpu_backends import (
     ACTIVE,
-    SLURM_ACCOUNTING_GRACE_SECONDS,
     GPUBackend,
     JobSpec,
     JobStatus,
-    SlurmBackend,
-    SlurmSubmissionUnknown,
+    SubmissionUnknown,
     make_backend,
+    memory_mib,
+    positive_int,
 )
-from .gpu_config import memory_mib, positive_int
 from .gpu_runner import script_digest
 
 _LOG = logging.getLogger(__name__)
+_SUBMISSION_LOOKUP_GRACE_SECONDS = 30
 _MANIFEST_MAX_BYTES = 5 * 1024**2
 _MANIFEST_SKIP = {
     "gpu-jobs",
@@ -121,9 +121,27 @@ class GPUJobs:
         self.changed = Condition()
         self.closing = False
         self.failure: Exception | None = None
-        self.local_cpus = len(os.sched_getaffinity(0))
         self._thread = Thread(target=self._manage, name="harness-gpu-jobs", daemon=True)
         self._thread.start()
+
+    def resource_message(self) -> str:
+        backend = self.config["backend"]
+        resources = self.config[backend]
+        gpus = self.config["max_gpus_per_job"]
+        cpus_per_gpu = resources["cpus_per_gpu"]
+        memory_per_gpu = memory_mib(resources["memory_per_gpu"], "memory_per_gpu")
+        message = (
+            f"{self.backend.resource_note} "
+            f"run_gpu limits per job: GPU count {gpus}, "
+            f"time {self.config['max_minutes_per_job']} minutes. "
+            f"Limits per requested GPU: CPU count {cpus_per_gpu}, host RAM {memory_per_gpu} MiB."
+        )
+        cpu_limit = self.backend.cpu_limit
+        if cpu_limit is not None and cpu_limit < cpus_per_gpu * gpus:
+            message += (
+                f" {backend.capitalize()} GPU jobs are also limited to {cpu_limit} CPUs per job."
+            )
+        return message
 
     def _directory(self, job: dict) -> Path:
         return self.root / job["job_id"]
@@ -210,8 +228,9 @@ class GPUJobs:
         memory = memory_mib(args.get("memory", memory_max), "memory")
         if cpus > cpus_max:
             raise RelayError(f"GPU request exceeds the CPU limit of {cpus_max} for {gpus} GPUs")
-        if backend == "local" and cpus > self.local_cpus:
-            raise RelayError(f"GPU request exceeds the local CPU limit of {self.local_cpus}")
+        cpu_limit = self.backend.cpu_limit
+        if cpu_limit is not None and cpus > cpu_limit:
+            raise RelayError(f"GPU request exceeds the {backend} CPU limit of {cpu_limit}")
         if memory > memory_max:
             raise RelayError(
                 f"GPU request exceeds the memory limit of {memory_max} MiB for {gpus} GPUs"
@@ -225,7 +244,9 @@ class GPUJobs:
             self._check_open()
             jobs = [job for job in self.jobs.values() if job["experiment"] == experiment]
             if any(job["state"] == "unknown" for job in jobs):
-                raise RelayError("An unknown Slurm submission is pending; check its status")
+                raise RelayError(
+                    f"An unknown {backend.capitalize()} submission is pending; check its status"
+                )
             for key, count in (
                 ("max_jobs_per_experiment", len(jobs)),
                 ("max_running_jobs_per_experiment", sum(job["state"] in ACTIVE for job in jobs)),
@@ -428,6 +449,7 @@ class GPUJobs:
             )
 
     def restore(self, source: Path) -> None:
+        can_lookup = getattr(self.backend, "lookup", None) is not None
         with self.changed:
             for record in sorted((source / "gpu-jobs").glob("*/record.json")):
                 job = json.loads(record.read_text())
@@ -437,7 +459,7 @@ class GPUJobs:
                 if self._workspace(job).is_dir():
                     self._paths(job).mkdir(parents=True, exist_ok=True)
                 if job["state"] in ACTIVE:
-                    if not job["backend_handle"] and not isinstance(self.backend, SlurmBackend):
+                    if not job["backend_handle"] and not can_lookup:
                         self._update(job, JobStatus("lost", message="No saved backend handle"))
                     else:
                         job["reattached"] = True
@@ -539,8 +561,8 @@ class GPUJobs:
                     Path(job["stderr"]),
                 )
             )
-        except SlurmSubmissionUnknown as error:
-            _LOG.warning("Could not confirm Slurm submission %s: %s", job["backend_name"], error)
+        except SubmissionUnknown as error:
+            _LOG.warning("Could not confirm GPU submission %s: %s", job["backend_name"], error)
             with self.changed:
                 self._submission_unknown(job)
             self._reconcile_submission(job)
@@ -575,14 +597,19 @@ class GPUJobs:
         )
 
     def _submission_unknown(self, job: dict) -> None:
-        self._update(job, JobStatus("unknown", message="Slurm submission outcome is unknown"))
+        message = f"{job['backend'].capitalize()} submission outcome is unknown"
+        self._update(job, JobStatus("unknown", message=message))
 
     def _reconcile_submission(self, job: dict) -> None:
-        assert isinstance(self.backend, SlurmBackend)
+        lookup = getattr(self.backend, "lookup", None)
+        if lookup is None:
+            with self.changed:
+                self._update(job, JobStatus("lost", message="No saved backend handle"))
+            return
         try:
-            handle = self.backend.lookup(job["backend_name"], job["submitted"])
+            handle = lookup(job["backend_name"], job["submitted"])
         except RelayError as error:
-            _LOG.warning("Could not look up Slurm submission %s: %s", job["backend_name"], error)
+            _LOG.warning("Could not look up GPU submission %s: %s", job["backend_name"], error)
             with self.changed:
                 if job.get("cancel_reason") and not job.get("cancel_error"):
                     self._cancel_failed(job, str(error))
@@ -593,9 +620,10 @@ class GPUJobs:
             else:
                 now = time.time()
                 first_miss = job.setdefault("name_missing_since", now)
-                if now - first_miss >= SLURM_ACCOUNTING_GRACE_SECONDS:
+                if now - first_miss >= _SUBMISSION_LOOKUP_GRACE_SECONDS:
                     job.pop("cancel_error", None)
-                    self._update(job, JobStatus("lost", message="No Slurm job found by name"))
+                    message = f"No {job['backend'].capitalize()} job found by name"
+                    self._update(job, JobStatus("lost", message=message))
 
     def _cancel_failed(self, job: dict, message: str) -> None:
         job["cancel_error"] = message

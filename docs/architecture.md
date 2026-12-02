@@ -115,10 +115,11 @@ workers only. The Pi extension appends a tool request; the host answers the pend
 call through a native command, outside model accounting. Admission creates a record
 and returns a job ID; a run-wide background manager submits and tracks the job through
 `GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
-Slurm submits one single-node job per request and groups jobs with known IDs into one
+The `BACKENDS` registry in `harness/gpu_backends.py` selects a backend for validation and
+execution. Slurm submits one single-node job per request and groups jobs with known IDs into one
 status query no more often than every 15 s. If `sbatch` returns neither a job ID nor a
-definite rejection, the manager looks up the recorded Slurm job name in the queue and
-accounting. The job remains active with state `unknown` until the manager recovers its ID
+definite rejection, the manager calls the backend's optional `lookup`; Slurm searches the
+queue and accounting by job name. The job remains active with state `unknown` until the manager recovers its ID
 or both queries report it absent after the accounting grace period. The local backend
 queues work until the current run's GPUs are free. Local CPU admission and launch use
 the GPU manager's CPU affinity, which is shared with the run. If launch recording fails, the backend
@@ -127,8 +128,8 @@ escalating from SIGTERM to SIGKILL if needed, before releasing the GPUs.
 
 Both backends require `max_gpus_per_job` and `max_minutes_per_job` and cap requested CPUs
 and host RAM according to `cpus_per_gpu` and `memory_per_gpu`. The worker's startup message
-(`harness/worker_resources.py`) reports these per-request limits from the active backend's
-configuration, plus the GPU manager's CPU cap if it further restricts a local request. Three
+combines the CPU and memory summary (`harness/worker_resources.py`) with the limits and
+resource note provided by the GPU manager and active backend. Three
 admission caps are independently optional: `max_gpu_hours` for the whole run,
 `max_jobs_per_experiment` for total admitted jobs per experiment, and
 `max_running_jobs_per_experiment` for unfinished jobs per experiment. Omitting a key
@@ -271,7 +272,7 @@ installation and global configuration untouched.
   owns one PID namespace and its shutdown, and records the exit status and reason when its
   process tree is gone. `agents/<role-folder>/host/paths.json` records the latest launch's
   sandbox mounts and CPU set.
-- **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`): a role sandbox has no route of
+- **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`; shared log writer in `common.py`): a role sandbox has no route of
   its own. A host-side model relay on a Unix socket forwards requests to fixed endpoints:
   HTTPS for Codex, DeepSeek and Anthropic, and HTTP on host loopback for local GLM. Tools
   reach public hosts through a separate proxy when `network: "logged_proxy"` (the default)
@@ -360,13 +361,16 @@ shows one way to do this:
 - The next run's prepare script mounts that package as `/materials/baseline`, and closeout
   findings become task notes and role guidance.
 
-The core provides deployment packaging for any task:
+The CLI exposes offline deployment packaging separately from the run lifecycle:
 
-- `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
+- `harness freeze` (`deploy/freeze.py`) uses `harness/runtime.py` for configuration and planning
+  and defaults to the bundled template in `deploy/slurm/`. It builds a read-only package: exact git
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
   and validation logs. Evaluator code outside the export is copied into the task directory
   with executable bits preserved and evaluator symlinks dereferenced. The copied baseline
-  preserves symlinks without copying their targets. `--reuse` reads deployment settings
+  preserves symlinks without copying their targets. The CLI uses the package root for saved
+  evaluation-contract paths so they can reference both `task/` and `source/` after relocation.
+  `--reuse` reads deployment settings
   from the reused package's `deployment.json`. External inputs can remain path references.
   Declared public input roots are resolved before validation, as in direct runs. Small Markdown
   and JSON files under those directories are archived by declared input name outside the role
@@ -384,8 +388,10 @@ The core provides deployment packaging for any task:
   prompt in `system_prompt`. Those records and the role trajectory describe the context for
   each role turn. Pi's native system sections and request-time extension edits are separate.
   Event writing is best-effort and never changes a run's outcome.
-- **Accounting**: each completed model request logs Pi's usage (input, output, cache read and
-  write, reasoning), cost and the runtime's price table. `harness audit` sums them per role,
+- **Accounting** (`pi-extensions/harness-accounting/accounting.ts`): the host supplies the
+  selected model's Pi API in `role.json`. The extension loads the API's stream implementation
+  and logs Pi's usage (input, output, cache read and write, reasoning), cost and the runtime's
+  price table for each completed model request. `harness audit` sums them per role,
   experiment and model, using the responding model and its prices when a fallback is
   recorded. Cache hit rate is `cacheRead / (input + cacheRead + cacheWrite)` over measured
   requests. When no usage was recorded for a group, the dashboard shows unknown token totals;
@@ -413,8 +419,9 @@ The core provides deployment packaging for any task:
   diffs and static evidence of attempted reviewer invocations. A command match does not
   establish successful execution.
 - **Evidence export** (`evidence.py`, `examples/vec/evidence.py`): secret scanning and redaction
-  for archived files. Known secrets come from the environment, provider credential files and
-  Pi logins, plus token-shaped patterns. The VEC packager additionally replaces home
+  for archived files. Known secrets come from the environment and credential files supplied
+  by registered providers, including configured Codex accounts. The scanner also checks token
+  shapes. The VEC packager additionally replaces home
   directories, user and project names, emails and team IDs. It rescans the finished package
   and refuses to finish while any hit remains.
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from researchrelay.common import RelayError, sha256
+from researchrelay.harness.task import RESPONSE_FIELDS
 
 SPEC = importlib.util.spec_from_file_location(
     "vec_generic_evidence", Path(__file__).parents[2] / "examples/vec/evidence.py"
@@ -34,7 +35,9 @@ def jsonl(path, entries):
 
 @pytest.fixture
 def prepared(tmp_path, monkeypatch):
-    monkeypatch.setattr(EVIDENCE, "known_secrets", lambda *_: [b"synthetic-secret-value-123456"])
+    monkeypatch.setattr(
+        EVIDENCE, "known_secrets", lambda *_, **__: [b"synthetic-secret-value-123456"]
+    )
     launch, run = tmp_path / "launch", tmp_path / "run-123/run"
     put(
         launch / "runtime.template.json",
@@ -55,7 +58,7 @@ def prepared(tmp_path, monkeypatch):
     for name in ("launch.py", "deployment.json", "README.md"):
         put(launch / name, "{}")
     put(launch / "source/config/harness-roles/common.md", "COMMON")
-    for role in EVIDENCE.ROLES:
+    for role in RESPONSE_FIELDS:
         put(launch / f"source/config/harness-roles/{role}.md", role.upper())
     put(launch / "source/main.py", "print('orchestration')")
     put(launch / "task/baseline/predict.py", "# prediction source")
@@ -259,7 +262,9 @@ def test_json_identifier_replacements_remain_readable(prepared, team_id):
 
 
 def test_opaque_reasoning_uses_shared_exception(monkeypatch):
-    monkeypatch.setattr(EVIDENCE, "known_secrets", lambda *_: [b"synthetic-secret-value-123456"])
+    monkeypatch.setattr(
+        EVIDENCE, "known_secrets", lambda *_, **__: [b"synthetic-secret-value-123456"]
+    )
     sanitizer = EVIDENCE.Sanitizer([])
     data = json.dumps({"thinkingSignature": "a" * 200_000 + "sk-" + "a" * 30}).encode()
     assert json.loads(sanitizer.apply(data, "test")) == json.loads(data)
@@ -294,7 +299,7 @@ def test_malformed_line_preserved(prepared):
 
 
 def test_sandbox_names_are_not_personal_identities(monkeypatch):
-    monkeypatch.setattr(EVIDENCE, "known_secrets", lambda *_: [])
+    monkeypatch.setattr(EVIDENCE, "known_secrets", lambda *_, **__: [])
     sanitizer = EVIDENCE.Sanitizer([b"/home/agent /home/session"])
     data = (
         b'{"session_prompts": [], "source": "src/researchrelay/session.py", "package": "pkg@1.2.3"}'

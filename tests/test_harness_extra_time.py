@@ -18,6 +18,7 @@ from researchrelay.harness import agents, cli, evaluator
 from researchrelay.harness.engine import Harness
 from researchrelay.harness.plugins.generic import audit
 from researchrelay.harness.resume import load_resume
+from researchrelay.harness.runtime import runtime_config
 
 
 def update_state(source, **fields):
@@ -172,7 +173,7 @@ def test_extra_seconds_requires_resume(runtime):
 @pytest.mark.integration
 def test_launcher_startup_check_forwards_extra_seconds_offline(tmp_path, runtime):
     source, task, _, _ = source_run(tmp_path)
-    config, _ = cli.runtime_config(runtime, check_allocation=False)
+    config, _ = runtime_config(runtime, check_allocation=False)
     (source / "runtime-config.json").write_text(json.dumps(config))
     update_state(source, elapsed_seconds=25)
     package = tmp_path / "package"
@@ -183,8 +184,9 @@ def test_launcher_startup_check_forwards_extra_seconds_offline(tmp_path, runtime
     (package / "deployment.json").write_text(json.dumps({"python": sys.executable}))
     root = Path(__file__).parents[1]
     (package / "source").symlink_to(root, target_is_directory=True)
-    shutil.copyfile(root / "examples/slurm/launch.py", package / "launch.py")
-    template = (root / "examples/slurm/slurm.sbatch.in").read_text()
+    slurm = root / "src/researchrelay/deploy/slurm"
+    shutil.copyfile(slurm / "launch.py", package / "launch.py")
+    template = (slurm / "slurm.sbatch.in").read_text()
     assert '"${LAUNCH_DIR}/launch.py" "$@"' in template
     command = [
         sys.executable,

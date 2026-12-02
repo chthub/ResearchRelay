@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from ...harness.task import RESPONSE_FIELDS
 from ..profile import lookup
 from ..slurm import job_state
 from . import gpu
@@ -649,7 +650,7 @@ def paths_view(run, picks: dict[str, str]) -> dict:
         return _short(_SANDBOX_TMP.sub(r"/tmp/\1box-<instance>", source.replace(root, "run", 1)))
 
     roles = []
-    for name in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
+    for name in RESPONSE_FIELDS:
         rows = [r for r in facts["roles"] if r["role"] == name]
         if not rows:
             continue

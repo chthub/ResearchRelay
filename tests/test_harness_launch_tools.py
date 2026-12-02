@@ -10,20 +10,20 @@ import subprocess
 import sys
 import tarfile
 import time
-import tomllib
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from researchrelay.common import RelayError
-from researchrelay.harness import freeze as package
+from researchrelay.deploy import freeze as package
 from researchrelay.harness import pi_launch
 from researchrelay.harness.cli import dispatch, parser
 from researchrelay.harness.evaluator import EvaluatorRunner
 from researchrelay.harness.task import Task, read_json, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
+SLURM = ROOT / "src/researchrelay/deploy/slurm"
 
 
 def archive_bytes(files: dict[str, bytes]) -> bytes:
@@ -330,7 +330,7 @@ def test_frozen_launcher_validates_wall_budget_before_spawning(tmp_path, monkeyp
 
     spawn = Mock(side_effect=start)
     monkeypatch.setattr(subprocess, "Popen", spawn)
-    launch = runpy.run_path(str(ROOT / "examples/slurm/launch.py"))["main"]
+    launch = runpy.run_path(str(SLURM / "launch.py"))["main"]
     if invalid:
         with pytest.raises(ValueError, match="Runtime seconds"):
             launch()
@@ -345,15 +345,10 @@ def test_frozen_launcher_validates_wall_budget_before_spawning(tmp_path, monkeyp
 def test_freeze_shell_invocation_and_sealing_with_stub_cli(offline_package, monkeypatch, installed):
     root, calls = offline_package
     if installed:
-        wheel = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
         site = root / "site-packages"
-        includes = wheel["targets"]["wheel"]["force-include"]
-        for source, target in includes.items():
-            if source.startswith("examples/slurm/"):
-                destination = site / target
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ROOT / source, destination)
-        monkeypatch.setattr(package, "__file__", str(site / "researchrelay/harness/freeze.py"))
+        deploy = site / "researchrelay/deploy"
+        shutil.copytree(SLURM, deploy / "slurm")
+        monkeypatch.setattr(package, "__file__", str(deploy / "freeze.py"))
         monkeypatch.setattr(pi_launch, "PROJECT", root)
         monkeypatch.setattr(pi_launch, "PACKAGE_ROOT", site / "researchrelay")
     out = root / "package"
@@ -681,7 +676,7 @@ def test_validation_failure_keeps_logs_unsealed(tmp_path, monkeypatch):
         "run",
         lambda cmd, **_: subprocess.CompletedProcess(cmd, 1, "", "failed"),
     )
-    template = read_json(ROOT / "examples/slurm/template.json")
+    template = read_json(SLURM / "template.json")
     checks = package.template_checks(template, {"script": tmp_path / "job.sbatch"})
     with pytest.raises(RelayError, match="not sealed"):
         package.validate(tmp_path, checks)
@@ -692,7 +687,7 @@ def test_validation_failure_keeps_logs_unsealed(tmp_path, monkeypatch):
 
 
 def test_input_texts_snapshot_is_fresh_and_small(tmp_path):
-    from researchrelay.harness.freeze import snapshot_input_texts
+    from researchrelay.deploy.freeze import snapshot_input_texts
 
     materials = tmp_path / "T1"
     (materials / "external").mkdir(parents=True)

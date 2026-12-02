@@ -8,7 +8,8 @@ from pathlib import Path
 
 from researchrelay.agentbox import RestrictedMount
 from researchrelay.harness.gpu import GPUJobs
-from researchrelay.harness.gpu_config import memory_mib, validate_gpu
+from researchrelay.harness.gpu_backends import memory_mib
+from researchrelay.harness.gpu_config import validate_gpu
 
 PROBE = """\
 import os

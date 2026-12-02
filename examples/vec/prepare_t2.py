@@ -9,6 +9,8 @@ from pathlib import Path
 
 from vec_tools.paths import add_root
 
+from researchrelay.harness.task import RESPONSE_FIELDS
+
 DEFAULT_BASELINE_SOURCE = Path(
     "vec-agent/outputs/baselines/t2-linear-quantile-embryo-8608888-rewritten/source"
 )
@@ -222,7 +224,7 @@ def prepare(
                 if research
                 else ""
             )
-            for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer")
+            for role in RESPONSE_FIELDS
         },
         "inputs": {
             "panels": str(t2 / "panel"),

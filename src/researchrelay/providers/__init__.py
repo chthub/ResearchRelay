@@ -50,11 +50,11 @@ def names() -> list[str]:
     return sorted(_REGISTRY)
 
 
-def secret_files() -> Mapping[str, str]:
+def secret_files(config: dict | None = None) -> Mapping[str, str]:
     """Host credential files (path -> label) of every registered provider."""
     result: dict[str, str] = {}
     for provider in _REGISTRY.values():
-        result.update(provider.secret_files())
+        result.update(provider.secret_files(config))
     return result
 
 

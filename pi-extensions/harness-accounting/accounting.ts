@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lazyStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createRequire } from "node:module";
-import type { streamSimple as OpenAIStream } from "@earendil-works/pi-ai/api/openai-completions";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type AccountedStream = NonNullable<Parameters<ExtensionAPI["registerProvider"]>[1]["streamSimple"]>;
@@ -12,16 +11,13 @@ type AccountedStream = NonNullable<Parameters<ExtensionAPI["registerProvider"]>[
  * are hidden inside a delegate and are not invented as additional entries.
  */
 export function installAccounting(
-  pi: ExtensionAPI, instance_id: string, supplied?: typeof OpenAIStream,
-  provider: "glm-local" | "openai-codex" | "deepseek" | "anthropic" = "glm-local",
+  pi: ExtensionAPI, instance_id: string, provider: string, api: string, supplied?: AccountedStream,
   wrapStream?: (stream: AccountedStream) => AccountedStream,
 ): void {
   // Pi bundles map root extension imports, not every pi-ai subpath. Resolve the
   // version-locked, readonly runtime file explicitly with native Node 22 ESM
   // require support; never search the candidate workspace or a host fallback.
-  const api = provider === "openai-codex" ? "openai-codex-responses"
-    : provider === "anthropic" ? "anthropic-messages" : "openai-completions";
-  const delegate: typeof OpenAIStream = supplied ?? createRequire(
+  const delegate: AccountedStream = supplied ?? createRequire(
     "/opt/pi/node_modules/@earendil-works/pi-ai/package.json"
   )(`/opt/pi/node_modules/@earendil-works/pi-ai/dist/api/${api}.js`).streamSimple;
   let sequence = 0;
@@ -53,7 +49,7 @@ export function installAccounting(
         prices: fallback?.cost ?? model.cost, price_source: "runtime_snapshot", usage_source: "provider_result",
       });
     };
-    return lazyStream(model, async () => delegate(model as any, context, options), {
+    return lazyStream(model, async () => delegate(model, context, options), {
       onEvent(event) {
         if (event.type === "done") finish("success", event.message);
         else if (event.type === "error") finish(event.reason === "aborted" ? "aborted" : "failed", event.error);
@@ -64,6 +60,6 @@ export function installAccounting(
       },
     });
   };
-  // A stream-only override preserves the built-in Codex OAuth and model snapshot.
+  // A stream-only override preserves authentication and the model snapshot.
   pi.registerProvider(provider, { api, streamSimple: wrapStream ? wrapStream(stream) : stream });
 }

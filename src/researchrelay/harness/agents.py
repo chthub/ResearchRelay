@@ -33,7 +33,9 @@ from .events import emit
 from .gpu import GPUJobs
 from .gpu_config import TOOLS as GPU_TOOLS
 from .pi_launch import (
+    DEFAULT_TOOLS,
     PACKAGE_ROOT,
+    descriptor_model,
     install_pi_home_extras,
     pi_args,
     read_only_mounts,
@@ -397,7 +399,7 @@ class PiAgents:
         value = {
             "thinking": "high",
             "network": "logged_proxy",
-            "default_tools": ["read", "write", "edit", "bash"],
+            "default_tools": list(DEFAULT_TOOLS),
             "extensions": [],
             "skills": [],
             "web_search_config": None,
@@ -816,12 +818,14 @@ class PiAgents:
                     name = Path(current_candidate).parts[2]
                     lsp_mounts += (RestrictedMount(workspace.parent / name, f"/work/{name}"),)
             install_pi_home_extras(home, writable / "home/.pi/agent", config, lsp_mounts)
+        model = descriptor_model(snapshot, config | {"node_modules": self.node_modules})
         _json(
             host / "role.json",
             {
                 "instance_id": instance,
                 "role": role,
                 **{key: config[key] for key in ("provider", "model")},
+                "api": model.get("api"),
                 **({"gpu_tools": True} if self.gpu is not None and role == "worker" else {}),
             },
         )
@@ -911,10 +915,6 @@ class PiAgents:
                         resource_path("pi-extensions/harness-accounting"),
                         "/opt/harness/harness-accounting",
                     ),
-                    (
-                        resource_path("pi-extensions/research-tools/accounting.ts"),
-                        "/opt/harness/research-tools/accounting.ts",
-                    ),
                     (PACKAGE_ROOT / "netfwd.py", "/opt/harness/netfwd.py"),
                     (PACKAGE_ROOT / "harness/pi_boot.py", "/opt/harness/boot.py"),
                 ),
@@ -929,8 +929,7 @@ class PiAgents:
                 worker_resource_message(
                     sandbox_resources["cpus"],
                     self.config.get("max_workers", 1),
-                    self.gpu.config if self.gpu is not None else None,
-                    local_gpu_cpus=self.gpu.local_cpus if self.gpu is not None else None,
+                    gpu_note=self.gpu.resource_message() if self.gpu is not None else "",
                 )
                 if role == "worker"
                 else ""

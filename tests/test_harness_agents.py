@@ -20,7 +20,7 @@ import pytest
 from researchrelay.common import write_json
 from researchrelay.harness import agents, pi_launch, worker_resources
 from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, AgentError, PiAgents
-from researchrelay.harness.gpu_backends import JobSpec, JobStatus
+from researchrelay.harness.gpu_backends import JobSpec, JobStatus, LocalBackend
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
 from researchrelay.modelrelay import ModelRelay
 from researchrelay.providers import claude, claude_spend, codex, deepseek, glm
@@ -44,7 +44,7 @@ def setup(tmp_path, monkeypatch):
         "pi-extensions/harness-accounting/index.ts",
         "pi-extensions/harness-accounting/gpu.ts",
         "pi-extensions/harness-accounting/questions.ts",
-        "pi-extensions/research-tools/accounting.ts",
+        "pi-extensions/harness-accounting/accounting.ts",
         "pi-extensions/no-detach/index.ts",
     ):
         target = project / relative
@@ -169,16 +169,14 @@ def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
     assert mounts["/opt/harness/harness-accounting"] == str(
         package / "pi-extensions/harness-accounting"
     )
-    assert mounts["/opt/harness/research-tools/accounting.ts"] == str(
-        package / "pi-extensions/research-tools/accounting.ts"
-    )
+    assert (package / "pi-extensions/harness-accounting/accounting.ts").is_file()
+    assert not any("research-tools" in target for target in mounts)
     assert mounts["/opt/relay/ext/no-detach"] == str(package / "pi-extensions/no-detach")
 
 
 @pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs distinct worker and GPU masks")
 def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch):
-    class Backend:
-        poll_seconds = 0.2
+    class Backend(LocalBackend):
         ticks = 0
         jobs: dict[str, JobSpec] = {}
         cancelled: list[str] = []
@@ -205,13 +203,13 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
             self.cancelled.append(handle)
             return JobStatus("cancelled")
 
-    backend = Backend()
-    monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _: backend)
     make, _ = setup
     original_affinity = os.sched_getaffinity(0)
     pool = sorted(original_affinity)[:2]
     try:
         os.sched_setaffinity(0, pool)
+        backend = Backend({})
+        monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _: backend)
         runner = make(
             gpu={
                 "backend": "local",
@@ -1732,12 +1730,17 @@ def test_role_override_and_snapshot_path_are_explicit(setup, tmp_path):
     runner = make()
     snapshot = tmp_path / "worker-models.json"
     snapshot.write_text(
-        json.dumps({"providers": {"openai-codex": {"models": [{"id": "explicit-worker"}]}}})
+        json.dumps({"providers": {"openai-codex": {
+            "api": "openai-codex-responses",
+            "models": [{"id": "explicit-worker", "api": "openai-responses"}],
+        }}})
     )
     runner.config["roles"] = {"worker": {"model": "explicit-worker", "snapshot": str(snapshot)}}
     act(runner, tmp_path / "shared" / "worker")
     private = runner.root / "worker-worker"
-    assert json.loads((private / "host/role.json").read_text())["model"] == "explicit-worker"
+    role = json.loads((private / "host/role.json").read_text())
+    assert role["model"] == "explicit-worker"
+    assert role["api"] == "openai-responses"
     assert json.loads((private / "pi-home/models.json").read_text()) == json.loads(
         snapshot.read_text()
     )

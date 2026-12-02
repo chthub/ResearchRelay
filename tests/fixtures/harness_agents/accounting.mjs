@@ -18,7 +18,7 @@ const pi = {
   appendEntry(customType, data) { entries.push({customType, data}); },
 };
 let budget = {max_calls:2, deadline_ms:Date.now()+60000};
-const model = {provider:'openai-codex',id:'gpt-6.1-sol',api:'openai-codex-responses',
+const model = {provider:'synthetic-provider',id:'gpt-6.1-sol',api:'openai-codex-responses',
   name:'fake',reasoning:true,input:['text'],contextWindow:10000,maxTokens:1000,
   cost:{input:1,output:5,cacheRead:0.05,cacheWrite:1.25,
     tiers:[{inputTokensAbove:272000,input:2,output:7.5,cacheRead:0.1,cacheWrite:2.5}]}};
@@ -39,10 +39,11 @@ const delegate = () => {
   return stream;
 };
 installControl(pi, delegate);
-const config = {instance_id:'planner_one',provider:model.provider,model:model.id};
+const config = {instance_id:'planner_one',provider:model.provider,model:model.id,api:model.api};
 const update = () => commands.get('__harness_ready').handler(JSON.stringify({config, budget}));
 await update();
 assert.equal(attempts,0);
+assert.equal(provider.api, config.api);
 const messages = [
   {role:'system',content:'',sections:{preamble:'old',tools:'tool summary',rules:'tool rules\n- You can inspect PI_* environment variables for current model and session details.\n- Keep every other rule.',
     docs:'Pi documentation',addendum:'role instructions',project_context:'task context',skills:'skills',cwd:'/work'},

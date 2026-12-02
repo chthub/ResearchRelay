@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ...harness.pi_launch import role_config
+from ...harness.task import RESPONSE_FIELDS
 from . import gpu
 from .paths import role_paths
 from .records import read_json, records, role_request, role_request_path, timing
@@ -95,7 +96,7 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
             "lsp_dir",
         )
         config["roles"] = {}
-        for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
+        for role in RESPONSE_FIELDS:
             effective = role_config(runtime, role)
             snapshot = effective.get("snapshot")
             if isinstance(snapshot, str):

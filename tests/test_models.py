@@ -1,8 +1,7 @@
 import pytest
 
-from researchrelay import evidence
 from researchrelay.common import RelayError, load_json, write_json
-from researchrelay.providers import claude, get
+from researchrelay.providers import claude, codex, get
 from researchrelay.providers.codex import snapshot
 from researchrelay.providers.deepseek import CATALOG as DEEPSEEK_CATALOG
 from researchrelay.providers.deepseek import snapshot as snapshot_deepseek
@@ -41,15 +40,16 @@ def test_snapshot_keeps_model_and_override_not_auth(tmp_path, monkeypatch):
     auth = profile / "auth.json"
     access = "synthetic-credential-read-by-scan"
     write_json(auth, {"openai-codex": {"access": access}})
-    monkeypatch.setattr(evidence, "PI_AUTH_FILE", str(auth))
-    monkeypatch.setattr(evidence, "secret_files", lambda _: {})
+    monkeypatch.setenv(codex.AUTH_FILE_ENV, str(auth))
     reads = []
+    read_text = type(auth).read_text
 
-    def read_scan_login(path):
-        reads.append(path)
-        return load_json(path)
+    def read_scan_login(path, *args, **kwargs):
+        if path == auth:
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
 
-    monkeypatch.setattr(evidence, "load_json", read_scan_login)
+    monkeypatch.setattr(type(auth), "read_text", read_scan_login)
     output = tmp_path / "snapshot.json"
     result = snapshot(profile, output)
     assert reads == [auth]

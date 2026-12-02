@@ -692,7 +692,7 @@ def native_backend(tmp_path: Path, monkeypatch):
         (prompts / f"{role}.md").write_text(f"You are {role}")
     for relative in (
         "pi-extensions/harness-accounting/index.ts",
-        "pi-extensions/research-tools/accounting.ts",
+        "pi-extensions/harness-accounting/accounting.ts",
         "pi-extensions/no-detach/index.ts",
     ):
         target = project / relative

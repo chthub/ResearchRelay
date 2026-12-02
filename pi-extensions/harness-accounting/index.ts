@@ -1,12 +1,17 @@
 import { lazyStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { installAccounting } from "../research-tools/accounting.ts";
+import { installAccounting } from "./accounting.ts";
 import { installGpu } from "./gpu.ts";
 import { installQuestions } from "./questions.ts";
 
 export const RESEARCH_AGENT_PREAMBLE = "You are a research agent working in an isolated workspace. You carry out your assigned role by reading files, running commands, editing code and writing files.";
 
 type Budget = { max_calls: number; deadline_ms: number; shared?: boolean };
+type RoleConfig = {
+  instance_id: string; provider: string; model: string; role?: string; gpu_tools?: boolean;
+  api: string | null;
+};
+type Delegate = Parameters<typeof installAccounting>[4];
 
 /** Native provider accounting with a pre-entry limit.
  * Batch workers use private quotas; rolling roles ask the host before each
@@ -15,11 +20,9 @@ type Budget = { max_calls: number; deadline_ms: number; shared?: boolean };
  */
 export function install(
   pi: ExtensionAPI,
-  config: {
-    instance_id: string; provider: NonNullable<Parameters<typeof installAccounting>[3]>; model: string; role?: string; gpu_tools?: boolean;
-  },
+  config: RoleConfig & { api: string },
   readBudget: () => Budget,
-  delegate?: Parameters<typeof installAccounting>[2],
+  delegate?: Delegate,
 ) {
   let used = 0, sequence = 0;
   const pending = new Map<string, (granted: boolean) => void>();
@@ -37,7 +40,7 @@ export function install(
     pi.appendEntry("harness_budget_exhausted", { instance_id: config.instance_id });
     throw Error("Harness provider budget or deadline exhausted");
   }
-  installAccounting(pi, config.instance_id, delegate, config.provider, (stream) =>
+  installAccounting(pi, config.instance_id, config.provider, config.api, delegate, (stream) =>
     (model, context, options) => {
       const budget = readBudget();
       if (Date.now() >= budget.deadline_ms || used >= budget.max_calls) exhausted();
@@ -74,18 +77,21 @@ export function install(
   }));
 }
 
-export function installControl(pi: ExtensionAPI, delegate?: Parameters<typeof installAccounting>[2]) {
-  let config: Parameters<typeof install>[1] | undefined;
+export function installControl(pi: ExtensionAPI, delegate?: Delegate) {
+  let config: RoleConfig | undefined;
   let budget: Budget = { max_calls: 0, deadline_ms: 0 };
   pi.registerCommand("__harness_ready", {
     description: "Host-only harness initialization/budget update; no model request.",
-    handler: async (args) => {
-      const control = JSON.parse(args) as { config?: Parameters<typeof install>[1]; budget: Budget };
+    handler: async (args, ctx) => {
+      const control = JSON.parse(args) as { config?: RoleConfig; budget: Budget };
       budget = control.budget;
       if (!config) {
         if (!control.config) throw Error("Harness initialization requires role config");
+        // Sparse descriptors can inherit the API from Pi's model catalog.
+        const api = control.config.api ?? ctx.model?.api;
+        if (!api) throw Error("Harness initialization requires a model API");
+        install(pi, { ...control.config, api }, () => budget, delegate);
         config = control.config;
-        install(pi, config, () => budget, delegate);
       }
       // Do not persist the private control payload or add a model-facing message.
       pi.appendEntry("harness_ready", { instance_id: config.instance_id });
