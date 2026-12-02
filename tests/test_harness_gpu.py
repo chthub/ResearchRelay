@@ -398,12 +398,16 @@ def fake_slurm(tmp_path, monkeypatch):
     calls = tmp_path / "commands.jsonl"
     script = tmp_path / "fake_scheduler"
     script.write_text(f"""#!{sys.executable}
-import json, sys
+import json, sys, time
 from pathlib import Path
 name = Path(sys.argv[0]).name
 with Path({str(calls)!r}).open('a') as stream:
     stream.write(json.dumps([name, *sys.argv[1:]]) + '\\n')
-value = json.loads(Path({str(state)!r}).read_text()).get(name, [0, ''])
+settings = json.loads(Path({str(state)!r}).read_text())
+by_name = any(arg.startswith('--name=') for arg in sys.argv[1:])
+value = settings.get(name + '_name' if by_name else name, settings.get(name, [0, '']))
+if len(value) > 2:
+    time.sleep(value[2])
 print(value[1], file=sys.stderr if value[0] else sys.stdout, end='')
 sys.exit(value[0])
 """)
@@ -477,8 +481,116 @@ def test_slurm_fake_cli_submission_status_failures_timeout_cancel_and_lost(tmp_p
     )
     with pytest.raises(RelayError, match="sbatch: invalid account"):
         backend.submit(spec)
+    assert json.loads(calls.read_text().splitlines()[-1])[0] == "sbatch"
     with pytest.raises(RelayError, match="squeue: controller unavailable"):
         backend.poll(["41"])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("reply", [[0, "41", 10], [0, "garbled"], [1, ""]])
+def test_slurm_adopts_job_after_lost_submission_reply(tmp_path, fake_slurm, monkeypatch, reply):
+    state, calls = fake_slurm
+    workspace = workspace_at(tmp_path)
+    state.write_text(
+        json.dumps(
+            {"sbatch": reply, "squeue_name": [0, "41\n"], "squeue": [0, "41|RUNNING|Unknown\n"]}
+        )
+    )
+    run = subprocess.run
+
+    def run_cli(argv, **kwargs):
+        if argv[0] == "sbatch" and reply[-1] == 10:
+            kwargs["timeout"] = 0.25
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_cli)
+    backend = SlurmBackend(SLURM)
+    backend.poll_seconds = 0.02
+    manager = GPUJobs(tmp_path, GPU, Path(sys.prefix), backend=backend)
+    try:
+        identifier = manager.submit(
+            1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 3}
+        )["job_id"]
+        await_state(manager, 1, identifier, "running")
+        record = json.loads((manager.root / identifier / "record.json").read_text())
+        assert record["backend_handle"] == "41"
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        assert [cmd[0] for cmd in commands].count("sbatch") == 1
+        assert f"--name={tmp_path.name[:48]}-exp1-{identifier}" in commands[1]
+    finally:
+        state.write_text(json.dumps({"sacct": [0, "41|CANCELLED|0:0|Unknown|Unknown\n"]}))
+        manager.close()
+
+
+@pytest.mark.integration
+def test_slurm_lookup_failure_keeps_submission_unknown_and_blocks_retry(
+    tmp_path, fake_slurm
+):
+    state, calls = fake_slurm
+    state.write_text(json.dumps({"sbatch": [0, ""], "squeue": [1, "controller unavailable"]}))
+    recovered = json.dumps(
+        {"sacct_name": [0, "41\n"], "sacct": [0, "41|COMPLETED|0:0|Unknown|Unknown\n"]}
+    )
+    workspace = workspace_at(tmp_path)
+    backend = SlurmBackend(SLURM)
+    backend.poll_seconds = 0.02
+    manager = GPUJobs(
+        tmp_path, GPU | {"max_running_jobs_per_experiment": None}, Path(sys.prefix), backend=backend
+    )
+    request = {"interpreter": "python", "script": "script.py", "minutes": 3}
+    try:
+        identifier = manager.submit(1, workspace, (), request)["job_id"]
+        assert "unknown" in await_state(manager, 1, identifier, "unknown")["message"]
+        with pytest.raises(RelayError, match="unknown Slurm submission"):
+            manager.submit(1, workspace, (), request)
+        with pytest.raises(RelayError, match="max_gpu_hours"):
+            manager.submit(2, workspace_at(tmp_path, 2), (), request)
+        with pytest.raises(RelayError, match="Could not confirm GPU job cancellation"):
+            manager.cancel(1, {"job_id": identifier})
+        assert manager.jobs[identifier]["backend_handle"] is None
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        assert [cmd[0] for cmd in commands].count("sbatch") == 1
+        assert "scancel" not in [cmd[0] for cmd in commands]
+        state.write_text(recovered)
+        await_state(manager, 1, identifier, "succeeded")
+        assert manager.jobs[identifier]["backend_handle"] == "41"
+    finally:
+        state.write_text(recovered)
+        manager.close()
+
+
+@pytest.mark.integration
+def test_slurm_resume_reconciles_queued_job_without_handle(managed, tmp_path, fake_slurm):
+    original, workspace, fake = managed
+    identifier = original.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    fake.states[identifier] = JobStatus("running")
+    await_state(original, 1, identifier, "running")
+    record = original.root / identifier / "record.json"
+    old_job = json.loads(record.read_text())
+    record.write_text(json.dumps(old_job | {"state": "queued", "backend_handle": None}))
+    new_run = tmp_path / "continuation"
+    workspace_at(new_run)
+    state, calls = fake_slurm
+    state.write_text(
+        json.dumps({"sacct_name": [0, "41\n"], "sacct": [0, "41|COMPLETED|0:0|Unknown|Unknown\n"]})
+    )
+    backend = SlurmBackend(SLURM)
+    backend.poll_seconds = 0.02
+    manager = GPUJobs(new_run, GPU, Path(sys.prefix), backend=backend)
+    try:
+        manager.restore(tmp_path)
+        status = await_state(manager, 1, identifier, "succeeded")
+        assert "previous_workspace" in status
+        assert manager.jobs[identifier]["backend_handle"] == "41"
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        name_arg = f"--name={fake.specs[identifier].name}"
+        assert [(cmd[0], name_arg in cmd) for cmd in commands] == [
+            ("squeue", True), ("sacct", True), ("squeue", False), ("sacct", False)
+        ]
+    finally:
+        manager.close()
 
 
 ASSIGNED_UUID = "GPU-f3fb233b-8bbf-e4f0-4b0b-bc8510c8ebd7"

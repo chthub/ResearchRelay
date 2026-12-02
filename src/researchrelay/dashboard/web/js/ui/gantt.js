@@ -64,7 +64,7 @@ const gpuAsk = j => [j.gpus != null ? plural(j.gpus, "GPU") : "", j.minutes != n
 function gpuParts(jobs, g, ended, x) {
   const clamp = v => Math.min(g.hi, Math.max(g.lo, v)), free = [];
   const marks = jobs.filter(j => j.submitted != null).map(j => {
-    const active = j.state === "queued" || j.state === "running";
+    const active = ["queued", "running", "unknown"].includes(j.state);
     const a = clamp(j.submitted), b = clamp(Math.max(j.submitted, active ? (ended ? g.hi : g.now) : j.ended ?? j.started ?? j.submitted));
     const r = j.started != null && j.state !== "queued" ? Math.min(b, clamp(Math.max(j.submitted, j.started))) : null;
     let line = free.findIndex(end => end <= a);

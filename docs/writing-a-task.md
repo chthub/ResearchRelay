@@ -217,7 +217,8 @@ to deliver predictions or trained artifacts.
 - **Required for either backend:** `max_gpus_per_job` and `max_minutes_per_job`
   cap the GPU count and runtime of each job.
 - **Optional:** Omit any of these keys to leave that cap unset.
-  - `max_running_jobs_per_experiment` limits unfinished jobs (queued or running).
+  - `max_running_jobs_per_experiment` limits unfinished jobs (queued, running or
+    awaiting confirmation of submission).
   - `max_jobs_per_experiment` limits admitted jobs, including failed and cancelled
     jobs, across all repairs. Both per-experiment caps carry across resume.
   - `max_gpu_hours` caps GPU time across the run. An unfinished job reserves its GPU
@@ -231,7 +232,10 @@ to deliver predictions or trained artifacts.
 - With `slurm`, use shared storage for the run, public inputs, harness installation and
   `runtime_env`. Set the account, partition and GPU type in the runtime file. Review
   these settings and the GPU limits in `prepare` before approving the run. Neither
-  `check` nor `prepare` contacts the scheduler.
+  `check` nor `prepare` contacts the scheduler. If the submission reply is lost,
+  the harness looks up the original job by name. While it reports `unknown`, the job
+  keeps its reservation and the experiment cannot submit another GPU job; use
+  `gpu_status` to check the original job.
 - For one machine with GPUs, set `"backend": "local"` and use
   `"local": {"cpus_per_gpu": 4, "memory_per_gpu": "16G"}` in place of `slurm`.
   The local queue assigns GPUs within one run and respects an existing

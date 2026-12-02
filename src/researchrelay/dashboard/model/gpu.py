@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-ACTIVE = {"queued", "running"}
+ACTIVE = {"queued", "running", "unknown"}
 # Ended without a usable result; a cancelled job is counted on its own.
 FAILED = {"failed", "timed_out", "lost"}
 STATES = ACTIVE | FAILED | {"succeeded", "cancelled"}
@@ -64,12 +64,12 @@ def collect(paths: list[Path], trail: list[dict]) -> list[dict]:
             job["experiment"] = event.get("experiment")
         if job["submitted"] is None:
             job["submitted"] = at
-        if state not in STATES or state == "queued":
+        if state not in STATES:
             continue  # submitted, reattached, cancel_failed: the state is unchanged
         job.update(state=state, exit_code=event.get("exit_code"), message=event.get("message"))
         if state == "running":
             job["started"] = job["started"] or at
-        else:
+        elif state not in ACTIVE:
             job["ended"] = at
     # The record carries the scheduler's own start and end, which polling only approximates.
     # A continued run copies its source's records, so the last directory wins.
@@ -122,5 +122,5 @@ def totals(rows: list[dict]) -> dict | None:
         "failed": sum(r["state"] in FAILED for r in rows),
         "cancelled": sum(r["state"] == "cancelled" for r in rows),
         "running": sum(r["state"] == "running" for r in rows),
-        "queued": sum(r["state"] == "queued" for r in rows),
+        "queued": sum(r["state"] in {"queued", "unknown"} for r in rows),
     }
