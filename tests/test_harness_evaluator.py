@@ -85,10 +85,10 @@ def test_real_generate_score_deliver_private_isolation(
 
     monkeypatch.setattr(instance, "_run", observe)
     try:
-        evaluation = instance.evaluate(candidate)
+        evaluation = instance.evaluate(candidate, experiment=0)
         assert evaluation == Evaluation(True, 3.0, True, {"observed": 3}, "fixture score")
         destination = tmp_path / "delivery"
-        materials = instance.deliver(candidate, destination)
+        materials = instance.deliver(candidate, destination, experiment=0)
         assert materials == {"generation_request": root / "execution_3/request"}
         request = json.loads((materials["generation_request"] / "request.json").read_text())
         assert request["phase"] == "delivery" and "private_inputs" not in request
@@ -116,7 +116,7 @@ def test_run_path_can_include_a_symlink(setup, tmp_path: Path):
     alias.symlink_to(tmp_path, target_is_directory=True)
     instance = runner(task, alias / root.name)
     try:
-        assert instance.evaluate(alias / candidate.name).score == 3
+        assert instance.evaluate(alias / candidate.name, experiment=0).score == 3
     finally:
         instance.close()
 
@@ -132,12 +132,12 @@ def test_direct_score_and_valid_goal_unmet_delivery(setup, tmp_path: Path):
     task.evaluator.private_inputs["truth"].write_text("99")
     instance = runner(task, root)
     try:
-        result = instance.evaluate(candidate)
+        result = instance.evaluate(candidate, experiment=0)
         assert result.valid and not result.passed
         destination = tmp_path / "delivery"
         destination.mkdir()
         source_inode = (candidate / "value.txt").stat().st_ino
-        assert instance.deliver(candidate, destination) == {}
+        assert instance.deliver(candidate, destination, experiment=0) == {}
         assert (destination / "value.txt").read_text() == "3"
         assert (candidate / "value.txt").stat().st_ino == source_inode
         assert (destination / "value.txt").stat().st_ino != source_inode
@@ -152,13 +152,13 @@ def test_generate_failure_is_invalid_and_next_attempt_can_succeed(setup):
     task.evaluator.parameters["failure"] = "generate"
     instance = runner(task, root)
     try:
-        result = instance.evaluate(candidate)
+        result = instance.evaluate(candidate, experiment=0)
         assert not result.valid and result.score is None
         assert "exit=9" in result.feedback
         assert "generate candidate exploded" in result.feedback
         assert instance._sequence == 1
         task.evaluator.parameters.pop("failure")
-        assert instance.evaluate(candidate).valid
+        assert instance.evaluate(candidate, experiment=0).valid
     finally:
         instance.close()
 
@@ -169,7 +169,7 @@ def test_generation_deadline_closes_namespace_and_returns_invalid(setup):
     task.evaluator.parameters["sleep"] = "generate"
     instance = runner(task, root, seconds=0.8)
     try:
-        result = instance.evaluate(candidate)
+        result = instance.evaluate(candidate, experiment=0)
         assert not result.valid and "deadline" in result.feedback
         assert instance._sequence == 1
         handle = instance._registry.handles_snapshot()[0]
@@ -187,7 +187,7 @@ def test_scoring_failure_raises(setup, failure: str):
     instance = runner(task, root)
     try:
         with pytest.raises(RelayError):
-            instance.evaluate(candidate)
+            instance.evaluate(candidate, experiment=0)
         events = (root.parent / "events.jsonl").read_text()
         assert ("scoring_result_invalid" in events) is (failure != "score_failure")
     finally:
@@ -201,10 +201,10 @@ def test_finalize_failure_never_delivers(setup, tmp_path: Path, failure: str):
     task.evaluator.parameters[failure] = "finalize" if failure == "failure" else True
     instance = runner(task, root)
     try:
-        assert instance.evaluate(candidate).valid
+        assert instance.evaluate(candidate, experiment=0).valid
         error = RelayError if failure == "failure" else _DeliveryOutputFailure
         with pytest.raises(error):
-            instance.deliver(candidate, tmp_path / "delivery")
+            instance.deliver(candidate, tmp_path / "delivery", experiment=0)
         assert not (tmp_path / "delivery").exists()
     finally:
         instance.close()
@@ -216,8 +216,8 @@ def test_delivery_inputs_override_development_inputs(setup, tmp_path: Path):
     task.evaluator.delivery_inputs["data"] = task.evaluator.delivery_inputs["extra"]
     instance = runner(task, root)
     try:
-        assert instance.evaluate(candidate).valid
-        instance.deliver(candidate, tmp_path / "delivery")
+        assert instance.evaluate(candidate, experiment=0).valid
+        instance.deliver(candidate, tmp_path / "delivery", experiment=0)
         assert (tmp_path / "delivery/nested/delivered.txt").read_text() == "14"
     finally:
         instance.close()
@@ -233,7 +233,7 @@ def test_no_bwrap_is_infrastructure_error_not_invalid(setup, monkeypatch):
     instance = runner(task, root)
     try:
         with pytest.raises(RelayError, match="bwrap"):
-            instance.evaluate(candidate)
+            instance.evaluate(candidate, experiment=0)
         assert not (candidate / "forbidden.txt").exists()
     finally:
         instance.close()
@@ -245,7 +245,7 @@ def test_background_children_closed_before_scoring(setup):
     task.evaluator.parameters["background"] = "generate"
     instance = runner(task, root)
     try:
-        assert instance.evaluate(candidate).valid
+        assert instance.evaluate(candidate, experiment=0).valid
         generation = instance._registry.handles_snapshot()[0]
         assert generation.closure is not None
         assert not live_namespace_members(generation.namespace_inode)
@@ -278,7 +278,7 @@ def test_missing_candidate_is_invalid_without_execution(setup):
     (candidate / "value.txt").unlink()
     instance = runner(task, root)
     try:
-        result = instance.evaluate(candidate)
+        result = instance.evaluate(candidate, experiment=0)
         assert not result.valid and "value.txt" in result.feedback
         assert instance._sequence == 0
     finally:
@@ -290,9 +290,9 @@ def test_evaluator_runner_must_be_open(setup, tmp_path: Path):
     instance = runner(task, root)
     instance.close()
     with pytest.raises(RelayError, match="closed"):
-        instance.evaluate(candidate)
+        instance.evaluate(candidate, experiment=0)
     with pytest.raises(RelayError, match="closed"):
-        instance.deliver(candidate, tmp_path / "delivery")
+        instance.deliver(candidate, tmp_path / "delivery", experiment=0)
 
 
 def test_nonempty_root_is_rejected(tmp_path: Path, setup):

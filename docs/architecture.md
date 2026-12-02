@@ -258,8 +258,11 @@ experiment's worker and reviewer keep their own sessions across repair rounds. E
 only its own directory from `sessions/worker_reviewerN-worker/` or
 `sessions/worker_reviewerN-reviewer/` at `/pi/shared-sessions`. Resume copies the sessions
 into the new run except for experiments restarting with empty workspaces (`resume.Resume.copy_to`).
-A response with missing or invalid fields or missing files gets one format correction in the same
-session, separate from formal repairs.
+The engine supplies the role message, required fields, response validator, and experiment
+number for each turn. The runner renders the message with the live session facts and gives
+a response with missing or invalid fields or missing files one format correction in the
+same session, separate from formal repairs. The evaluator also receives the experiment
+number explicitly; the supplied baseline is experiment 0.
 
 The `harness-accounting` Pi extension also rewrites the generic Pi system-prompt preamble
 for research roles, through a request hook. The rewrite is deterministic and leaves Pi's

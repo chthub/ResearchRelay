@@ -907,9 +907,9 @@ def test_final_program_checks_output_even_after_system_exit_zero(data, tmp_path,
     try:
         if bad_genes:
             with pytest.raises(RelayError, match="Final prediction differs"):
-                runner._run(command, candidate, phase="delivery")
+                runner._run(command, candidate, experiment=0, phase="delivery")
         else:
-            output = runner._run(command, candidate, phase="delivery")
+            output = runner._run(command, candidate, experiment=0, phase="delivery")
             assert (output / "r1.h5ad").is_file()
     finally:
         runner.close()
@@ -950,7 +950,7 @@ def test_multifile_baseline_reuse_through_ordinary_evaluator(data, tmp_path):
         deadline=time.monotonic() + 60,
     )
     try:
-        result = runner.evaluate(candidate)
+        result = runner.evaluate(candidate, experiment=0)
     finally:
         runner.close()
     assert result.valid and result.metrics["reused_baseline"]
@@ -984,7 +984,7 @@ def test_hundred_rows_through_ordinary_evaluator(module, data, tmp_path):
         deadline=time.monotonic() + 60,
     )
     try:
-        result = runner.evaluate(data["candidate"])
+        result = runner.evaluate(data["candidate"], experiment=0)
     finally:
         runner.close()
     assert result.valid
@@ -1013,7 +1013,7 @@ def test_hundred_rows_through_ordinary_evaluator(module, data, tmp_path):
         deadline=time.monotonic() + 60,
     )
     try:
-        serial = serial_runner.evaluate(data["candidate"])
+        serial = serial_runner.evaluate(data["candidate"], experiment=0)
     finally:
         serial_runner.close()
     assert serial == result

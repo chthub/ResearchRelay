@@ -453,7 +453,7 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package, exec
                 deadline=time.monotonic() + 10,
             )
             try:
-                assert runner.evaluate(loaded.baseline).score == 1
+                assert runner.evaluate(loaded.baseline, experiment=0).score == 1
             finally:
                 runner.close()
     finally:

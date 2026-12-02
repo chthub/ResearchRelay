@@ -29,7 +29,7 @@ from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
 from ..providers.base import ProviderRun, RecoveryError
 from ..runtime.providers import ProviderResources, provider_runtime
-from .evaluator import EvaluatorRunner, check_outputs
+from .evaluator import EvaluatorRunner
 from .events import emit
 from .gpu import GPUJobs
 from .gpu_config import TOOLS as GPU_TOOLS
@@ -45,8 +45,6 @@ from .pi_launch import (
 )
 from .requests import HOST_FIELDS, append_request, read_response, response_path
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
-from .task import RESPONSE_FIELDS as REQUIRED
-from .task import parse_experiments, selected_result, validate_review, validate_worker_response
 from .worker_resources import worker_resource_message
 
 
@@ -118,6 +116,7 @@ class _Session:
     reservation: _Reservation
     provider: ProviderResources
     provider_run: ProviderRun
+    experiment: int | None
     interrupted: bool = False
     closing: threading.Lock = field(default_factory=threading.Lock)
     disposed: bool = False
@@ -208,7 +207,7 @@ class PiAgents:
                         role=session.role,
                         instance=session.private.name,
                         instance_id=session.handle.context.instance_id,
-                        experiment=self._experiment(session),
+                        experiment=session.experiment,
                     )
                     if (
                         event["killed"]
@@ -234,13 +233,6 @@ class PiAgents:
                 elif self._evaluator is not None:
                     fields.update(self._evaluator.memory_event(event) or {})
                 emit(self.root.parent, "memory_guard", **event, **fields, delivered=delivered)
-
-    @staticmethod
-    def _experiment(session: _Session):
-        return session.request.get(
-            "number",
-            session.request.get("experiment", session.request.get("selection", {}).get("number")),
-        )
 
     @property
     def model_calls(self) -> int:
@@ -312,7 +304,9 @@ class PiAgents:
 
     def _claim(self, role: str, deadline: float) -> _Reservation:
         with self._condition:
-            if self._closed or role not in REQUIRED:
+            if self._closed or role not in {
+                "planner", "worker", "experiment_reviewer", "finish_reviewer"
+            }:
                 raise AgentError("Closed runner or unknown role")
             current = getattr(self._local, "reservation", None)
             if current is not None:
@@ -493,12 +487,7 @@ class PiAgents:
                             role=session.role,
                             instance=session.private.name,
                             instance_id=session.handle.context.instance_id,
-                            experiment=session.request.get(
-                                "number",
-                                session.request.get(
-                                    "experiment", session.request.get("selection", {}).get("number")
-                                ),
-                            ),
+                            experiment=session.experiment,
                             call_id=session.current_call_id,
                             provider=message.get("provider"),
                             model=message.get("model"),
@@ -526,12 +515,7 @@ class PiAgents:
                     "model_request",
                     role=session.role,
                     instance=session.private.name,
-                    experiment=session.request.get(
-                        "number",
-                        session.request.get(
-                            "experiment", session.request.get("selection", {}).get("number")
-                        ),
-                    ),
+                    experiment=session.experiment,
                     data=data,
                     provider=data.get("provider"),
                     model=data.get("model"),
@@ -576,7 +560,7 @@ class PiAgents:
         assert self.gpu is not None
         reply = {"call_id": request["call_id"]}
         try:
-            experiment = self._experiment(session)
+            experiment = session.experiment
             args = request.get("args")
             if type(experiment) is not int or not isinstance(args, dict):
                 raise RelayError("GPU tools require an assigned experiment and object arguments")
@@ -664,7 +648,7 @@ class PiAgents:
                 "host_message",
                 role=session.role,
                 instance=session.private.name,
-                experiment=self._experiment(session),
+                experiment=session.experiment,
                 command=command,
                 message=command.get("message"),
                 request=session.request_delta,
@@ -718,6 +702,7 @@ class PiAgents:
         reservation: _Reservation,
         *,
         mode: str,
+        experiment: int | None,
         current_candidate: str | None = None,
     ) -> _Session:
         config = self._config(role)
@@ -927,6 +912,7 @@ class PiAgents:
                 reservation,
                 resources,
                 provider_run,
+                experiment,
                 interrupted=interrupted,
                 worker_resources=worker_resources,
             )
@@ -976,6 +962,7 @@ class PiAgents:
             deadline,
             previous.reservation,
             mode=previous.request.get("mode", previous.role),
+            experiment=previous.experiment,
             current_candidate=previous.request.get("current_candidate"),
         )
         try:
@@ -1059,16 +1046,18 @@ class PiAgents:
         materials: dict[str, Path],
         workspace: Path,
         deadline: float,
+        experiment: int | None,
+        message: Callable[[bool, bool, str, bool], str],
+        required: list[str],
+        validate: Callable[[dict], None],
+        correction: Callable[[Exception, list[str]], str],
         on_question: Callable[[str], str] | None = None,
     ) -> dict:
         effective = min(self.deadline, deadline)
         if time.monotonic() >= effective:
             raise AgentError("Role deadline exceeded")
         scoped = getattr(self._local, "reservation", None) is not None
-        pending_workers = len(request.get("running_experiments", [])) + len(
-            request.get("queued_experiments", [])
-        )
-        experiment = request.get("number") if role == "worker" else None
+        worker_experiment = experiment if role == "worker" else None
         worker_submitted = False
         reservation = self._claim(role, effective)
         try:
@@ -1090,8 +1079,8 @@ class PiAgents:
             if role == "worker":
                 (workspace / "output").mkdir(exist_ok=True)
             mounts = self._mounts(inputs, materials)
-            if self.gpu is not None and type(experiment) is int:
-                mounts += self.gpu.recovery_mounts(experiment)
+            if self.gpu is not None and type(worker_experiment) is int:
+                mounts += self.gpu.recovery_mounts(worker_experiment)
             signature = (str(workspace), tuple((str(m.source), m.target) for m in mounts))
             resume_worker = (
                 role == "worker"
@@ -1119,6 +1108,7 @@ class PiAgents:
                     signature,
                     effective,
                     reservation,
+                    experiment=experiment,
                     current_candidate=request.get("current_candidate"),
                     mode=request.get(
                         "mode",
@@ -1150,6 +1140,7 @@ class PiAgents:
                     },
                 )
                 session.request = request
+                session.experiment = experiment
                 session.request_delta, session.request_line = delta, line
                 emit(
                     self.root.parent,
@@ -1162,133 +1153,10 @@ class PiAgents:
                 )
                 session.prompt = (session.host / "prompt.md").read_text()
                 self._prepare_session(session, effective)
-                required = request.get("response_required", REQUIRED[role])
-                opening = (
-                    ""
-                    if session.interrupted
-                    else f"You are the {role}. Perform only this role, not the other roles "
-                    "described in the task. "
+                prompt = message(
+                    session.interrupted, resume_worker, session.worker_resources,
+                    self.gpu is not None,
                 )
-                writable = inside_response.rsplit("/", 1)[0]
-                readonly = "All" if role == "experiment_reviewer" else "Other"
-                message = (
-                    opening + "Apply field updates from /materials/host/request.jsonl in order. "
-                    "Follow task.instructions and task.role_instruction for your role. "
-                    f"Your writable directory is {writable}. "
-                    f"{readonly} /work directories are read-only. "
-                    f"Write the final JSON object to {request['response_path']}. "
-                    "Required response fields: " + json.dumps(required)
-                )
-                if role == "worker":
-                    message += (
-                        " Reviewers inspect your saved check outputs and source without "
-                        "executing candidate code. Keep check scripts self-contained: do not read "
-                        "/materials/host/request.jsonl or your other private paths, which hold "
-                        "different content or do not exist in other sandboxes; copy the values "
-                        "they need into files in your writable directory."
-                        " Put check scripts and results in checks/ under your writable directory, "
-                        "outside output/. Keep task deliverables under output/."
-                    )
-                if role == "planner" and request.get("mode") == "answer_question":
-                    message = (
-                        f"Experiment {request['experiment']}'s worker has asked one question. "
-                        "Read /materials/host/request.jsonl for its assignment and question. "
-                        "Answer only this current question; your complete answer will be returned "
-                        "to that specific worker as its ask_planner tool result. "
-                        'Do not submit experiments. Write {"answer": "your full reply"} '
-                        f"to {request['response_path']}. "
-                    )
-                elif role == "planner":
-                    completed = request.get("completed_experiments", [])
-                    if completed:
-                        lines = []
-                        for item in completed:
-                            number = item["number"]
-                            lines.append(
-                                f"Experiment {number} has finished execution, evaluation and "
-                                f"review. Evaluation: {item['evaluation_path']}. "
-                                f"Implementation: {item.get('implementation') or 'missing'}."
-                            )
-                            if item.get("retries_exhausted"):
-                                lines.append("Its review still has unresolved repair findings.")
-                        lines.append(
-                            "Read /materials/host/request.jsonl for the reviews "
-                            "and results in completed_experiments, "
-                            f"then write your decision to {request['response_path']}."
-                        )
-                        message = "\n".join(lines)
-                if role == "experiment_reviewer":
-                    message = (
-                        "RESULT REVIEW ONLY, after worker execution and evaluation. "
-                        "Inspect request.current_candidate in the read-only experiment directory. "
-                        + message
-                    )
-                    if request.get("incremental"):
-                        message += (
-                            " This is an incremental review of the same assumption. "
-                            "Check prior_findings, the repaired files in the same folder and the "
-                            "new evaluation. Keep earlier approvals for unaffected parts; "
-                            "report unresolved findings or new defects caused by these changes."
-                        )
-                if role == "finish_reviewer":
-                    if request.get("repair_round", 0):
-                        message = (
-                            "A new delivery is ready after the previous implementation repair. "
-                            "Recheck prior_findings against request.selection.candidate and "
-                            "/materials/delivery using /materials/host/request.jsonl "
-                            "with field updates applied in order. "
-                            "Keep conclusions for unaffected parts. "
-                        )
-                    else:
-                        message = (
-                            "The selected candidate's delivery is ready for final review. "
-                            "Read /materials/host/request.jsonl, "
-                            "request.selection.candidate and "
-                            "/materials/delivery. "
-                        )
-                    message += (
-                        "Use the host's delivery_execution facts and generation materials when "
-                        f"checking the delivery phase. Write {request['response_path']} "
-                        "with verdict, "
-                        "feedback and a separate boolean goal_met."
-                    )
-                if role == "worker":
-                    message += (
-                        ". Implement request.instruction and create every task.outputs file under "
-                        "request.output_directory before responding; "
-                        "do not submit planner experiments."
-                    )
-                if role == "worker" and request.get("repair") and resume_worker:
-                    message = (
-                        f"Address the review findings in {request['workspace']}/review.json: "
-                        f"{request['repair'].get('feedback', '')}\n"
-                        f"The evaluation is at {request['evaluation_path']}; "
-                        "read request.evaluation from "
-                        "/materials/host/request.jsonl for the previous result. "
-                        f"Fix the implementation in the same {request['output_directory']} "
-                        "without changing the hypothesis. "
-                        f"When finished, write {request['response_path']} in the original "
-                        'response format: {"summary":"changed files, checks actually performed, '
-                        'unresolved assumptions"}.'
-                    )
-                if session.interrupted:
-                    if self.gpu is not None and role == "worker":
-                        message = (
-                            "The run was interrupted. Background shell commands were terminated. "
-                            "Use gpu_status to check any GPU jobs from this experiment. Check your "
-                            "files for completeness before continuing the assignment.\n\n" + message
-                        )
-                    else:
-                        message = (
-                            "The job was interrupted, and all background commands running at "
-                            "the time were terminated; their results will not arrive. Check the "
-                            "existing files in your working directory for completeness, then "
-                            "continue the current "
-                            "assignment.\n\n" + message
-                        )
-                # A repair that reopens the worker's original session already has these facts.
-                if session.worker_resources and not (request.get("repair") and resume_worker):
-                    message += "\n\n" + session.worker_resources
                 retries: set[str] = set()
                 for attempt in range(2):
                     while True:
@@ -1297,14 +1165,14 @@ class PiAgents:
                             restart_note = note
                         session.last_provider_error = None
                         self._command(
-                            session, {"type": "prompt", "message": (restart_note or "") + message},
+                            session, {"type": "prompt", "message": (restart_note or "") + prompt},
                             effective, settle=True,
                         )
                         fields = {
                             "role": role,
                             "instance": session.private.name,
                             "instance_id": session.handle.context.instance_id,
-                            "experiment": self._experiment(session),
+                            "experiment": session.experiment,
                         }
                         try:
                             restart = session.provider_run.after_prompt(
@@ -1326,43 +1194,7 @@ class PiAgents:
                         restart_note = restart.note
                     try:
                         value = read_response(response)
-                        if role == "worker":
-                            outputs = request.get("task", {}).get("outputs", [])
-                            if outputs:
-                                check_outputs(workspace / "output", tuple(outputs))
-                        missing = [key for key in required if key not in value]
-                        if missing:
-                            raise ValueError(
-                                "Response is missing required fields: " + ", ".join(missing)
-                            )
-                        if role == "planner":
-                            if request.get("mode") == "answer_question":
-                                if (
-                                    not isinstance(value.get("answer"), str)
-                                    or not value["answer"].strip()
-                                ):
-                                    raise ValueError("Planner must write a nonempty answer")
-                            else:
-                                if (
-                                    not parse_experiments(
-                                        value,
-                                        request.get("remaining_candidates"),
-                                        submitted={
-                                            item["number"] for item in request.get("history", [])
-                                        },
-                                        allow_empty=bool(pending_workers),
-                                    )
-                                    and value["stop"]
-                                    and not pending_workers
-                                    and "history" in request
-                                ):
-                                    selected_result(
-                                        value, request.get("baseline"), request.get("history", [])
-                                    )
-                        elif role == "worker":
-                            validate_worker_response(value)
-                        else:
-                            validate_review(value, finish=role == "finish_reviewer")
+                        validate(value)
                     except (OSError, ValueError, RelayError) as error:
                         if attempt:
                             raise AgentError(
@@ -1373,40 +1205,19 @@ class PiAgents:
                                     else ""
                                 )
                             ) from error
-                        assignment = (
-                            f"planner answer to experiment {request['experiment']}'s worker"
-                            if request.get("mode") == "answer_question"
-                            else role
-                        )
                         emit(
                             self.root.parent,
                             "format_correction",
                             role=role,
                             instance=session.private.name,
-                            experiment=request.get("number"),
+                            # This event has always identified only worker/result-review turns.
+                            experiment=(
+                                experiment if role in {"worker", "experiment_reviewer"} else None
+                            ),
                             issue=str(error),
                         )
-                        planning = role == "planner" and request.get("mode") != "answer_question"
-                        outputs = (
-                            ". "
-                            if planning or role == "experiment_reviewer"
-                            else " and complete any missing task outputs. "
-                        )
-                        boundary = (
-                            "You may submit experiments in your corrected planning response."
-                            if planning
-                            else "Do not start a new experiment or repeat the full review."
-                        )
                         restart_note = None
-                        message = (
-                            "FORMAT/OUTPUT CORRECTION ONLY for your current "
-                            f"{assignment} assignment. "
-                            f"Issue: {error}. Write or update {request['response_path']} "
-                            "with required "
-                            f"fields {json.dumps(required)}{outputs}"
-                            "Preserve existing valid conclusions and completed work; fix only this "
-                            f"reported issue. {boundary}"
-                        )
+                        prompt = correction(error, required)
                         continue
                     session.interrupted = False
                     if role == "planner" and request.get("mode") != "answer_question":
@@ -1424,9 +1235,9 @@ class PiAgents:
                 raise
         finally:
             try:
-                if type(experiment) is int:
+                if type(worker_experiment) is int:
                     self.cancel_gpu_experiment(
-                        experiment,
+                        worker_experiment,
                         "worker submitted result" if worker_submitted else "worker stopped",
                     )
             finally:

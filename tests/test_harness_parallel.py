@@ -16,10 +16,10 @@ import pytest
 from researchrelay.harness import agents as agent_module
 from researchrelay.harness import pi_launch
 from researchrelay.harness.agents import PiAgents
-from researchrelay.harness.engine import Harness, Limits
+from researchrelay.harness.engine import Harness, Limits, run_role
 from researchrelay.harness.resume import load_resume
 from researchrelay.harness.role_runtime import RuntimeRegistry, live_namespace_members
-from researchrelay.harness.task import Evaluation, Evaluator, Task, write_json
+from researchrelay.harness.task import RESPONSE_FIELDS, Evaluation, Evaluator, Task, write_json
 from researchrelay.runtime.providers import ProviderResources
 
 PROJECT = Path(__file__).parents[1]
@@ -85,7 +85,7 @@ class GatedAgents:
         (output / "answer.txt").write_text(label)
         return {"summary": label}
 
-    def act(self, role, request, *, inputs, materials, workspace, deadline, on_question=None):
+    def act(self, role, request, *, workspace, deadline, validate, **_):
         with self.trace.lock:
             self.model_calls += 1
         if role == "worker" or request.get("scope") == "result":
@@ -93,11 +93,13 @@ class GatedAgents:
         if role == "planner":
             self.planner_requests.append(request)
             self.trace.add("planner", str(len(self.proposals)))
-            return (
+            response = (
                 self.proposals.popleft()
                 if self.proposals
                 else {"stop": True, "experiments": [], "selection": 1}
             )
+            validate(response)
+            return response
         if role != "worker":
             label = request.get("instruction", "finish")
             self.trace.add("review_" + request["scope"], label)
@@ -140,13 +142,15 @@ class OrderedEvaluator:
         self.closed = False
         self.evaluated: list[str] = []
 
-    def evaluate(self, candidate: Path) -> Evaluation:
+    def evaluate(self, candidate: Path, *, experiment: int) -> Evaluation:
         label = (candidate / "answer.txt").read_text()
         self.trace.add("evaluate", label)
         self.evaluated.append(label)
         return Evaluation(True, 1.0, label in self.passed)
 
-    def deliver(self, candidate: Path, destination: Path) -> dict[str, Path]:
+    def deliver(
+        self, candidate: Path, destination: Path, *, experiment: int,
+    ) -> dict[str, Path]:
         self.trace.add("deliver", (candidate / "answer.txt").read_text())
         destination.mkdir()
         shutil.copyfile(candidate / "answer.txt", destination / "answer.txt")
@@ -445,8 +449,8 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
         trace,
     )
     class RejectB(OrderedEvaluator):
-        def evaluate(self, candidate: Path) -> Evaluation:
-            evaluation = super().evaluate(candidate)
+        def evaluate(self, candidate: Path, *, experiment: int) -> Evaluation:
+            evaluation = super().evaluate(candidate, experiment=experiment)
             if (candidate / "answer.txt").read_text() == "B":
                 return Evaluation(False, None, False)
             return evaluation
@@ -601,8 +605,8 @@ def test_worker_failure_closes_evaluator_before_agents_and_joins_blocked_peer(tm
     evaluating, evaluation_release = threading.Event(), threading.Event()
 
     class BlockingEvaluator(OrderedEvaluator):
-        def evaluate(self, candidate: Path) -> Evaluation:
-            result = super().evaluate(candidate)
+        def evaluate(self, candidate: Path, *, experiment: int) -> Evaluation:
+            result = super().evaluate(candidate, experiment=experiment)
             evaluating.set()
             assert evaluation_release.wait(4), "Evaluator must close before pipeline join"
             return result
@@ -669,10 +673,12 @@ class NativeWorkers(GatedAgents):
 
     def _work(self, label: str, request: dict, workspace: Path, deadline: float) -> dict:
         mode = ("bad" if label == "A" else "hang") if self.native_fail else "success"
-        return self.backend.act(
+        return run_role(
+            self.backend,
             "worker",
             {**request, "parallel_mode": mode},
             inputs=self.native_inputs,
+            experiment=request["number"],
             materials={},
             workspace=workspace,
             deadline=deadline,
@@ -688,7 +694,7 @@ def native_backend(tmp_path: Path, monkeypatch):
     prompts = project / "config/harness-roles"
     prompts.mkdir(parents=True)
     (prompts / "common.md").write_text("Synthetic parallel acceptance; never call a real model")
-    for role in agent_module.REQUIRED:
+    for role in RESPONSE_FIELDS:
         (prompts / f"{role}.md").write_text(f"You are {role}")
     for relative in (
         "pi-extensions/harness-accounting/index.ts",

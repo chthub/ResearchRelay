@@ -20,8 +20,10 @@ import pytest
 from researchrelay.common import write_json
 from researchrelay.harness import agents, pi_launch, worker_resources
 from researchrelay.harness.agents import AgentError, PiAgents
+from researchrelay.harness.engine import run_role
 from researchrelay.harness.gpu_backends import JobSpec, JobStatus, LocalBackend
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
+from researchrelay.harness.task import RESPONSE_FIELDS
 from researchrelay.modelrelay import ModelRelay
 from researchrelay.providers import claude, claude_spend, codex, deepseek, glm
 from researchrelay.providers.codex import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE
@@ -39,7 +41,7 @@ def setup(tmp_path, monkeypatch):
     prompts = project / "config/harness-roles"
     prompts.mkdir(parents=True)
     (prompts / "common.md").write_text("Shared harness instructions")
-    for role in agents.REQUIRED:
+    for role in RESPONSE_FIELDS:
         (prompts / f"{role}.md").write_text(f"You are {role}")
     for relative in (
         "pi-extensions/harness-accounting/index.ts",
@@ -127,7 +129,7 @@ def request(role="worker", *, workspace, **extra):
         if role == "experiment_reviewer"
         else f"{sandbox}/{filename}",
         "response": response,
-        "response_required": agents.REQUIRED[role],
+        "response_required": RESPONSE_FIELDS[role],
         "attempts": 1,
         "parallel_delay": 0,
         **({"current_candidate": f"{sandbox}/output"} if role == "experiment_reviewer" else {}),
@@ -136,9 +138,13 @@ def request(role="worker", *, workspace, **extra):
 
 
 def act(runner, workspace, role="worker", on_question=None, **extra):
-    return runner.act(
+    return run_role(
+        runner,
         role,
         request(role, workspace=workspace, **extra),
+        experiment=extra.get(
+            "number", extra.get("experiment", extra.get("selection", {}).get("number"))
+        ),
         inputs={},
         materials={},
         workspace=workspace,
@@ -249,9 +255,11 @@ def test_prompt_response_and_readonly_mounts(setup, tmp_path):
     (candidate / "value").write_text("candidate output")
     secret = tmp_path / "private-evaluator"
     secret.write_text("never expose")
-    result = runner.act(
+    result = run_role(
+        runner,
         "worker",
         request(workspace=tmp_path / "shared/work", inspect=True, host_only=str(secret)),
+        experiment=None,
         inputs={"train": train},
         materials={"reference": candidate},
         workspace=tmp_path / "shared" / "work",
@@ -625,7 +633,7 @@ def codex_setup(setup, tmp_path, monkeypatch):
     replace()
     # A role override must win over an unusable run-wide auth path.
     runner.config["auth_file"] = str(tmp_path / "unused.json")
-    runner.config["roles"] = {role: {"auth_file": str(auth)} for role in agents.REQUIRED}
+    runner.config["roles"] = {role: {"auth_file": str(auth)} for role in RESPONSE_FIELDS}
     return runner, released, replace
 
 
@@ -652,7 +660,7 @@ def _replace_after_failure(workspace, replace):
     return thread, updated
 
 
-@pytest.mark.parametrize("role", agents.REQUIRED)
+@pytest.mark.parametrize("role", RESPONSE_FIELDS)
 def test_auth_failure_reloads_host_file_and_relaunches_same_native_session(
     codex_setup, tmp_path, monkeypatch, role
 ):
@@ -762,7 +770,7 @@ def test_quota_recovery(
     assert str(tmp_path) not in serialized and "synthetic-" not in serialized
     if fallback and failures == 1:
         assert quota[0]["account"] == "agent-alternate"
-        for role in agents.REQUIRED:
+        for role in RESPONSE_FIELDS:
             assert runner._config(role)["auth_file"] == str(alternate)
         # The next role uses the new account even though its role override names the old one.
         review = act(
@@ -816,9 +824,11 @@ def test_quota_wait_stops_at_time_budget(codex_setup, tmp_path):
     runner, _, _ = codex_setup
     work = tmp_path / "shared/work"
     with pytest.raises(AgentError, match="time budget exhausted while waiting for provider quota"):
-        runner.act(
+        run_role(
+            runner,
             "worker",
             request(workspace=work, quota_failures=100),
+            experiment=None,
             inputs={},
             materials={},
             workspace=work,
@@ -874,7 +884,7 @@ def test_finish_reviewer_keeps_selected_lsp_root_on_restart(setup, tmp_path):
     reservation = runner._claim("finish_reviewer", deadline)
     session = runner._launch(
         "finish_reviewer", workspace, (), (), deadline, reservation,
-        mode="finish_reviewer", current_candidate=candidate,
+        mode="finish_reviewer", experiment=1, current_candidate=candidate,
     )
     try:
         session.request = {"mode": "finish_reviewer", "current_candidate": candidate}
@@ -1435,9 +1445,11 @@ def test_timeout_closes_sandbox_and_provider(setup, tmp_path):
     runner = make()
     started = time.monotonic()
     with pytest.raises(AgentError, match="deadline"):
-        runner.act(
+        run_role(
+            runner,
             "worker",
             request(workspace=tmp_path / "shared/work", fake="hang"),
+            experiment=None,
             inputs={},
             materials={},
             workspace=tmp_path / "shared" / "work",
@@ -1843,7 +1855,8 @@ def test_real_pi_rpc_initializes_private_controls_without_model(setup, tmp_path,
     session = None
     try:
         session = runner._launch(
-            "worker", workspace, (), (), runner.deadline, reservation, mode="worker"
+            "worker", workspace, (), (), runner.deadline, reservation,
+            mode="worker", experiment=None,
         )
         runner._budget(session, runner.deadline)
         runner._control(
@@ -2162,6 +2175,7 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
                     deadline,
                     reservation,
                     mode="plan",
+                    experiment=None,
                 )
                 runner._prepare_session(session, deadline)
                 runner._command(

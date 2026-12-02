@@ -156,12 +156,11 @@ class EvaluatorRunner:
         command: tuple[str, ...],
         candidate: Path,
         *,
+        experiment: int,
         phase: str,
         scoring: bool = False,
         generated: Path | None = None,
     ) -> Path:
-        pair = candidate.parent.name.removeprefix("worker_reviewer")
-        experiment = int(pair) if pair.isdigit() else 0
         with span(
             self.root.parent,
             "scoring" if scoring else "generation",
@@ -171,7 +170,8 @@ class EvaluatorRunner:
             reused=False,
         ) as end:
             output = self._execute(
-                command, candidate, phase=phase, scoring=scoring, generated=generated
+                command, candidate, experiment=experiment, phase=phase, scoring=scoring,
+                generated=generated,
             )
             end["execution"] = output.parent.parent.name
             return output
@@ -181,6 +181,7 @@ class EvaluatorRunner:
         command: tuple[str, ...],
         candidate: Path,
         *,
+        experiment: int,
         phase: str,
         scoring: bool = False,
         generated: Path | None = None,
@@ -243,10 +244,9 @@ class EvaluatorRunner:
                 if self._closed:
                     raise RelayError("Evaluator runner is closed")
                 handle = self._registry.launch(context)
-                pair = candidate.parent.name.removeprefix("worker_reviewer")
                 execution_memory = _MemoryExecution(
                     name,
-                    int(pair) if pair.isdigit() else 0,
+                    experiment,
                     phase,
                     "scoring" if scoring else "generation",
                 )
@@ -299,7 +299,7 @@ class EvaluatorRunner:
                     + memguard.message(execution_memory.event)
                 )
 
-    def evaluate(self, candidate: Path) -> Evaluation:
+    def evaluate(self, candidate: Path, *, experiment: int) -> Evaluation:
         if self._closed:
             raise RelayError("Evaluator runner is closed")
         candidate = candidate.absolute()
@@ -310,7 +310,7 @@ class EvaluatorRunner:
         evaluator = self.task.evaluator
         try:
             generated = (
-                self._run(evaluator.generate, candidate, phase="development")
+                self._run(evaluator.generate, candidate, experiment=experiment, phase="development")
                 if evaluator.generate is not None
                 else None
             )
@@ -318,7 +318,8 @@ class EvaluatorRunner:
             return Evaluation(False, None, feedback=str(error))
         try:
             result = self._run(
-                evaluator.command, candidate, phase="development", scoring=True, generated=generated
+                evaluator.command, candidate, experiment=experiment, phase="development",
+                scoring=True, generated=generated,
             )
         except _MemoryGuardFailure as error:
             return Evaluation(False, None, feedback=str(error))
@@ -334,7 +335,7 @@ class EvaluatorRunner:
             raise RelayError(f"Invalid evaluator result at {result}: {error}") from error
         return evaluation
 
-    def deliver(self, candidate: Path, destination: Path) -> dict[str, Path]:
+    def deliver(self, candidate: Path, destination: Path, *, experiment: int) -> dict[str, Path]:
         if self._closed:
             raise RelayError("Evaluator runner is closed")
         candidate = candidate.absolute()
@@ -344,7 +345,8 @@ class EvaluatorRunner:
             raise RelayError("Delivery destination must be a new, empty directory")
         finalize = self.task.evaluator.finalize
         source = (
-            self._run(finalize, candidate, phase="delivery") if finalize is not None else candidate
+            self._run(finalize, candidate, experiment=experiment, phase="delivery")
+            if finalize is not None else candidate
         )
         names = self.task.delivery_outputs or self.task.outputs
         try:
