@@ -127,6 +127,7 @@ class GPUJobs:
         self.changed = Condition()
         self.closing = False
         self.failure: Exception | None = None
+        self.local_cpus = len(os.sched_getaffinity(0))
         self._thread = Thread(target=self._manage, name="harness-gpu-jobs", daemon=True)
         self._thread.start()
 
@@ -228,10 +229,8 @@ class GPUJobs:
         memory = memory_mib(args.get("memory", memory_max), "memory")
         if cpus > cpus_max:
             raise RelayError(f"GPU request exceeds the CPU limit of {cpus_max} for {gpus} GPUs")
-        if backend == "local" and cpus > len(os.sched_getaffinity(0)):
-            raise RelayError(
-                f"GPU request exceeds the local CPU limit of {len(os.sched_getaffinity(0))}"
-            )
+        if backend == "local" and cpus > self.local_cpus:
+            raise RelayError(f"GPU request exceeds the local CPU limit of {self.local_cpus}")
         if memory > memory_max:
             raise RelayError(
                 f"GPU request exceeds the memory limit of {memory_max} MiB for {gpus} GPUs"
@@ -239,8 +238,24 @@ class GPUJobs:
         if workspace != self.run / "work" / workspace.name:
             raise RelayError("GPU jobs require an experiment directory under the shared /work")
         argv = args.get("args", [])
-        if not isinstance(argv, list) or any(not isinstance(a, str) or "\0" in a for a in argv):
+        if not isinstance(argv, list) or any(not isinstance(a, str) for a in argv):
             raise RelayError("args must be an argv list of strings")
+        for field, value in [
+            ("script", args.get("script")),
+            ("interpreter", args.get("interpreter")),
+            *((f"args[{index}]", arg) for index, arg in enumerate(argv)),
+        ]:
+            if not isinstance(value, str):
+                continue
+            try:
+                value.encode("utf-8")
+                os.fsencode(value)
+                if "\0" in value:
+                    raise ValueError
+            except ValueError:
+                raise RelayError(
+                    f"run_gpu {field} contains a character the launcher cannot pass"
+                ) from None
         interpreter = _interpreter(self.runtime_env, args.get("interpreter"))
         script, digest = _script(workspace, args.get("script"))
         with self.changed:
