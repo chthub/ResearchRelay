@@ -971,7 +971,7 @@ class Harness:
             else:
                 (self.directory / "work").mkdir(exist_ok=True)
                 self._record("starting")
-            if self.task.baseline is not None and self.baseline is None:
+            if self.task.baseline is not None and resume is None:
                 self._record("evaluating_baseline")
                 evaluation = self.evaluator.evaluate(self.task.baseline)
                 if not evaluation.valid:

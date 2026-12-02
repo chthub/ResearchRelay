@@ -325,15 +325,15 @@ installation and global configuration untouched.
   a closed, current-format `result.json` before selection or during the initial delivery
   and finish review.
   Resume requires the saved `runtime-config.json` and a matching `evaluation-contract.json`.
-  The contract checks evaluator settings, input locations, and a SHA-256 of evaluator files
-  by relative path and contents. It skips Python bytecode and does not hash data inputs.
+  The contract checks evaluator settings, input locations, whether a baseline is configured,
+  and a SHA-256 of evaluator files by relative path and contents. It skips Python bytecode and does not hash data inputs.
   Ctrl-C, SIGTERM, and reaching the time budget can close a run; a host killed outright by
   SIGKILL or a node failure cannot be resumed from `state.json`. Interrupted repairs are
   unsupported. An interrupted run with a recorded selection must pass selection
   verification before a continuation directory is created. The continuation then retries
-  initial delivery and finish review without replanning. If the initial baseline evaluation
-  did not finish, it is retried before planning. Sessions, request history, evaluations and
-  budgets are carried over. A candidate without a matching evaluation fingerprint
+  initial delivery and finish review without replanning. If the run has a configured
+  baseline, resume requires its recorded evaluation; start a new run if initial scoring
+  was interrupted. Sessions, request history, evaluations and budgets are carried over. A candidate without a matching evaluation fingerprint
   cannot be selected. An unfinished worker's response is reused only if the response and
   declared outputs are valid. Otherwise the worker continues its native session if usable,
   or restarts with an empty workspace. Resumed roles get an interruption message before their normal

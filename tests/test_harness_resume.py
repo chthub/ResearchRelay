@@ -58,10 +58,14 @@ def source_run(tmp_path, task=None):
     return source, task, config, limits
 
 
-def test_resume_retries_interrupted_initial_baseline(tmp_path):
+@pytest.mark.parametrize("baseline_dir", ["baseline", "replacement", None])
+def test_resume_requires_recorded_initial_baseline(tmp_path, baseline_dir):
     baseline = tmp_path / "baseline"
     baseline.mkdir()
     (baseline / "answer.txt").write_text("42")
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    (replacement / "answer.txt").write_text("99")
     task = replace(Task.load(EXAMPLE), baseline=baseline)
     source, _, config, limits = source_run(tmp_path, task)
     checkpoint = source / "result.json"
@@ -69,16 +73,9 @@ def test_resume_retries_interrupted_initial_baseline(tmp_path):
     checkpoint.write_text(json.dumps(state | {
         "phase": "evaluating_baseline", "admitted": 0, "pending_experiments": [], "model_calls": 0,
     }))
-    evaluator = FakeEvaluator()
-    run = Harness(
-        task, tmp_path / "continued",
-        agents=ScriptedAgents(proposals=[{"stop": True, "experiments": [], "selection": 0}]),
-        evaluator=evaluator, limits=limits, deadline=time.monotonic() + limits.seconds,
-    )
-    result = run.run(resume=load_resume(source, task, config, limits))
-    assert result["status"] == "completed"
-    assert evaluator.evaluated[0] == baseline
-    assert result["baseline"]["evaluation"]["valid"]
+    current = replace(task, baseline=tmp_path / baseline_dir if baseline_dir is not None else None)
+    with pytest.raises(RelayError, match="retain the fixed source baseline"):
+        load_resume(source, current, config, limits)
 
 
 def test_resume_retries_first_finish_review_without_planning_or_scoring(tmp_path):
@@ -230,7 +227,7 @@ def test_resume_ignores_evaluator_bytecode_and_data_changes(tmp_path):
     data = package / "evaluator/data"
     data.mkdir()
     (data / "numbers.txt").write_text("1")
-    value["inputs"]["numbers"] = "evaluator/data"
+    value["evaluator"]["private_inputs"]["data"] = "evaluator/data"
     path.write_text(json.dumps(value))
     source, task, config, limits = source_run(tmp_path, Task.load(path))
     (data / "numbers.txt").write_text("2")
