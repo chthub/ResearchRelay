@@ -51,6 +51,7 @@ def test_native_latency_failures_dedup_overlap_and_interrupt(tmp_path):
         native("c", "end", 32, outcome="success"),
         native("unfinished", "start", 40),
     ]
+    trajectory = []
     for i, error in enumerate(
         [
             "400 maximum context length 123",
@@ -59,13 +60,14 @@ def test_native_latency_failures_dedup_overlap_and_interrupt(tmp_path):
             "Harness provider budget or deadline exhausted",
         ]
     ):
-        entries.append(
-            {
-                "id": f"error{i}",
-                "timestamp": f"2026-01-01T00:00:0{i}Z",
-                "message": {"role": "assistant", "stopReason": "error", "errorMessage": error},
-            }
-        )
+        message = {
+            "role": "assistant",
+            "stopReason": "error",
+            "errorMessage": error,
+            "timestamp": 1767225600000 + i * 1000,
+        }
+        trajectory.append({"type": "message_end", "message": message})
+    jsonl(run / "agents/worker_reviewer1-worker/logs/trajectory.jsonl", trajectory)
     session(path, entries)
     # Copied native history is counted once even through a second physical path.
     copy = run / "sessions/worker_reviewer1-worker/copied_worker.jsonl"
@@ -100,8 +102,8 @@ def test_native_latency_failures_dedup_overlap_and_interrupt(tmp_path):
     errors = report["anomalies"]["provider_errors"]
     assert [e["count"] for e in errors] == [2, 1]
     assert len(report["anomalies"]["host_errors"]) == 1
-    assert errors[0]["first"] == "2026-01-01T00:00:00Z"
-    assert errors[0]["last"] == "2026-01-01T00:00:01Z"
+    assert errors[0]["first"] == "2026-01-01T00:00:00+00:00"
+    assert errors[0]["last"] == "2026-01-01T00:00:01+00:00"
     assert report["anomalies"]["interruptions"][0]["unfinished_experiments"] == [1]
     top = report["anomalies"]["top_experiments"][0]
     assert top == {"number": 1, "requests": 4, "share_of_all_requests": 1}
@@ -158,7 +160,16 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     report = audit(run, out, {"frozen_package": str(run)})
-    assert report["waiting"]["max_job_status_calls"] == 6
+    (experiment,) = report["waiting"]["experiments"]
+    polls = [
+        (job["tool"], job["launch"], job["job_id"], job["status_calls"])
+        for job in experiment["jobs"]
+    ]
+    assert polls == [
+        ("bash_jobs", "first", "job", 2),
+        ("gpu_status", None, "gpu", 6),
+        ("bash_jobs", "second", "job", 2),
+    ]
     assert report["waiting"]["all_gpu_status_calls"] == 2
     assert report["waiting"]["sleep_bash_calls"] == 2
     assert report["waiting"]["sleep_seconds"] == 3
@@ -167,6 +178,26 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     assert row["outside_writes"][0]["paths"] == ["/work/worker_reviewer2/file"]
     assert row["harness_access_calls"] == 2
     assert report["model_latency"]["status"] == "unavailable"
+
+
+def test_audit_leaves_malformed_gpu_status_ids_to_tool_error_accounting(tmp_path):
+    run = tmp_path / "run"
+    agent = run / "agents/worker"
+    put(agent / "host/role.json", {"role": "worker"})
+    events = []
+    for i, args in enumerate([{}, {"job_id": "gpu"}, {"job_id": ""}, {"job_id": ["gpu"]}]):
+        call = {"toolName": "gpu_status", "toolCallId": str(i)}
+        events.extend([
+            {**call, "type": "tool_execution_start", "args": args},
+            {**call, "type": "tool_execution_end", "isError": i >= 2},
+        ])
+    jsonl(agent / "logs/trajectory.jsonl", events)
+    report = audit(run, tmp_path / "audit")
+    assert report["totals"]["tool_errors"] == 2
+    waiting = report["waiting"]
+    assert waiting["all_gpu_status_calls"] == 1
+    (group,) = waiting["experiments"]
+    assert [(job["job_id"], job["status_calls"]) for job in group["jobs"]] == [("gpu", 1)]
 
 
 def test_boundaries_exclude_only_the_roles_recorded_response(tmp_path):
@@ -308,6 +339,12 @@ def test_static_writes_do_not_count_read_open():
 def test_resumed_native_history_uses_current_rpc_starts(tmp_path, with_calls):
     run = tmp_path / "run"
     put(run / "state.json", {"continuation": {"source": str(tmp_path / "old")}})
+    message = {
+        "role": "assistant",
+        "stopReason": "error",
+        "errorMessage": "Harness provider budget or deadline exhausted",
+        "timestamp": 1767225603000,
+    }
     session(
         run / "sessions/worker_reviewer1-worker/worker.jsonl",
         [
@@ -318,12 +355,17 @@ def test_resumed_native_history_uses_current_rpc_starts(tmp_path, with_calls):
                 "timestamp": "2026-01-01T00:00:01Z",
                 "message": {"role": "assistant", "stopReason": "error", "errorMessage": "400"},
             },
+            {"id": "new-error", "timestamp": "2026-01-01T00:00:03Z", "message": message},
             native("new", "start", 10),
             native("new", "end", 15),
         ],
     )
+    trajectory = [{"type": "message_end", "message": message}]
     if with_calls:
-        jsonl(run / "agents/worker/logs/trajectory.jsonl", [{"entry": native("new", "start", 10)}])
+        trajectory.append({"entry": native("new", "start", 10)})
+    jsonl(run / "agents/worker_reviewer1-worker/logs/trajectory.jsonl", trajectory)
     report = closeout.native_requests(run, {})
     assert [r["call_id"] for r in report["requests"]] == (["new"] if with_calls else [])
-    assert report["errors"] == []
+    (error,) = report["errors"]
+    assert error["error"] == message["errorMessage"]
+    assert error["timestamp"] == "2026-01-01T00:00:03+00:00"

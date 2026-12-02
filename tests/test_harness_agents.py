@@ -175,6 +175,7 @@ def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
     assert mounts["/opt/relay/ext/no-detach"] == str(package / "pi-extensions/no-detach")
 
 
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs distinct worker and GPU masks")
 def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch):
     class Backend:
         poll_seconds = 0.2
@@ -207,26 +208,36 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
     backend = Backend()
     monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _: backend)
     make, _ = setup
-    runner = make(
-        gpu={
-            "backend": "local",
-            "roles": ["worker"],
-            "max_gpus_per_job": 1,
-            "max_minutes_per_job": 2,
-            "max_running_jobs_per_experiment": 1,
-            "max_jobs_per_experiment": 2,
-            "max_gpu_hours": 1,
-            "local": {"cpus_per_gpu": 1, "memory_per_gpu": "1G"},
-        }
-    )
-    workspace = runner.root.parent / "work/worker_reviewer1"
-    assert "run_gpu" in runner._config("worker")["default_tools"]
-    assert "run_gpu" not in runner._config("experiment_reviewer")["default_tools"]
-    assert act(runner, workspace, number=1, fake="gpu")["gpu_output"] == "42\n"
+    original_affinity = os.sched_getaffinity(0)
+    pool = sorted(original_affinity)[:2]
+    try:
+        os.sched_setaffinity(0, pool)
+        runner = make(
+            gpu={
+                "backend": "local",
+                "roles": ["worker"],
+                "max_gpus_per_job": 2,
+                "max_minutes_per_job": 2,
+                "max_running_jobs_per_experiment": 1,
+                "max_jobs_per_experiment": 2,
+                "max_gpu_hours": 1,
+                "local": {"cpus_per_gpu": 2, "memory_per_gpu": "1G"},
+            }
+        )
+        workspace = runner.root.parent / "work/worker_reviewer1"
+        assert "run_gpu" in runner._config("worker")["default_tools"]
+        assert "run_gpu" not in runner._config("experiment_reviewer")["default_tools"]
+        os.sched_setaffinity(0, pool[:1])
+        assert act(runner, workspace, number=1, fake="gpu")["gpu_output"] == "42\n"
+    finally:
+        os.sched_setaffinity(0, original_affinity)
+    prompt = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[0])["message"]
+    assert "CPUs assigned to this experiment: 1." in prompt
+    assert "Local GPU jobs are also limited to 2 CPUs per job." in prompt
     assert runner.model_calls == 1
     records = [json.loads(p.read_text()) for p in (workspace / "gpu-jobs").glob("*/record.json")]
     assert sorted(record["state"] for record in records) == ["cancelled", "succeeded"]
-    assert all(record["script_sha256"] for record in records)
+    assert all(record["cpus"] == 2 and record["script_sha256"] for record in records)
     assert len(backend.cancelled) <= 1  # The second job might still be in the host queue.
 
 

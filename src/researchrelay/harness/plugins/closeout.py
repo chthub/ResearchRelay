@@ -8,7 +8,7 @@ import re
 import statistics
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import mechanical
@@ -90,36 +90,41 @@ def native_requests(run: Path, cache: dict) -> dict:
                         "provider": data.get("provider") or start.get("provider"),
                     }
                 )
-        message = entry.get("message", {})
-        if message.get("role") == "assistant" and message.get("stopReason") == "error":
-            errors.append(
-                {
-                    **meta,
-                    "timestamp": entry.get("timestamp"),
-                    "error": message.get("errorMessage", "unknown"),
-                }
-            )
-    # A resumed directory can contain copied native history. Its own RPC starts bind
-    # the current segment; older starts are not charged a second time.
+    # The trajectory belongs to this segment, even if the native history was copied.
     state = mechanical.read(run / "result.json") or mechanical.read(run / "state.json")
+    own = set()
+    for agent in sorted((run / "agents").glob("*")):
+        trajectory = agent / "logs/trajectory.jsonl"
+        for line, event in mechanical.records(trajectory, cache):
+            entry = event.get("entry", {})
+            data = entry.get("data", {})
+            if entry.get("customType") == "research_model_call" and data.get("phase") == "start":
+                own.add(data.get("call_id"))
+            if event.get("type") != "message_end":
+                continue
+            message = event.get("message", {})
+            if message.get("role") == "assistant" and message.get("stopReason") == "error":
+                config = mechanical.read(agent / "host/role.json")
+                milliseconds = message.get("timestamp")
+                timestamp = (
+                    datetime.fromtimestamp(milliseconds / 1000, timezone.utc).isoformat()
+                    if milliseconds is not None else None
+                )
+                errors.append(
+                    {
+                        "instance": agent.name,
+                        "role": config.get("role", "unknown"),
+                        "experiment": mechanical.request(agent).get("number"),
+                        "provider": message.get("provider") or config.get("provider"),
+                        "file": str(trajectory),
+                        "line": line,
+                        "timestamp": timestamp,
+                        "error": message.get("errorMessage", "unknown"),
+                    }
+                )
     if state.get("continuation"):
-        own = set()
-        for agent in (run / "agents").glob("*"):
-            for _, event in mechanical.records(agent / "logs/trajectory.jsonl", cache):
-                entry = event.get("entry", {})
-                data = entry.get("data", {})
-                if (
-                    entry.get("customType") == "research_model_call"
-                    and data.get("phase") == "start"
-                ):
-                    own.add(data.get("call_id"))
         completed = [c for c in completed if c["call_id"] in own]
         starts = {k: v for k, v in starts.items() if v["call_id"] in own}
-        cutoff = min((c["start"] for c in completed + list(starts.values())), default=None)
-        errors = [
-            e for e in errors
-            if cutoff is not None and e.get("timestamp") and stamp(e["timestamp"]) >= cutoff
-        ]
     return {"requests": completed, "unpaired_starts": list(starts.values()), "errors": errors}
 
 
@@ -416,9 +421,11 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
         args = call["arguments"]
         tool = call["tool"]
         job_id = args.get("job_id")
-        if tool == "gpu_status" and not job_id:
+        if tool == "gpu_status" and "job_id" not in args:
             all_gpu[experiment] += 1
-        elif tool == "gpu_status" or (tool == "bash_jobs" and args.get("action") == "status"):
+        elif isinstance(job_id, str) and job_id and (
+            tool == "gpu_status" or (tool == "bash_jobs" and args.get("action") == "status")
+        ):
             launch = None if tool == "gpu_status" else call.get("launch")
             jobs[(experiment, call["instance"], launch, job_id, tool)] += 1
         if call["tool"] == "bash" and re.search(r"\bsleep\s+", args.get("command", "")):

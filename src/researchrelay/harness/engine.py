@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import time
@@ -21,8 +20,9 @@ from ..common import RelayError
 from .evaluator import (
     _DeliveryOutputFailure,
     _ExecutionFailure,
-    check_outputs,
+    evaluation_fingerprint,
     extract_python_traceback,
+    verify_evaluation,
 )
 from .events import emit, span
 from .requests import response_path
@@ -497,29 +497,6 @@ class Harness:
         self._record("worker_answer", experiment=job.number, answer=answer)
         return answer
 
-    def _evaluation_fingerprint(self, candidate: Path) -> dict[str, str]:
-        fingerprint = {}
-        if candidate.is_symlink():
-            return fingerprint
-        declared = set(self.task.outputs) | set(self.task.delivery_outputs)
-        for path in sorted(candidate.rglob("*")):
-            relative = path.relative_to(candidate)
-            name = relative.as_posix()
-            if path.is_symlink() or not path.is_file() or (
-                name not in declared
-                and (
-                    "__pycache__" in relative.parts
-                    or any(
-                        relative.match(pattern)
-                        for pattern in ("*.pyc", *self.task.documentation_files)
-                    )
-                )
-            ):
-                continue
-            with path.open("rb") as stream:
-                fingerprint[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-        return fingerprint
-
     def _restore_evaluations(self) -> None:
         records = [*self.history, *([self.baseline] if self.baseline is not None else [])]
         for record in records:
@@ -528,12 +505,7 @@ class Harness:
                 continue
             candidate = Path(record["candidate"])
             try:
-                fingerprint = record.get("evaluation_fingerprint")
-                if fingerprint is None:
-                    raise RelayError("Evaluation has no fingerprint")
-                check_outputs(candidate, self.task.outputs)
-                if fingerprint != self._evaluation_fingerprint(candidate):
-                    raise RelayError("Candidate files changed since the recorded evaluation")
+                verify_evaluation(self.task, record)
             except (OSError, RelayError) as error:
                 record["accepted"] = False
                 record["delivery_error"] = str(error)
@@ -550,23 +522,32 @@ class Harness:
     ) -> dict:
         validate_worker_response(response)
         candidate = job.workspace / "output"
-        candidate.mkdir(exist_ok=True)
         self._browse(job.number, "candidate", candidate, attempt=job.attempt)
-        fingerprint = self._evaluation_fingerprint(candidate)
-        if (
-            job.prior_evaluation is not None
-            and job.prior_evaluation["valid"]
-            and fingerprint == job.prior_fingerprint
-        ):
-            evaluation = job.prior_evaluation
-            with span(
-                self.directory, "scoring", experiment=job.number, attempt=job.attempt, reused=True
-            ):
-                self.evaluator.restore_evaluation(candidate, Evaluation.parse(evaluation))
-                self._record("evaluation_reused", experiment=job.number, attempt=job.attempt)
+        try:
+            candidate.mkdir(exist_ok=True)
+            fingerprint = evaluation_fingerprint(self.task, candidate)
+        except (OSError, RelayError) as error:
+            fingerprint = None
+            evaluation = Evaluation(False, None, feedback=str(error)).to_dict()
         else:
-            self._record("evaluating", candidate=str(candidate.relative_to(self.directory)))
-            evaluation = self.evaluator.evaluate(candidate).to_dict()
+            if (
+                job.prior_evaluation is not None
+                and job.prior_evaluation["valid"]
+                and fingerprint == job.prior_fingerprint
+            ):
+                evaluation = job.prior_evaluation
+                with span(
+                    self.directory,
+                    "scoring",
+                    experiment=job.number,
+                    attempt=job.attempt,
+                    reused=True,
+                ):
+                    self.evaluator.restore_evaluation(candidate, Evaluation.parse(evaluation))
+                    self._record("evaluation_reused", experiment=job.number, attempt=job.attempt)
+            else:
+                self._record("evaluating", candidate=str(candidate.relative_to(self.directory)))
+                evaluation = self.evaluator.evaluate(candidate).to_dict()
         evaluation_file = job.workspace / "evaluation.json"
         evaluation_path = self._shared_path(evaluation_file)
         write_json(evaluation_file, evaluation)
@@ -990,7 +971,7 @@ class Harness:
             else:
                 (self.directory / "work").mkdir(exist_ok=True)
                 self._record("starting")
-            if self.task.baseline is not None and self.baseline is None:
+            if self.task.baseline is not None and resume is None:
                 self._record("evaluating_baseline")
                 evaluation = self.evaluator.evaluate(self.task.baseline)
                 if not evaluation.valid:
@@ -1006,7 +987,7 @@ class Harness:
                     "summary": "Supplied baseline",
                     "evaluation_path": "/work/baseline-evaluation.json",
                     "evaluation": evaluation.to_dict(),
-                    "evaluation_fingerprint": self._evaluation_fingerprint(self.task.baseline),
+                    "evaluation_fingerprint": evaluation_fingerprint(self.task, self.task.baseline),
                     "accepted": True,
                 }
             if self.selection is None:
@@ -1054,7 +1035,9 @@ class Harness:
                     close_error=self.state.get("close_error"),
                 )
             self._record("closed")
-            write_json(self.directory / "result.json", self.state)
+            # A failed continuation setup has not restored a resumable checkpoint.
+            if resume is None or "continuation" in self.state:
+                write_json(self.directory / "result.json", self.state)
         if isinstance(error, (KeyboardInterrupt, SystemExit)):
             raise error
         return self.state

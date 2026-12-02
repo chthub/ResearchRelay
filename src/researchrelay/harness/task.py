@@ -346,7 +346,7 @@ class Task:
         return result
 
     def evaluation_contract(self) -> dict:
-        """Host-only resume check: hash evaluator code and compare data input locations."""
+        """Host-only resume check for evaluator code, input locations and baseline presence."""
         root = self._task_directory
         if (
             root is not None
@@ -380,6 +380,7 @@ class Task:
             "inputs": locations(self.inputs),
             "private_inputs": locations(evaluator.private_inputs),
             "delivery_inputs": locations(evaluator.delivery_inputs),
+            "has_baseline": self.baseline is not None,
         }
 
     def public_view(self, role: str | None = None) -> dict:

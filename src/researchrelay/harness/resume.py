@@ -15,9 +15,9 @@ from pathlib import Path
 
 from ..common import RelayError
 from .engine import Limits
-from .evaluator import check_outputs
+from .evaluator import check_outputs, verify_evaluation
 from .requests import read_request, read_response
-from .task import Task, read_json, validate_worker_response
+from .task import Task, read_json, selected_result, validate_worker_response
 
 
 @dataclass
@@ -64,7 +64,6 @@ class Resume:
                 f"remaining: {self.effective_seconds(limits) - self.elapsed:g}s "
                 "(downtime excluded)",
                 "- Existing evaluations and native planner session reused.",
-                "- Baseline scoring is retried if it never finished.",
                 *(
                     ["- The recorded selection will retry delivery and finish review."]
                     if self.state.get("selection") is not None
@@ -199,8 +198,10 @@ def load_resume(
         contract = read_json(source / "evaluation-contract.json")
     except FileNotFoundError as error:
         raise RelayError("Cannot resume: source run has no evaluation-contract.json") from error
-    expected_contract = json.dumps(task.evaluation_contract(), sort_keys=True)
-    if json.dumps(contract, sort_keys=True) != expected_contract:
+    expected_contract = task.evaluation_contract()
+    if contract.get("has_baseline") != expected_contract["has_baseline"]:
+        raise RelayError("Resume must retain the fixed source baseline configuration")
+    if json.dumps(contract, sort_keys=True) != json.dumps(expected_contract, sort_keys=True):
         raise RelayError("Resume evaluator differs from the source evaluator")
     if read_json(source / "task-view.json") != task.public_view():
         raise RelayError("Resume task differs from the source task")
@@ -208,12 +209,8 @@ def load_resume(
         raise RelayError("Resume must retain the source runtime configuration and total budgets")
     baseline = state.get("baseline")
     if task.baseline is not None:
-        if baseline is None:
-            if state["admitted"] or state["history"] or state["pending_experiments"]:
-                raise RelayError("Resume cannot restore experiments without the fixed baseline")
-        elif not _same_tree(Path(baseline["candidate"]), task.baseline):
-            raise RelayError("Resume must retain the fixed source baseline")
-    if task.baseline is not None and baseline is not None:
+        if baseline is None or not _same_tree(Path(baseline["candidate"]), task.baseline):
+            raise RelayError("Resume must retain the fixed source baseline and its evaluation")
         baseline["candidate"] = str(task.baseline)  # Continue from this package's identical copy.
     extensions = state["time_extensions"]
     if extra_seconds:
@@ -228,6 +225,13 @@ def load_resume(
     ):
         raise RelayError("Source run has exhausted its model or active-time budget")
     history = state["history"]
+    if state.get("selection") is not None:
+        number = state["selection"]["number"]
+        record = selected_result({"selection": number}, baseline, history)
+        try:
+            verify_evaluation(task, record)
+        except (OSError, RelayError) as error:
+            raise RelayError(f"Selection {number} is not deliverable: {error}") from error
     if any(item.get("evaluation_stale") for item in history):
         raise RelayError("Resume of an interrupted implementation repair is not supported")
     admitted = state["admitted"]

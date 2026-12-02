@@ -1,6 +1,5 @@
 """Report the worker's assigned CPUs and the host's shared memory capacity."""
 
-import os
 import re
 from pathlib import Path
 
@@ -34,7 +33,9 @@ GPU_JOB_RESOURCES = {
 }
 
 
-def worker_resource_message(cpus: int, max_workers: int, gpu: dict | None = None) -> str:
+def worker_resource_message(
+    cpus: int, max_workers: int, gpu: dict | None = None, *, local_gpu_cpus: int | None = None
+) -> str:
     """Describe the experiment's resources and GPU request limits, if enabled."""
     facts = [f"CPUs assigned to this experiment: {cpus}."]
     memory, limited = memory_capacity()
@@ -55,6 +56,10 @@ def worker_resource_message(cpus: int, max_workers: int, gpu: dict | None = None
             f"run_gpu limits per job: GPU count {gpus}, time {gpu['max_minutes_per_job']} minutes. "
             f"Limits per requested GPU: CPU count {cpus_per_gpu}, host RAM {memory_per_gpu} MiB."
         )
-        if backend == "local" and (host_cpus := len(os.sched_getaffinity(0))) < cpus_per_gpu * gpus:
-            facts.append(f"Local GPU jobs are also limited to {host_cpus} CPUs per job.")
+        if (
+            backend == "local"
+            and local_gpu_cpus is not None
+            and local_gpu_cpus < cpus_per_gpu * gpus
+        ):
+            facts.append(f"Local GPU jobs are also limited to {local_gpu_cpus} CPUs per job.")
     return " ".join(facts)

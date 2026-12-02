@@ -335,6 +335,25 @@ def test_missing_candidate_is_invalid_without_execution(setup):
         instance.close()
 
 
+@pytest.mark.parametrize("entry", ["symlink", "directory_symlink", "fifo"])
+def test_undeclared_nonregular_candidate_entry_is_invalid_before_generation(setup, entry):
+    import os
+
+    task, candidate, root = setup
+    extra = candidate / "optional"
+    if entry == "fifo":
+        os.mkfifo(extra)
+    else:
+        extra.symlink_to("." if entry == "directory_symlink" else "value.txt")
+    instance = runner(task, root)
+    try:
+        result = instance.evaluate(candidate)
+        assert not result.valid and extra.name in result.feedback
+        assert instance._sequence == 0
+    finally:
+        instance.close()
+
+
 def test_delivery_requires_valid_evaluation_and_runner_must_be_open(setup, tmp_path: Path):
     task, candidate, root = setup
     instance = runner(task, root)
