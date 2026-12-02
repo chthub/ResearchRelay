@@ -8,6 +8,10 @@ CPUs and budgets.
 
 This page describes the mechanisms and where each one lives in `src/researchrelay/`.
 
+The [VEC showcase](../examples/vec/) supplies its own task and tools. Core installation and
+`make test-core` do not use it. Install the showcase with `uv sync --locked --extra scoring`
+and use `make test-vec` to run `tests/vec/` and the three baseline test files in `tests/`.
+
 ## Offline pre-run checks
 
 - `researchrelay harness check` validates the task, including declared paths, output names
@@ -346,7 +350,8 @@ installation and global configuration untouched.
 ## Relay across runs
 
 A run ends with its outputs, raw trajectories and delivery; the harness does not rewrite task
-material. The task layer carries progress forward between runs. In the VEC bundle:
+material. The task layer carries progress forward between runs. The optional VEC example
+shows one way to do this:
 
 - `examples/vec/build_baseline.py` packages a reviewed experiment as a new **baseline
   package**. It records the source run, experiment, scores and review. A model then rewrites
@@ -357,6 +362,9 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   matching result in the segment that recorded the candidate's development generation.
 - The next run's prepare script mounts that package as `/materials/baseline`, and closeout
   findings become task notes and role guidance.
+
+The core provides deployment packaging for any task:
+
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
   and validation logs. Evaluator code outside the export is copied into the task directory

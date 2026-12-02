@@ -119,14 +119,12 @@ What the combination adds:
 Requirements: Linux with `bwrap` (bubblewrap), Python 3.12, [uv](https://docs.astral.sh/uv/),
 Node 22.19 or later, and `ripgrep`.
 The full test suite includes integration tests that require at least 2 schedulable CPUs.
-`make setup` installs the default Python environment only; use the commands below for the
-scoring extra and the Node runtime dependencies.
 
 ```bash
-uv sync --locked --extra scoring
+make setup
 npm ci --ignore-scripts
-# full test suite, including an end-to-end run of the toy task with a scripted fake model
-PYTHONPATH=src:tests .venv/bin/python -m pytest --full-suite
+# core tests, including an end-to-end run of the toy task with a scripted fake model
+make test-core
 # build a runnable copy of the toy task (synthetic data; answers visible only to the evaluator)
 .venv/bin/python examples/toy/prepare.py --out /tmp/toy-task
 .venv/bin/researchrelay harness --help
@@ -144,7 +142,7 @@ node_modules/.bin/pi
 mkdir -p outputs/setup
 .venv/bin/researchrelay model-snapshot --provider openai-codex --profile-dir ~/.pi/agent \
   --out outputs/setup/models.json
-cp config/harness-runtime.example.json outputs/setup/runtime.json
+cp config/harness-runtime.minimal.example.json outputs/setup/runtime.json
 # Edit outputs/setup/runtime.json: set snapshot to "models.json", runtime_env to
 # "../../.venv", and node_modules to "../../node_modules". Adjust CPUs and budgets.
 # 3. check the plan offline (no credentials read, no model called), then run
@@ -171,9 +169,14 @@ Set `RELAY_CLAUDE_KEY_FILE` to a private file containing your Anthropic API key,
 To launch in the background from a sealed package tied to a source commit, freeze it with
 the [local template](examples/local/) and write the package under `outputs/launches/`.
 Git ignores `outputs/`, so the generated setup and launch files keep the worktree clean.
-On a Slurm cluster use [`examples/slurm`](examples/slurm/)
-instead. [`examples/vec`](examples/vec/) contains historical task templates and a smoke
-runtime constructor; research launches need your own runtime file.
+On a Slurm cluster use [`examples/slurm`](examples/slurm/) instead.
+
+### Optional VEC showcase
+
+[`examples/vec`](examples/vec/) contains the archived challenge task templates and tools.
+Install its extra with `uv sync --locked --extra scoring` and run `make test-vec` for
+its tests (`tests/vec/` and three baseline test files in `tests/`).
+With the extra installed, `make test-all` runs both suites.
 
 ## Documentation
 
@@ -191,7 +194,7 @@ runtime constructor; research launches need your own runtime file.
 | `src/researchrelay/providers` | model providers for agent roles: OpenAI Codex subscription, DeepSeek API, Anthropic Claude API and local GLM |
 | `src/researchrelay/dashboard` | live run dashboard |
 | `examples/toy` | minimal task: write your own task from here |
-| `examples/vec` | the Virtual Embryo Challenge task bundle (T1–T3) |
+| `examples/vec` | optional Virtual Embryo Challenge showcase (T1–T3) |
 | `examples/local` | launch template for a single machine, no scheduler |
 | `examples/slurm` | launch template for Slurm clusters |
 

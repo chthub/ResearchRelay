@@ -158,8 +158,11 @@ which reviewed result to promote to the next baseline.
 
 ## Runtime and running
 
-Models and resources live in a separate runtime file, reusable across tasks. Start from
-[`config/harness-runtime.example.json`](../config/harness-runtime.example.json):
+Models and resources live in a separate runtime file, reusable across tasks. Start from the
+[minimal runtime](../config/harness-runtime.minimal.example.json) for a checkout with Pi alone.
+The [runtime with extensions](../config/harness-runtime.example.json) shows how to enable
+codemode, web access, LSP, and asynchronous bash. Install the extensions separately and edit
+their mount paths, the skill path, model settings, and budgets for your environment.
 
 | Field | Meaning |
 |---|---|
@@ -180,7 +183,7 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 | `gpu` | optional worker GPU jobs; omit for a CPU-only run |
 
 Keep CPU, runtime environment, GPU settings and budgets at the top level.
-`_gpu_example` in the example JSON is an illustration; add a real `gpu` object to enable jobs.
+`_gpu_example` in the minimal example is an illustration; add a real `gpu` object to enable jobs.
 The bundled `no-detach` Pi extension also recognizes `RELAY_REJECT_SLEEP=1` and
 `RELAY_BASH_PIPEFAIL=1` in Pi's environment for standalone use. The harness does not set them,
 and they are not runtime JSON options.
