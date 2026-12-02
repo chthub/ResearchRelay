@@ -8,6 +8,7 @@ internet proxy and the model endpoint.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -133,6 +134,16 @@ class RestrictedMount:
     data_role: str = "material"
 
 
+def validate_role_mount_name(name: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) or name == "host":
+        raise RelayError(f"Input/material names must be single path components: {name!r}")
+
+
+def validate_sandbox_argv(command: tuple[str, ...]) -> None:
+    if not command or not command[0].startswith("/") or any("\0" in arg for arg in command):
+        raise RelayError("A fixed absolute sandbox command is required")
+
+
 def restricted_sandbox_command(
     *,
     workspace: Path,
@@ -168,8 +179,7 @@ def restricted_sandbox_command(
         raise RelayError("Missing sandbox prerequisite: taskset")
     if type(cpus) is not int or not 1 <= cpus <= len(os.sched_getaffinity(0)):
         raise RelayError("CPU request exceeds the current allocation")
-    if not command or not command[0].startswith("/") or any("\0" in arg for arg in command):
-        raise RelayError("A fixed absolute sandbox command is required")
+    validate_sandbox_argv(command)
     if not (gpus and info_fd is None and block_fd is None) and (
         info_fd is None or block_fd is None or min(info_fd, block_fd) < 3 or info_fd == block_fd
     ):

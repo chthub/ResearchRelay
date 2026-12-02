@@ -33,7 +33,9 @@ rejected (`harness/task.py`, `Task.load`).
 | `evaluator.delivery_inputs` | name → input used only by `finalize`; a name shared with `inputs` replaces it |
 | `evaluator.parameters` | public JSON passed to candidate programs and the scorer; must not hold secrets |
 
-Public inputs may not contain or sit inside a private input, and the reverse is also refused.
+Public input names start with a letter or digit and cannot be `host`. Public inputs may not
+contain or sit inside a private input, and the reverse is also refused. Delivery inputs require
+a `finalize` command.
 
 The toy task ([`examples/toy/task.json`](../examples/toy/task.json)):
 
@@ -63,7 +65,8 @@ read-only.
 
 ## The program contract
 
-The harness appends two arguments to every argv:
+Each argv starts with an absolute executable path inside its sandbox. The harness appends two
+arguments to every argv:
 
 | Program | Arguments | Runs with |
 |---|---|---|

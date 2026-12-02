@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import shutil
 import threading
 import time
@@ -25,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import memguard, providers
-from ..agentbox import MODEL_PORT, PI_CLI, RestrictedMount
+from ..agentbox import MODEL_PORT, PI_CLI, RestrictedMount, validate_role_mount_name
 from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
 from ..runtime.providers import ProviderQuota, ProviderResources, provider_runtime
@@ -429,16 +428,12 @@ class PiAgents:
             **self.config,
             **self.config.get("roles", {}).get(role, {}),
         }
-        provider = providers.find(value.get("provider"))
-        if self._active_auth is not None and provider is not None and provider.accounts:
+        provider = providers.harness_provider(role, value)
+        if self._active_auth is not None and provider.accounts:
             value["auth_file"] = str(self._active_auth)
         overrides = self.config.get("roles", {}).get(role, {})
         if "models" in overrides and "snapshot" not in overrides:
             value.pop("snapshot", None)
-        if provider is None or not provider.harness:
-            raise AgentError("Provider has no harness runtime with provider-attempt accounting")
-        if not isinstance(value.get("model"), str) or not value["model"]:
-            raise AgentError("An explicit model is required")
         if role == "worker":
             tools = list(value["default_tools"])
             incremental = tools and all(tool.startswith(("+", "-")) for tool in tools)
@@ -452,8 +447,7 @@ class PiAgents:
         result = []
         for prefix, sources in (("/inputs/data/", inputs), ("/materials/", materials)):
             for name, source in sorted(sources.items()):
-                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) or name == "host":
-                    raise AgentError("Input/material names must be single path components")
+                validate_role_mount_name(name)
                 source = source.absolute()
                 if source.is_symlink() or not source.exists():
                     raise AgentError(f"Missing or symlinked role material: {name}")

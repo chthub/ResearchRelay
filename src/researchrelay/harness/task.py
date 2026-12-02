@@ -12,6 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from ..agentbox import validate_role_mount_name, validate_sandbox_argv
 from ..common import RelayError
 
 RESPONSE_FIELDS = {
@@ -87,10 +88,12 @@ def _command(value: Any) -> tuple[str, ...]:
     if (
         not isinstance(value, list)
         or not value
-        or any(not isinstance(arg, str) or not arg or "\0" in arg for arg in value)
+        or any(not isinstance(arg, str) or not arg for arg in value)
     ):
         raise RelayError("Evaluator commands must be nonempty argv lists, not shell strings")
-    return tuple(value)
+    command = tuple(value)
+    validate_sandbox_argv(command)
+    return command
 
 
 def parse_experiments(
@@ -252,6 +255,8 @@ class Task:
         if not isinstance(parameters, dict):
             raise RelayError("Evaluator parameters must be an object")
         inputs = _files(value.get("inputs", {}), base)
+        for input_name in inputs:
+            validate_role_mount_name(input_name)
         private_inputs = _files(raw.get("private_inputs", {}), base)
         if any(
             public.is_relative_to(private) or private.is_relative_to(public)
@@ -268,8 +273,11 @@ class Task:
             _files(raw.get("delivery_inputs", {}), base),
             parameters,
         )
-        if delivery_outputs and evaluator.finalize is None:
-            raise RelayError("Separate delivery outputs require a finalize command")
+        if evaluator.finalize is None:
+            if delivery_outputs:
+                raise RelayError("Separate delivery outputs require a finalize command")
+            if evaluator.delivery_inputs:
+                raise RelayError("Separate delivery inputs require a finalize command")
         baseline = (
             _files({"baseline": value["baseline"]}, base)["baseline"]
             if value.get("baseline")

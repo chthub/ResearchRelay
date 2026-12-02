@@ -73,9 +73,7 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
     for key in ("provider", "model", "thinking"):
         if not isinstance(config.get(key), str) or not config[key]:
             raise RelayError(f"Runtime config requires {key}")
-    provider = providers.find(config["provider"])
-    if provider is None or not provider.harness:
-        raise RelayError("Provider has no isolated runtime with provider-attempt accounting")
+    providers.harness_provider("default", config)
     for key in ("snapshot", "runtime_env", "node_modules"):
         raw = config.get(key)
         if not isinstance(raw, str) or not raw:
@@ -144,9 +142,7 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         effective = config | overrides
         if "models" in overrides and "snapshot" not in overrides:
             effective.pop("snapshot", None)
-        role_provider = providers.find(effective["provider"])
-        if role_provider is not None:
-            role_provider.validate_role(role, effective)
+        providers.harness_provider(role, effective).validate_role(role, effective)
     return config, limits
 
 

@@ -211,7 +211,7 @@ def offline_package(tmp_path, monkeypatch):
         "inputs": {"data": str(data), "program": str(ROOT / "src/researchrelay/harness/cli.py")},
         "outputs": ["predict.py"],
         "baseline": str(baseline),
-        "evaluator": {"directory": str(ROOT / "task-code"), "command": ["true"]},
+        "evaluator": {"directory": str(ROOT / "task-code"), "command": ["/bin/true"]},
     }
     write_json(tmp_path / "task.json", task)
     write_json(
