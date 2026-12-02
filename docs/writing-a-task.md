@@ -181,9 +181,6 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 
 Keep CPU, runtime environment, GPU settings and budgets at the top level.
 `_gpu_example` in the example JSON is an illustration; add a real `gpu` object to enable jobs.
-The bundled `no-detach` Pi extension also recognizes `RELAY_REJECT_SLEEP=1` and
-`RELAY_BASH_PIPEFAIL=1` in Pi's environment for standalone use. The harness does not set them,
-and they are not runtime JSON options.
 
 ```bash
 researchrelay harness prepare --task /tmp/toy/task.json --runtime outputs/setup/runtime.json
