@@ -9,7 +9,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -227,6 +227,48 @@ def test_close_reports_unconfirmed_cancellation_on_poll_timeout(tmp_path, monkey
     assert record["cancel_error"] == "Backend did not confirm cancellation within 90 seconds"
     assert record["backend_handle"] == identifier
     assert backend.cancelled == [identifier]
+
+
+def test_experiment_cleanup_after_failed_close_does_not_retry(tmp_path, monkeypatch):
+    workspace = workspace_at(tmp_path)
+    backend = FakeBackend()
+    manager = GPUJobs(tmp_path, GPU, Path(sys.prefix), backend=backend)
+    identifier = manager.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    backend.states[identifier] = JobStatus("running")
+    await_state(manager, 1, identifier, "running")
+
+    def cancel(handle):
+        backend.cancelled.append(handle)
+        raise RelayError("Scheduler unavailable")
+
+    monkeypatch.setattr(backend, "cancel", cancel)
+    with pytest.raises(RelayError, match="Scheduler unavailable"):
+        manager.close()
+    assert not manager._thread.is_alive()
+    errors = []
+
+    def cleanup():
+        try:
+            manager.cancel_experiment(1, "worker stopped")
+        except RelayError as error:
+            errors.append(str(error))
+
+    worker = Thread(target=cleanup, daemon=True)
+    worker.start()
+    try:
+        worker.join(timeout=3)
+        assert not worker.is_alive(), "Worker cleanup waited for the stopped manager"
+        assert errors == ["Could not cancel GPU jobs: Scheduler unavailable"]
+        assert manager.jobs[identifier]["cancel_error"] == "Scheduler unavailable"
+        assert backend.cancelled == [identifier]
+    finally:
+        if worker.is_alive():
+            with manager.changed:
+                manager.failure = RelayError("Release the regression test waiter")
+                manager.changed.notify_all()
+            worker.join(timeout=3)
 
 
 @pytest.mark.parametrize(
