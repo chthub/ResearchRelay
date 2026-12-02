@@ -54,6 +54,10 @@ def events(path: Path) -> list[dict]:
     return out
 
 
+def runtime_config(run) -> dict:
+    return read_json(run.path / "runtime-config.json")
+
+
 def configuration(markdown: str, runtime: dict | None = None) -> dict:
     rows = {}
     for line in markdown.splitlines():
@@ -406,7 +410,7 @@ def collect(run) -> dict:
     )
     task = read_json(run.path / "task-view.json")
     trail = run.trail()
-    runtime = read_json(run.metadata_root / "runtime.json")
+    runtime = runtime_config(run)
     config = configuration(plan_markdown(run), runtime)
     ended = (run.path / "result.json").exists() or state.get("status") in ENDED_STATUS
     roles = role_rows(run, ended)

@@ -14,18 +14,17 @@ from .model.sessions import SessionFile
 USAGE_REFRESH_S = 30
 
 
+RUN_FILES = ("state.json", "task-view.json", "runtime-config.json")
+
+
 def resolve_run(path: Path) -> Path:
-    if (path / "run/state.json").exists() or (path / "run/task-view.json").exists():
-        return path / "run"
-    return path
+    nested = path / "run"
+    return nested if any((nested / name).exists() for name in RUN_FILES) else path
 
 
 def is_run(path: Path) -> bool:
     found = resolve_run(path)
-    return (
-        any((found / name).exists() for name in ("state.json", "task-view.json"))
-        or (path / "runtime.json").exists()
-    )
+    return any((found / name).exists() for name in RUN_FILES)
 
 
 class Run:

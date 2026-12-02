@@ -17,6 +17,7 @@ from .facts import (
     lineage_runs,
     path_profiles,
     read_json,
+    runtime_config,
     stamp,
 )
 from .health import health
@@ -259,7 +260,7 @@ def segment_rows(run) -> list[dict]:
         ended = (part.path / "result.json").exists() or state.get("status") in ENDED_STATUS
         trail = part.records.events.update()
         times = [at for e in trail if (at := timestamp(e.get("timestamp"))) is not None]
-        runtime = read_json(part.path / "runtime-config.json")
+        runtime = runtime_config(part)
         auth = runtime.get("auth_file")
         account = Path(auth).parent.name if isinstance(auth, str) else None
         parent = parents[part.path]
@@ -423,7 +424,7 @@ def card(run, profiles) -> dict:
     stats = request_stats(run.trail())
     age = None if ended else last_activity_age(run)
     job = None if ended else job_state(run.job)
-    runtime = read_json(run.metadata_root / "runtime.json")
+    runtime = runtime_config(run)
     active = state.get("running_experiments", state.get("pending_experiments"))
     value = {
         "name": run.name,

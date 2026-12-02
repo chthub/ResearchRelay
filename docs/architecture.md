@@ -323,7 +323,8 @@ material. The task layer carries progress forward between runs. In the VEC bundl
 `python -m researchrelay.dashboard` serves a read-only page on `127.0.0.1` for live and
 finished runs: score and timeline per experiment, sessions with the system prompt as actually
 sent, model usage and cost, events and the effective mounts of every role
-(`src/researchrelay/dashboard/`). `--snapshot DIR` writes a single self-contained HTML file
+(`src/researchrelay/dashboard/`). Role settings and limits come from the run directory’s
+`runtime-config.json`. `--snapshot DIR` writes a single self-contained HTML file
 with host paths removed, which is how the screenshots in the README were made.
 
 ## Files of a run
