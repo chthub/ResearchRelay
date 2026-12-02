@@ -169,7 +169,7 @@ Set `RELAY_CLAUDE_KEY_FILE` to a private file containing your Anthropic API key,
 To launch in the background from a sealed package tied to a source commit, freeze it with
 the [local template](examples/local/) and write the package under `outputs/launches/`.
 Git ignores `outputs/`, so the generated setup and launch files keep the worktree clean.
-On a Slurm cluster use [`examples/slurm`](examples/slurm/) instead.
+On a Slurm cluster omit `--template-dir` to use the [bundled Slurm template](examples/slurm/).
 
 ### Optional VEC showcase
 
@@ -196,7 +196,8 @@ With the extra installed, `make test-all` runs both suites.
 | `examples/toy` | minimal task: write your own task from here |
 | `examples/vec` | optional Virtual Embryo Challenge showcase (T1–T3) |
 | `examples/local` | launch template for a single machine, no scheduler |
-| `examples/slurm` | launch template for Slurm clusters |
+| `src/researchrelay/deploy` | offline launch packaging and bundled Slurm template |
+| `examples/slurm` | Slurm deployment guide and optional helper scripts |
 
 ## License
 

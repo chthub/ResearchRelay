@@ -15,6 +15,7 @@ from researchrelay import memguard
 from researchrelay.harness import agents, cli
 from researchrelay.harness.requests import HOST_FIELDS, request_records
 from researchrelay.harness.role_runtime import RuntimeRegistry
+from researchrelay.harness.runtime import ROLES
 from researchrelay.runtime.providers import ProviderResources
 
 PROJECT = Path(__file__).parents[1]
@@ -51,7 +52,7 @@ def prepare(
         reference.mkdir()
         (reference / "answer.txt").write_text("42\n")
         value["baseline"] = str(reference)
-    value["role_instructions"] = {role: f"Only {role} guidance." for role in cli.ROLES}
+    value["role_instructions"] = {role: f"Only {role} guidance." for role in ROLES}
     shutil.copyfile(FIXTURES / "score.py", task / "evaluator/evaluate.py")
     if generated:
         (task / "numbers.txt").write_text("1\n2\n3\n")

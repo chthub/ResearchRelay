@@ -360,13 +360,16 @@ shows one way to do this:
 - The next run's prepare script mounts that package as `/materials/baseline`, and closeout
   findings become task notes and role guidance.
 
-The core provides deployment packaging for any task:
+The CLI exposes offline deployment packaging separately from the run lifecycle:
 
-- `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
+- `harness freeze` (`deploy/freeze.py`) uses `harness/runtime.py` for configuration and planning
+  and defaults to the bundled template in `deploy/slurm/`. It builds a read-only package: exact git
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
   and validation logs. Evaluator code outside the export is copied into the task directory
   with executable bits preserved and evaluator symlinks dereferenced. The copied baseline
-  preserves symlinks without copying their targets. `--reuse` reads deployment settings
+  preserves symlinks without copying their targets. The CLI uses the package root for saved
+  evaluation-contract paths so they can reference both `task/` and `source/` after relocation.
+  `--reuse` reads deployment settings
   from the reused package's `deployment.json`. External inputs can remain path references.
   Declared public input roots are resolved before validation, as in direct runs. Small Markdown
   and JSON files under those directories are archived by declared input name outside the role

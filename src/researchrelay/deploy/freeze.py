@@ -6,7 +6,7 @@ into the package as launch.py, relative to the template directory; default launc
 ``settings`` (deployment defaults), ``required`` (settings that must be nonempty), ``checks``
 ([name, argv] pairs run before sealing) and ``submit`` (the command printed for the user).
 ``@FIELD@`` is replaced by a deployment setting and ``@FIELD_Q@`` by its shell-quoted form;
-``@SCRIPT@`` names the package script. examples/slurm is the Slurm template and
+``@SCRIPT@`` names the package script. The bundled template is for Slurm;
 examples/local runs on the current machine without a scheduler.
 """
 
@@ -20,12 +20,13 @@ import shlex
 import shutil
 import subprocess
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Callable
 from pathlib import Path
 
 from ..common import RelayError
-from .pi_launch import descriptor_model, resource_path, role_config
-from .task import INPUT_NAME, Task, check_evaluator_inputs, read_json, write_json
+from ..harness.pi_launch import descriptor_model, role_config
+from ..harness.runtime import run_plan, runtime_config
+from ..harness.task import INPUT_NAME, Task, check_evaluator_inputs, read_json, write_json
 
 
 def add_command(commands: argparse._SubParsersAction) -> None:
@@ -46,8 +47,8 @@ def add_command(commands: argparse._SubParsersAction) -> None:
     parser.add_argument(
         "--template-dir",
         type=Path,
-        help="deployment template directory; default examples/slurm, examples/local runs "
-        "without a scheduler",
+        help="deployment template directory; defaults to bundled Slurm template; "
+        "examples/local runs without a scheduler",
     )
     parser.add_argument("--python", type=Path, help="host project Python (never experiment Python)")
     for field in (
@@ -62,6 +63,16 @@ def add_command(commands: argparse._SubParsersAction) -> None:
     ):
         parser.add_argument(f"--{field}")
     parser.add_argument("--cpus", type=int, help="deployment CPUs and runtime CPU budget")
+
+
+def frozen_contract_root(task_path: Path) -> Path | None:
+    """Normalize frozen evaluation contracts against both task/ and its sibling source/."""
+    directory = task_path.resolve().parent
+    return (
+        directory.parent
+        if directory.name == "task" and (directory.parent / "source-commit.txt").is_file()
+        else None
+    )
 
 
 def relocate(value: object, old: Path, new: Path) -> object:
@@ -311,9 +322,9 @@ def validate(package: Path, checks: list[tuple[str, list[str]]]) -> None:
         raise RelayError(f"Package validation failed; see {package}/validation (not sealed)")
 
 
-def freeze(args: argparse.Namespace) -> dict:
-    from .cli import run_plan, runtime_config
-
+def freeze(
+    args: argparse.Namespace, *, check_task: Callable[[dict, Path], None] | None = None
+) -> dict:
     repo = args.repo.resolve(strict=True)
     out = args.out.resolve()
     if out.exists():
@@ -342,7 +353,7 @@ def freeze(args: argparse.Namespace) -> dict:
     if original is not None:
         check_evaluator_inputs(original, private, original_evaluator, "Baseline")
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
-    templates = args.template_dir or resource_path("examples/slurm")
+    templates = args.template_dir or Path(__file__).parent / "slurm"
     template = read_json(templates / "template.json")
     if reuse:
         task = relocate(task, reuse, out)
@@ -382,23 +393,8 @@ def freeze(args: argparse.Namespace) -> dict:
             path = Path(value) if isinstance(value, str) else None
             if path is not None and path.exists() and path.resolve() == original:
                 task["inputs"][name] = str(out / "task/baseline")
-    # A caller that prepared the task in a temporary directory names it (the directory is
-    # removed after freezing), so the sealed task must not point there. The package's own
-    # paths are inside the output directory and stay valid.
-    temporary = getattr(args, "temporary_prepare_dir", None)
-    if temporary is not None:
-        prepared = Path(temporary).resolve()
-        leftover = sorted(
-            {
-                value
-                for value in _strings(task)
-                if Path(value).is_absolute()
-                and Path(value).is_relative_to(prepared)
-                and not Path(value).is_relative_to(out)
-            }
-        )
-        if leftover:
-            raise RelayError(f"Frozen task still points into its temporary prepare dir: {leftover}")
+    if check_task is not None:
+        check_task(task, out)
     write_json(out / "task/task.json", task)
     snapshot_input_texts(task, out / "input-texts")
     config = read_json(runtime_path)
@@ -528,15 +524,3 @@ def freeze(args: argparse.Namespace) -> dict:
         if not path.is_symlink():
             path.chmod(0o500 if path.is_dir() or path.stat().st_mode & 0o111 else 0o400)
     return {"package": str(out), "sealed": True, "submitted": False, "submit_command": submit}
-
-
-def _strings(value: object) -> Iterator[str]:
-    """Yield every string nested in a JSON-like value."""
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _strings(item)

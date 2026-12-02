@@ -47,11 +47,6 @@ packages = ["src/researchrelay"]
 [tool.hatch.build.targets.wheel.force-include]
 "config/harness-roles" = "researchrelay/config/harness-roles"
 "pi-extensions" = "researchrelay/pi-extensions"
-"examples/slurm/template.json" = "researchrelay/examples/slurm/template.json"
-"examples/slurm/slurm.sbatch.in" = "researchrelay/examples/slurm/slurm.sbatch.in"
-"examples/slurm/launch.py" = "researchrelay/examples/slurm/launch.py"
-"examples/slurm/providers.json" = "researchrelay/examples/slurm/providers.json"
-"examples/slurm/glm-models.json" = "researchrelay/examples/slurm/glm-models.json"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

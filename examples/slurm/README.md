@@ -1,9 +1,9 @@
 # Slurm deployment template (optional)
 
 The core harness does not depend on Slurm. `researchrelay harness freeze` renders the launch
-script from the deployment template given by `--template-dir`, and uses this directory by
-default. This template was used on an HPC cluster with Slurm. For another cluster or
-scheduler, copy the directory and adapt it.
+script from the template given by `--template-dir`. By default it uses the [bundled Slurm
+template](../../src/researchrelay/deploy/slurm/). For another cluster or scheduler, copy the
+bundled template directory and adapt it. The optional helper scripts remain here.
 
 | File | Purpose |
 |---|---|

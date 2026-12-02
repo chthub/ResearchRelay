@@ -10,9 +10,9 @@ import pytest
 from test_harness_engine import EXAMPLE, FakeEvaluator, ScriptedAgents
 
 from researchrelay.common import RelayError
+from researchrelay.deploy.freeze import frozen_contract_root, relocate
 from researchrelay.harness import cli
 from researchrelay.harness.engine import Harness, Limits
-from researchrelay.harness.freeze import relocate
 from researchrelay.harness.requests import append_request, request_records
 from researchrelay.harness.resume import load_resume
 from researchrelay.harness.task import Task
@@ -158,6 +158,10 @@ def test_resume_requires_evaluation_contract(tmp_path):
         load_resume(source, task, config, limits)
 
 
+def load_frozen_task(path: Path) -> Task:
+    return Task.load(path, contract_root=frozen_contract_root(path))
+
+
 @pytest.fixture
 def frozen_evaluation(tmp_path):
     package = tmp_path / "package"
@@ -179,7 +183,7 @@ def frozen_evaluation(tmp_path):
         parameters={"count": 1},
     )
     path.write_text(json.dumps(value))
-    source, _, config, limits = source_run(tmp_path, Task.load(path))
+    source, _, config, limits = source_run(tmp_path, load_frozen_task(path))
     contract = json.loads((source / "evaluation-contract.json").read_text())
     assert contract["directory"] == "source/evaluator"
     assert contract["inputs"] == {"numbers": "task/numbers.txt"}
@@ -210,7 +214,7 @@ def test_resume_rejects_changed_evaluator(frozen_evaluation, field, replacement)
     target[field] = replacement
     path.write_text(json.dumps(value))
     with pytest.raises(RelayError, match="evaluator differs"):
-        load_resume(source, Task.load(path), config, limits)
+        load_resume(source, load_frozen_task(path), config, limits)
 
 
 def test_resume_rejects_evaluator_code_changed_in_place(frozen_evaluation):
@@ -218,7 +222,7 @@ def test_resume_rejects_evaluator_code_changed_in_place(frozen_evaluation):
     script = Path(value["evaluator"]["directory"]) / "evaluate.py"
     script.write_text(script.read_text() + "\n# Changed scorer\n")
     with pytest.raises(RelayError, match="evaluator differs"):
-        load_resume(source, Task.load(path), config, limits)
+        load_resume(source, load_frozen_task(path), config, limits)
 
 
 def test_resume_ignores_evaluator_bytecode_and_data_changes(tmp_path):
@@ -251,7 +255,7 @@ def test_resume_accepts_rebound_frozen_evaluator(frozen_evaluation):
     new_task = moved / "task/task.json"
     new_task.write_text(json.dumps(relocate(value, package, moved)))
     shutil.rmtree(package)
-    resume = load_resume(source, Task.load(new_task), config, limits)
+    resume = load_resume(source, load_frozen_task(new_task), config, limits)
     assert resume.saved_workers == {1: {"summary": "Already implemented"}}
 
 

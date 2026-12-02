@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from researchrelay.harness import agents, cli
+from researchrelay.harness.runtime import ROLES
 from researchrelay.runtime.providers import ProviderResources
 
 PROJECT = Path(__file__).parents[1]
@@ -45,7 +46,7 @@ def test_toy_task_full_run_with_fake_model(tmp_path, monkeypatch):
         [sys.executable, "-I", str(TOY / "prepare.py"), "--out", str(task_dir)], check=True
     )
     task = json.loads((task_dir / "task.json").read_text())
-    assert set(task["role_instructions"]) == set(cli.ROLES)
+    assert set(task["role_instructions"]) == set(ROLES)
     assert "answers" not in task["inputs"]
 
     modules = tmp_path / "node_modules"

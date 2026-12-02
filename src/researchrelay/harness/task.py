@@ -227,10 +227,10 @@ class Task:
     baseline: Path | None = None
     role_instructions: dict[str, str] = field(default_factory=dict)
     documentation_files: tuple[str, ...] = ()
-    _task_directory: Path | None = field(default=None, repr=False, compare=False)
+    _contract_root: Path | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def load(cls, path: Path) -> Task:
+    def load(cls, path: Path, *, contract_root: Path | None = None) -> Task:
         path = path.resolve(strict=True)
         value = read_json(path)
         base = path.parent
@@ -325,7 +325,7 @@ class Task:
             baseline,
             role_instructions,
             documentation_files,
-            base,
+            contract_root or base,
         )
 
     @staticmethod
@@ -339,14 +339,7 @@ class Task:
 
     def evaluation_contract(self) -> dict:
         """Host-only resume check for evaluator code, input locations and baseline presence."""
-        root = self._task_directory
-        if (
-            root is not None
-            and root.name == "task"
-            and (root.parent / "source-commit.txt").is_file()
-        ):
-            # Freeze can rebind inputs and evaluator code into the sibling source archive.
-            root = root.parent
+        root = self._contract_root
 
         def location(path: Path) -> str:
             return str(

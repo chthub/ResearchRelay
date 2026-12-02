@@ -11,6 +11,7 @@ from test_harness_engine import FakeEvaluator, ScriptedAgents
 from researchrelay import cli as public_cli
 from researchrelay.common import RelayError
 from researchrelay.harness import cli
+from researchrelay.harness.runtime import ROLES, runtime_config
 from researchrelay.providers import claude
 
 EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
@@ -52,7 +53,7 @@ def test_check_accepts_inline_role_descriptor(runtime):
     descriptor = {"providers": {"openai-codex": {"models": [{"id": "worker-model"}]}}}
     config["roles"] = {"worker": {"model": "worker-model", "snapshot": descriptor}}
     runtime.write_text(json.dumps(config))
-    loaded, _ = cli.runtime_config(runtime)
+    loaded, _ = runtime_config(runtime)
     assert loaded["roles"]["worker"]["snapshot"] == descriptor
 
 
@@ -65,7 +66,7 @@ def test_check_loads_web_config_with_headers(runtime):
         "baseUrl": "https://example.invalid",
         "headers": {"User-Agent": "offline-test"},
     }}))
-    loaded, _ = cli.runtime_config(runtime)
+    loaded, _ = runtime_config(runtime)
     assert loaded["roles"]["worker"]["web_search_config"] == str(web)
 
 
@@ -74,7 +75,7 @@ def test_check_rejects_numeric_role_thinking(runtime):
     config["roles"] = {"worker": {"thinking": 4}}
     runtime.write_text(json.dumps(config))
     with pytest.raises(RelayError, match=r"roles\.worker\.thinking"):
-        cli.runtime_config(runtime)
+        runtime_config(runtime)
 
 
 @pytest.mark.parametrize("model", ["gpt-6.1-sol", "not-in-pi"])
@@ -95,9 +96,9 @@ def test_check_validates_codex_model_override_against_pi_catalog(runtime, model)
     }))
     if model == "not-in-pi":
         with pytest.raises(RelayError, match="valid model descriptor"):
-            cli.runtime_config(runtime)
+            runtime_config(runtime)
     else:
-        loaded, _ = cli.runtime_config(runtime)
+        loaded, _ = runtime_config(runtime)
         assert loaded["model"] == model
 
 
@@ -201,14 +202,14 @@ def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(ru
     args = cli.parser().parse_args(["prepare", "--task", str(EXAMPLE), "--runtime", str(runtime)])
     plan = cli.dispatch(args)["plan"]
     assert "example-model" in plan and "high" in plan
-    assert all(role in plan for role in cli.ROLES)
+    assert all(role in plan for role in ROLES)
     assert "Evaluator only" in plan and "Scorer code only" in plan
     assert "Baseline | none" in plan
     assert "10 provider calls" in plan
     assert "Parallel assumption limit | 1" in plan
     assert "Worker repair retries | 1 per assumption" in plan
-    assert cli.runtime_config(runtime)[0]["max_worker_retries"] == 1
-    assert cli.runtime_config(runtime)[0]["memory_guard"] is True
+    assert runtime_config(runtime)[0]["max_worker_retries"] == 1
+    assert runtime_config(runtime)[0]["memory_guard"] is True
     assert "GPU jobs" not in plan and "run_gpu" not in plan
 
 
@@ -296,9 +297,9 @@ def test_runtime_planner_mode(runtime, mode):
     runtime.write_text(json.dumps(config))
     if mode == "invalid":
         with pytest.raises(RelayError, match="planner_mode"):
-            cli.runtime_config(runtime)
+            runtime_config(runtime)
     else:
-        assert cli.runtime_config(runtime)[1].planner_mode == (mode or "batch")
+        assert runtime_config(runtime)[1].planner_mode == (mode or "batch")
 
 
 def test_fallback_accounts_resolve_without_reading_and_plan_uses_directory_names(runtime):
@@ -306,7 +307,7 @@ def test_fallback_accounts_resolve_without_reading_and_plan_uses_directory_names
     config["auth_file"] = "private-primary/agent-main/auth.json"
     config["auth_fallbacks"] = ["private-fallback/agent-alternate/auth.json"]
     runtime.write_text(json.dumps(config))
-    checked, _ = cli.runtime_config(runtime)
+    checked, _ = runtime_config(runtime)
     assert checked["auth_fallbacks"] == [
         str(runtime.parent / "private-fallback/agent-alternate/auth.json")
     ]
@@ -320,7 +321,7 @@ def test_worker_retries_can_be_disabled(runtime):
     config = json.loads(runtime.read_text())
     config["max_worker_retries"] = 0
     runtime.write_text(json.dumps(config))
-    assert cli.runtime_config(runtime)[1].max_worker_retries == 0
+    assert runtime_config(runtime)[1].max_worker_retries == 0
 
 
 def test_run_requires_explicit_approval_before_importing_execution(runtime, tmp_path):
@@ -408,7 +409,7 @@ def test_runtime_budgets_are_explicit_and_valid(runtime, field, value):
     config[field] = value
     runtime.write_text(json.dumps(config))
     with pytest.raises(RelayError):
-        cli.runtime_config(runtime)
+        runtime_config(runtime)
 
 
 def test_status_reads_small_state_file_without_replay(tmp_path):
