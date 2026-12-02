@@ -8,6 +8,8 @@ from researchrelay.providers.deepseek import CATALOG as DEEPSEEK_CATALOG
 from researchrelay.providers.deepseek import snapshot as snapshot_deepseek
 from researchrelay.providers.glm import snapshot as snapshot_glm
 
+pytestmark = pytest.mark.usefixtures("isolated_secret_scan")
+
 
 def test_snapshot_keeps_model_and_override_not_auth(tmp_path, monkeypatch):
     profile = tmp_path / "profile"

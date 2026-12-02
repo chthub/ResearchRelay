@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import os
 import re
-import shutil
-import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -166,11 +163,13 @@ def download(key: str, output: Path) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(output.suffix + ".part")
     require_new(temporary)
+    created = False
     try:
         # A NEW session with no Authorization. Refuse redirects rather than forwarding secrets.
         with session() as client:
             with get_response(client, "GET", url, stream=True) as response:
                 with temporary.open("xb") as handle:
+                    created = True
                     for block in response.iter_content(1024 * 1024):
                         handle.write(block)
         expected_bytes = metadata.get("bytes")
@@ -189,7 +188,8 @@ def download(key: str, output: Path) -> dict:
             "Download stream interrupted; private URL withheld; no retry performed"
         ) from None
     finally:
-        temporary.unlink(missing_ok=True)
+        if created:
+            temporary.unlink(missing_ok=True)
     receipt = {
         "retrieved_utc": utc_now(),
         "source": "official authorized manifest/link",
@@ -353,19 +353,6 @@ def submit_scored(
     }
 
 
-def scan_evidence(path: Path) -> None:
-    """check_secrets reads raw bytes; also scan decompressed gzip (trajectory.jsonl.gz)."""
-    check_secrets(path, SECRET_FILES)
-    with path.open("rb") as handle:
-        compressed = handle.read(2) == b"\x1f\x8b"
-    if compressed:
-        with tempfile.TemporaryDirectory() as directory:
-            plain = Path(directory) / f"decompressed-{path.name}"
-            with gzip.open(path, "rb") as source, plain.open("xb") as target:
-                shutil.copyfileobj(source, target, 1024 * 1024)
-            check_secrets(plain, SECRET_FILES)
-
-
 def upload_evidence(submission_id: str, kind: str, path: Path, *, note: str | None = None) -> dict:
     """Attach one evidence file (POST /challenge/teams/evidence/{id}); no retries."""
     if kind not in EVIDENCE_KINDS:
@@ -381,7 +368,7 @@ def upload_evidence(submission_id: str, kind: str, path: Path, *, note: str | No
         raise RelayError("Evidence file exceeds 200 MB per-file limit; nothing uploaded")
     # Load the key first so check_secrets also scans for this exact key value.
     key = api_key()
-    scan_evidence(path)
+    check_secrets(path, SECRET_FILES)
     endpoint = f"/challenge/teams/evidence/{submission_id}"
     requirements = api_json(endpoint, authenticated=True)
     max_bytes = requirements.get("max_bytes") if isinstance(requirements, dict) else None

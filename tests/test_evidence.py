@@ -4,10 +4,16 @@ import json
 import zipfile
 
 import pytest
+from vec_tools import evidence as vec_evidence
 from vec_tools.evidence import package
 
 from researchrelay.common import RelayError, write_json
 from researchrelay.evidence import check_secrets
+
+
+@pytest.fixture(autouse=True)
+def isolate_evidence_files(isolated_secret_scan, monkeypatch):
+    monkeypatch.setattr(vec_evidence, "SECRET_FILES", {})
 
 # The single-run start message that evidence packaging expects after the task prompt.
 START_MESSAGE = "Begin the task described in the system prompt. The same text is in /task.md."
