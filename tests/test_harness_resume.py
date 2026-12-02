@@ -14,7 +14,7 @@ from researchrelay.harness.engine import Harness, Limits
 from researchrelay.harness.evaluator import _ExecutionFailure
 from researchrelay.harness.events import span
 from researchrelay.harness.freeze import relocate
-from researchrelay.harness.requests import request_records
+from researchrelay.harness.requests import append_request, request_records
 from researchrelay.harness.resume import load_resume
 from researchrelay.harness.task import Task
 
@@ -425,6 +425,21 @@ def test_legacy_request_run_is_not_resumable(tmp_path):
     request.write_text('{"number":1,"attempt":0}')
     with pytest.raises(RelayError, match="legacy request.json"):
         load_resume(source, task, config, limits)
+
+
+def test_resume_reads_lf_delimited_worker_requests(tmp_path):
+    source, task, config, limits = source_run(tmp_path)
+    request = source / "agents/worker_reviewer1-worker/host/request.jsonl"
+    instruction = "Keep\u2028these\u2029paragraphs\u0085together"
+    append_request(request, {"number": 1, "instruction": instruction})
+    append_request(request, {"number": 1, "question": "Which input?"})
+    assert request_records(request) == [
+        {"number": 1},
+        {"instruction": instruction},
+        {"question": "Which input?"},
+    ]
+    resume = load_resume(source, task, config, limits)
+    assert resume.saved_workers == {1: {"summary": "Already implemented"}}
 
 
 def test_resume_copies_jsonl_context_for_continued_roles(tmp_path):

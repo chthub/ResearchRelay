@@ -10,8 +10,9 @@ def request_records(path: Path) -> list[dict]:
     if not path.is_file():
         return []
     if path.suffix == ".jsonl":
-        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    return [json.loads(path.read_text())]
+        with path.open(encoding="utf-8", newline="\n") as stream:
+            return [json.loads(line) for line in stream if line.strip()]
+    return [json.loads(path.read_text(encoding="utf-8"))]
 
 
 def read_request(path: Path) -> dict:
