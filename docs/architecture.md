@@ -190,13 +190,13 @@ A failed finalizer or missing finalizer output can use the final repair. Workers
 missing artifact's name or Python frames and exception class, without raw delivery stderr
 or exception text.
 
-`Task.load` rejects overlaps between private inputs and public inputs, the baseline or
-delivery inputs. None of these other mounts can contain the evaluator directory.
-Finalization can receive a separate development target named in `delivery_inputs` (as
-VEC T1 and research T2 do). Those delivery-only files are not mounted for research roles
-or development generation. The VEC evidence audit separately checks that no recorded role
-mount touches a private path (see
-[audit plugins](#offline-audit)).
+`Task.load` and `harness freeze` reject overlaps between private scoring inputs and
+public inputs or the baseline. Public inputs, the baseline and delivery inputs also
+cannot contain or sit inside the evaluator directory. Finalization can receive a
+development target named in `delivery_inputs` even when scoring uses the same file as
+a private input (as VEC T1 and research T2 do). Those delivery-only mounts are absent
+from research roles and development generation. The VEC evidence audit checks recorded
+role mounts against private paths (see [audit plugins](#offline-audit)).
 
 ### Statistical gates are task policy
 
@@ -349,13 +349,15 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   findings become task notes and role guidance.
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
-  and validation logs. Evaluator code outside the export is copied into the task directory.
-  External inputs can remain path references. Small Markdown and JSON files under public input
-  directories are archived by declared input name, skipping symlinks and avoiding a separate copy
-  of nested inputs. Use actual paths for declared public inputs; the copied baseline may not
-  contain symlinks. Freeze never submits a job or copies provider credentials from host account
-  files. Keep credentials and private answers out of tracked source: the Git export is an exact
-  copy.
+  and validation logs. Evaluator code outside the export is copied into the task directory
+  with executables still runnable and in-tree symlinks pointing into the copy. Freeze rejects
+  links out of the copied evaluator and package paths inside a tree being copied. The copied
+  baseline may not contain symlinks. External inputs can remain path references. Declared
+  public input roots are resolved before validation, as in direct runs. Small Markdown and
+  JSON files under those directories are archived by declared input name, skipping symlink
+  entries and avoiding a separate copy of nested inputs. Freeze never submits a job or
+  copies provider credentials from host account files. Keep credentials and private
+  answers out of tracked source: the Git export is an exact copy.
 
 ## Events, accounting and audit
 

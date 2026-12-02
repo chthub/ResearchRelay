@@ -1,5 +1,6 @@
 """Only task I/O and evaluator protocol are domain-dependent."""
 
+import hashlib
 import importlib
 import json
 from pathlib import Path
@@ -40,7 +41,6 @@ def test_experiments_keep_instruction_and_parent(legacy):
     ) == [{"instruction": "Sum", "parent": 0}]
 
 
-@pytest.mark.parametrize("parent", [None, True, False, -1, "0", 0.0, [], {}, 1, 3, 5])
 def test_planner_prompt_includes_valid_rolling_wait():
     planner = EXAMPLE.parents[3] / "config/harness-roles/planner.md"
     response = '{"stop":false,"experiments":[]}'
@@ -50,6 +50,7 @@ def test_planner_prompt_includes_valid_rolling_wait():
         parse_experiments(json.loads(response), remaining=0)
 
 
+@pytest.mark.parametrize("parent", [None, True, False, -1, "0", 0.0, [], {}, 1, 3, 5])
 def test_parent_requires_zero_or_an_existing_submitted_number(parent):
     with pytest.raises(RelayError, match="parent must be an integer"):
         parse_experiments(
@@ -207,13 +208,101 @@ def test_unknown_domain_fields_do_not_silently_change_the_workflow(tmp_path):
         Task.load(task_file(tmp_path, target_stage="E99"))
 
 
-def test_delivery_input_cannot_overlap_private_input(tmp_path):
+def test_delivery_only_input_can_reuse_private_scoring_file(tmp_path):
     path = task_file(tmp_path)
     value = json.loads(path.read_text())
     value["evaluator"]["finalize"] = ["/bin/true"]
     value["evaluator"]["delivery_inputs"] = value["evaluator"]["private_inputs"]
     path.write_text(json.dumps(value))
-    with pytest.raises(RelayError, match="Delivery inputs.*private"):
+    task = Task.load(path)
+    assert task.evaluator.delivery_inputs == task.evaluator.private_inputs
+    assert "expected" not in task.inputs
+
+
+@pytest.mark.parametrize("name", ["prepare_t1", "prepare_t2"])
+def test_prepared_vec_research_tasks_load(tmp_path, monkeypatch, name):
+    monkeypatch.syspath_prepend(str(EXAMPLE.parents[2] / "vec"))
+    prepare = importlib.import_module(name).prepare
+    root = tmp_path / "legacy"
+    source = root / "source/predict.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("# synthetic baseline")
+    if name == "prepare_t1":
+        protocol = root / "protocol.json"
+        protocol.write_text('{"ref":"fixture"}')
+        manifest = root / "outputs/team-inputs/t1-p3-task.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({
+            "metric_protocol_file": {"path": str(protocol)},
+            "stage_files": {
+                "E8.5": {"path": str(root / "task-inputs/T1/data/E8.5.h5ad")},
+                "E9.5": {"path": str(root / "task-inputs/T1/data/E9.5.h5ad")},
+                "E10.5": {"path": str(root / "task-inputs/T1-val/E10.5.h5ad")},
+            },
+            "panel": {"index": {"path": str(root / "task-inputs/T1/panel/index.json")}},
+        }))
+        baseline = root / "baseline-package.json"
+        baseline.write_text(json.dumps({
+            "source_dir": "source",
+            "source_files": {"predict.py": hashlib.sha256(source.read_bytes()).hexdigest()},
+            "conditions": {
+                "metric_protocol_ref": "fixture",
+                "replications": [
+                    {"replicate_id": f"r{i}", "training_seed": 100 + i,
+                     "generation_seed": 100 + i, "scorer_seeds": list(range(1000, 1010))}
+                    for i in range(1, 11)
+                ],
+            },
+        }))
+        path = prepare(root, tmp_path / "prepared", baseline)
+    else:
+        path = prepare(root, tmp_path / "prepared", research=True, baseline_dir=source.parent)
+    config = read_json(path)
+    # The prepare functions only write paths; supply small stand-ins for the datasets.
+    for raw in config["inputs"].values():
+        fixture = Path(raw)
+        if fixture.exists():
+            continue
+        assert fixture.is_relative_to(root)
+        if fixture.suffix in {".h5ad", ".py"}:
+            fixture.parent.mkdir(parents=True, exist_ok=True)
+            fixture.touch()
+        else:
+            fixture.mkdir(parents=True, exist_ok=True)
+    for raw in (*config["evaluator"]["private_inputs"].values(),
+                *config["evaluator"]["delivery_inputs"].values()):
+        fixture = Path(raw)
+        if not fixture.exists():
+            assert fixture.is_relative_to(root)
+            fixture.parent.mkdir(parents=True, exist_ok=True)
+            fixture.touch()
+    task = Task.load(path)
+    if name == "prepare_t1":
+        assert (task.evaluator.directory / "t1_score.py").is_file()
+        assert not task.inputs["program"].is_relative_to(task.evaluator.directory)
+    assert set(task.evaluator.delivery_inputs.values()).intersection(
+        task.evaluator.private_inputs.values()
+    )
+
+
+@pytest.mark.parametrize("mount", ["public", "baseline", "delivery"])
+@pytest.mark.parametrize("ancestor", [True, False])
+def test_mounts_cannot_overlap_evaluator_directory(tmp_path, mount, ancestor):
+    evaluator = tmp_path / "tree/scorer"
+    descendant = evaluator / "files"
+    descendant.mkdir(parents=True)
+    overlap = str(evaluator.parent if ancestor else descendant)
+    path = task_file(tmp_path)
+    value = read_json(path)
+    value["evaluator"]["directory"] = str(evaluator)
+    if mount == "public":
+        value["inputs"] = {"data": overlap}
+    elif mount == "baseline":
+        value["baseline"] = overlap
+    else:
+        value["evaluator"].update(finalize=["/bin/true"], delivery_inputs={"data": overlap})
+    path.write_text(json.dumps(value))
+    with pytest.raises(RelayError, match="evaluator directory"):
         Task.load(path)
 
 

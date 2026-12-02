@@ -114,8 +114,8 @@ def check_evaluator_inputs(
         for private in private_inputs
     ):
         raise RelayError(f"{label} must not overlap private evaluator inputs: {source}")
-    if directory.is_relative_to(source):
-        raise RelayError(f"{label} must not contain the evaluator directory: {source}")
+    if source.is_relative_to(directory) or directory.is_relative_to(source):
+        raise RelayError(f"{label} must not overlap the evaluator directory: {source}")
 
 
 def _command(value: Any) -> tuple[str, ...]:
@@ -295,9 +295,13 @@ class Task:
             validate_role_mount_name(input_name)
         private_inputs = _files(raw.get("private_inputs", {}), base)
         delivery_inputs = _files(raw.get("delivery_inputs", {}), base)
-        for label, paths in (("Public inputs", inputs), ("Delivery inputs", delivery_inputs)):
-            for key, public in paths.items():
-                check_evaluator_inputs(public, private_inputs.values(), directory, f"{label}.{key}")
+        for key, public in inputs.items():
+            check_evaluator_inputs(
+                public, private_inputs.values(), directory, f"Public inputs.{key}"
+            )
+        # Finalization may reuse a development reference that was private during scoring.
+        for key, delivery in delivery_inputs.items():
+            check_evaluator_inputs(delivery, (), directory, f"Delivery inputs.{key}")
         evaluator = Evaluator(
             directory,
             _command(raw.get("command")),

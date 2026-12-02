@@ -23,7 +23,8 @@ The static `*.task.json` templates use `predict.py REQUEST_JSON OUTPUT_DIRECTORY
 `predict.py` copies supplied public forecasts and needs `prediction_input` and
 `delivery_prediction_input` on each case, pointing to named input paths you must add.
 
-The T1 research prepare script instead uses `t1_program.py` to call the historical
+The T1 research prepare script stages scorer code in its own evaluator directory and
+uses the public `t1_program.py` bridge to call the historical
 one-argument `predict.py REQUEST_JSON` and uses `t1_score.py` for the paired-generation gate.
 Development answers are private to the scorer during development; prepared T1 and research T2
 explicitly use some of those targets as later-stage inputs for final generation only.

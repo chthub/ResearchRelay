@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import copy
 import io
+import os
 import re
 import shlex
 import shutil
@@ -159,10 +160,26 @@ def export_source(
     return head
 
 
-def copy_tree(source: Path, target: Path) -> None:
-    shutil.copytree(source, target)
+def copy_tree(source: Path, target: Path, *, scorer: bool = False) -> None:
+    if target.is_relative_to(source):
+        raise RelayError(f"Cannot copy a tree into itself: {source}")
+    links: dict[Path, Path] = {}
+    if scorer:
+        for path in source.rglob("*"):
+            if path.is_symlink():
+                resolved = path.resolve()
+                if not resolved.is_relative_to(source):
+                    raise RelayError(f"Evaluator symlink points outside its directory: {path}")
+                links[path.relative_to(source)] = resolved.relative_to(source)
+    shutil.copytree(source, target, symlinks=scorer)
+    for path, destination in links.items():
+        link = target / path
+        link.unlink()
+        link.symlink_to(os.path.relpath(target / destination, link.parent))
     for path in [target, *target.rglob("*")]:
-        path.chmod(0o700 if path.is_dir() else 0o600)
+        if not path.is_symlink():
+            executable = path.is_dir() or (scorer and path.stat().st_mode & 0o111)
+            path.chmod(0o700 if executable else 0o600)
 
 
 def _linked_path(path: Path) -> bool:
@@ -171,17 +188,13 @@ def _linked_path(path: Path) -> bool:
 
 def absolute_task(path: Path) -> dict:
     task = read_json(path)
-    inputs = task.get("inputs", {})
     for mapping in (
-        inputs,
+        task.get("inputs", {}),
         task["evaluator"].get("private_inputs", {}),
         task["evaluator"].get("delivery_inputs", {}),
     ):
         for key, value in mapping.items():
-            source = path.parent / Path(value).expanduser()
-            if mapping is inputs and _linked_path(source):
-                raise RelayError(f"Public input {key} must use a path without symlinks")
-            mapping[key] = str(source.resolve())
+            mapping[key] = str((path.parent / Path(value).expanduser()).resolve())
     for obj, key in ((task, "baseline"), (task["evaluator"], "directory")):
         if obj.get(key):
             obj[key] = str((path.parent / Path(obj[key]).expanduser()).resolve())
@@ -370,12 +383,12 @@ def freeze(args: argparse.Namespace) -> dict:
     baseline = args.baseline or (Path(task["baseline"]) if task.get("baseline") else None)
     original = baseline.resolve(strict=True) if baseline is not None else None
     private = tuple(Path(path) for path in task["evaluator"].get("private_inputs", {}).values())
-    for label, paths in (
-        ("Public inputs", task.get("inputs", {})),
-        ("Delivery inputs", task["evaluator"].get("delivery_inputs", {})),
-    ):
-        for key, path in paths.items():
-            check_evaluator_inputs(Path(path), private, original_evaluator, f"{label}.{key}")
+    for key, path in task.get("inputs", {}).items():
+        check_evaluator_inputs(Path(path), private, original_evaluator, f"Public inputs.{key}")
+    for key, path in task["evaluator"].get("delivery_inputs", {}).items():
+        check_evaluator_inputs(Path(path), (), original_evaluator, f"Delivery inputs.{key}")
+    if out.is_relative_to(original_evaluator) and not original_evaluator.is_relative_to(repo):
+        raise RelayError("Package directory cannot be inside the external evaluator directory")
     if original is not None:
         check_evaluator_inputs(original, private, original_evaluator, "Baseline")
         if any(path.is_symlink() for path in original.rglob("*")):
@@ -385,6 +398,8 @@ def freeze(args: argparse.Namespace) -> dict:
     template = read_json(templates / "template.json")
     if reuse:
         task = relocate(task, reuse, out)
+        if out.is_relative_to(original):
+            raise RelayError("Package directory cannot be inside the baseline directory")
     assert isinstance(task, dict)
     # Rebind repository-owned public code/materials to the archive, regardless of layout.
     for mapping, keys in (
@@ -401,7 +416,7 @@ def freeze(args: argparse.Namespace) -> dict:
     evaluator = Path(task["evaluator"]["directory"])
     if not (evaluator.is_relative_to(out / "source") and evaluator.is_dir()):
         frozen = out / "task/evaluator"
-        copy_tree(original_evaluator, frozen)
+        copy_tree(original_evaluator, frozen, scorer=True)
         task["evaluator"]["directory"] = str(frozen)
         # Private truth is a separate mount. If stored below the scorer directory,
         # point the frozen task at the copied file as well.

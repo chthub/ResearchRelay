@@ -33,11 +33,12 @@ rejected (`harness/task.py`, `Task.load`).
 | `evaluator.delivery_inputs` | name → input used only by `finalize`; a name shared with `inputs` replaces it |
 | `evaluator.parameters` | public JSON passed to candidate programs and the scorer; must not hold secrets |
 
-Public input names start with a letter or digit and cannot be `host`. Public inputs may not
-contain or sit inside a private input, and the reverse is also refused. Delivery inputs require
-a `finalize` command. They may include a development target explicitly supplied for a later
-phase, as in the prepared VEC T1 and research T2 tasks. These files are never mounted for
-research roles or development generation.
+Public input names start with a letter or digit and cannot be `host`. Public inputs and
+the baseline cannot overlap private scoring inputs. Public inputs, the baseline and delivery
+inputs cannot contain or sit inside the evaluator directory. Delivery inputs require a
+`finalize` command and may reuse a private scoring input, as the prepared VEC T1 and
+research T2 tasks do. Delivery-only mounts are available to the finalizer, with no mounts
+for research roles or development generation.
 
 The toy task ([`examples/toy/task.json`](../examples/toy/task.json)):
 
