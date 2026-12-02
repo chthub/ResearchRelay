@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +14,7 @@ from . import gpu
 from .facts import (
     ENDED_STATUS,
     continuation_source,
+    lineage_roles,
     lineage_runs,
     path_profiles,
     read_json,
@@ -114,21 +115,50 @@ def elapsed_of(state: dict, ended: bool, run) -> float | None:
     return value
 
 
+def experiment_score(e: dict, facts: dict, profile: dict) -> tuple[float | None, float | None]:
+    metrics = e["metrics"]
+    score = score_of(e["evaluation"], metrics, profile)
+    base = baseline_of(metrics, facts["baseline"], profile)
+    gain = (
+        score - base
+        if score is not None and base is not None and not profile.get("engineering_only")
+        else None
+    )
+    return score, gain
+
+
+def stage_spans(facts: dict, stage: str) -> dict[int, list[dict]]:
+    grouped = defaultdict(list)
+    for span in facts["timing"].get("timeline") or []:
+        if span["stage"] == stage:
+            grouped[span["experiment"]].append(span)
+    return grouped
+
+
 def experiment_rows(facts: dict, profile: dict) -> list[dict]:
     rows = []
-    spans = (facts["timing"] or {}).get("timeline") or []
+    spans = stage_spans(facts, "assumption")
     roles = {r["id"]: r for r in facts["roles"]}
     ended = facts["ended"]
     now = time.time()
     selected = (facts["selection"] or {}).get("number")
-    show_gain = not profile.get("engineering_only")
+    baseline = facts["baseline"]
+    base_score = number(baseline.get("score")) if baseline.get("valid") is True else None
     running = set(facts["state"].get("running_experiments", []))
-    jobs = gpu.view(facts["gpu_jobs"], now)
+    jobs = defaultdict(list)
+    for job in gpu.view(facts["gpu_jobs"], now):
+        jobs[job["experiment"]].append(job)
     for e in facts["experiments"]:
         metrics = e["metrics"]
-        score = score_of(e["evaluation"], metrics, profile)
-        base = baseline_of(metrics, facts["baseline"], profile)
-        gain = score - base if score is not None and base is not None and show_gain else None
+        score, gain = experiment_score(e, facts, profile)
+        evaluation = e["evaluation"]
+        canonical = number(evaluation.get("score")) if evaluation.get("valid") is True else None
+        # Compare evaluator scores. A profile may show a raw metric, and `passed` is a goal verdict.
+        relation = (
+            int(canonical > base_score) - int(canonical < base_score)
+            if canonical is not None and base_score is not None and not profile["engineering_only"]
+            else None
+        )
         nodes = e["nodes"]
         if e["completed"] or e["design_rejected"]:
             state = "done"
@@ -140,7 +170,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
             state = "waiting"
         stage = next((k for k, v in nodes.items() if v in {"active", "stopped"}), None)
         members = [roles[i] for i in e["members"] if i in roles]
-        span = [s for s in spans if s["experiment"] == e["n"] and s["stage"] == "assumption"]
+        span = spans.get(e["n"], [])
         starts = [s["start"] for s in span] or [m["first"] for m in members if m["first"]]
         ends = [s["end"] for s in span] or [m["last"] for m in members if m["last"]]
         start = min(starts, default=None)
@@ -159,6 +189,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
                 "stage_code": e["stage"],
                 "score": score,
                 "gain": gain,
+                "baseline_relation": relation,
                 "accepted": e["accepted"],
                 "selected": e["n"] == selected,
                 "attempts": e["attempts"],
@@ -168,7 +199,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
                 "extra": extra,
                 "issue": bool(e["issue"]),
                 "stale_evaluation": False,
-                "gpu": gpu.totals([j for j in jobs if j["experiment"] == e["n"]]),
+                "gpu": gpu.totals(jobs[e["n"]]),
             }
         )
     return rows
@@ -207,7 +238,8 @@ def attention(summary: dict, stats: dict, facts: dict) -> list[dict]:
     state = summary["health"]["state"]
     bad = state in {"interrupted", "failed"}
     rows = summary["experiments"]
-    numbered = {k: v for k, v in stats["by_experiment"].items() if isinstance(k, int)}
+    numbers = {r["n"] for r in rows}
+    numbered = {k: v for k, v in stats["by_experiment"].items() if k in numbers}
     if numbered and stats["total"] >= 100:
         worst, count = max(numbered.items(), key=lambda item: item[1])
         # One experiment doing several times its fair share is what stopped run 8348514.
@@ -234,10 +266,10 @@ def attention(summary: dict, stats: dict, facts: dict) -> list[dict]:
     issues = [e["n"] for e in facts["experiments"] if e["issue"]]
     if issues and not facts["ended"]:
         items.append({"code": "issues", "tone": "warn", "items": issues})
-    scored = [r for r in rows if r["gain"] is not None]
-    if scored and facts["ended"]:
-        above = sum(r["gain"] >= 0.005 for r in scored)
-        items.append({"code": "above_baseline", "tone": "ok", "value": above, "of": len(scored)})
+    compared = [r["baseline_relation"] for r in rows if r["baseline_relation"] is not None]
+    if facts["ended"] and compared:
+        above = compared.count(1)
+        items.append({"code": "above_baseline", "tone": "ok", "value": above, "of": len(compared)})
     if stats["failed"]:
         items.append(
             {
@@ -306,7 +338,7 @@ def summary(run, profiles) -> dict:
     profile = profiles.for_run(run, task)
     ended = facts["ended"]
     rows = experiment_rows(facts, profile)
-    stats = request_stats(facts["trail"])
+    stats = request_stats(run.trail() if run.segments else facts["trail"])
     config = facts["config"]
     limit = config.get("candidates")
     age = None if ended else last_activity_age(run)
@@ -400,7 +432,7 @@ def card(run, profiles) -> dict:
     ended = (run.path / "result.json").exists() or state.get("status") in ENDED_STATUS
     latest: dict[int, dict] = {}
     for item in [*state.get("history", []), state.get("latest") or {}]:
-        if isinstance(item, dict) and isinstance(item.get("number"), int):
+        if isinstance(item, dict) and isinstance(item.get("number"), int) and item["number"] != 0:
             latest[item["number"]] = item
     baseline_eval = read_json(run.path / "work/baseline-evaluation.json")
     done = 0
@@ -445,7 +477,11 @@ def card(run, profiles) -> dict:
         "selected": (state.get("selection") or {}).get("number"),
         "delivered": state.get("delivered"),
         "done": done,
-        "active": len(active) if isinstance(active, list) and not ended else 0,
+        "active": (
+            sum((item.get("number") if isinstance(item, dict) else item) != 0 for item in active)
+            if isinstance(active, list) and not ended
+            else 0
+        ),
         "limit": runtime.get("candidates"),
         "calls": stats["total"] if run.segments else state.get("model_calls"),
         "calls_limit": runtime.get("model_calls"),
@@ -492,38 +528,43 @@ def experiment_detail(run, profiles, n: int) -> dict:
 
 def timeline(run, profiles) -> dict:
     facts = run.facts()
-    summary_rows = {r["n"]: r for r in summary(run, profiles)["experiments"]}
-    roles = {r["id"]: r for r in facts["roles"]}
-    spans = (facts["timing"] or {}).get("timeline") or []
+    profile = profiles.for_run(run, str(facts["task"].get("name") or ""))
+    visible_roles = (
+        lineage_roles(facts["roles"], set(lineage_runs(run.path)))
+        if run.segments
+        else facts["roles"]
+    )
+    roles = {r["id"]: r for r in visible_roles}
+    spans = stage_spans(facts, "scoring")
 
     def score_at(e: dict) -> float | None:
         """When the current score appeared; old runs without timed events use the last reply."""
-        ends = [s["end"] for s in spans if s["experiment"] == e["n"] and s["stage"] == "scoring"]
+        ends = [s["end"] for s in spans.get(e["n"], [])]
         ends = ends or [roles[i]["last"] for i in e["members"] if roles.get(i, {}).get("last")]
         return max(ends, default=None)
 
     keep = ("id", "role", "first", "last", "active", "turns", "scope", "calls", "tokens", "origin")
     instances = []
-    for role in facts["roles"]:
+    for role in visible_roles:
         row = {k: role.get(k) for k in keep}
         row["origin"] = bool(role.get("origin"))
         instances.append(row)
+    experiments = []
+    for e in facts["experiments"]:
+        score, gain = experiment_score(e, facts, profile)
+        experiments.append(
+            {
+                "n": e["n"], "members": e["members"], "score": score,
+                "gain": gain, "score_at": score_at(e),
+            }
+        )
     return {
         "rev": run.rev(),
         "ended": facts["ended"],
         "server_time": time.time(),
         "pauses": facts["pauses"],
         "instances": instances,
-        "experiments": [
-            {
-                "n": e["n"],
-                "members": e["members"],
-                "score": summary_rows[e["n"]]["score"],
-                "gain": summary_rows[e["n"]]["gain"],
-                "score_at": score_at(e),
-            }
-            for e in facts["experiments"]
-        ],
+        "experiments": experiments,
         "stages": (facts["timing"] or {}).get("stages") or {},
         "gpu_jobs": gpu.view(facts["gpu_jobs"], time.time()),
         "timing_source": (facts["timing"] or {}).get("source"),

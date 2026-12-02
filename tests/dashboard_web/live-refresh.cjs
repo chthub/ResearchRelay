@@ -1,0 +1,141 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const js = path.join(__dirname, "../../src/researchrelay/dashboard/web/js");
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+async function page() {
+  const pending = [];
+  const box = {
+    parts: [], scrollTop: 25, scrollHeight: 200, clientHeight: 100,
+    insertAdjacentHTML(_where, html) { if (html) this.parts.push(String(html)); },
+    set innerHTML(html) { this.parts = html ? [String(html)] : []; this.result = null; },
+    querySelector() { return this.result; },
+  };
+  function result(open) {
+    return {open, set outerHTML(html) { box.result = result(/\bopen\s*>/.test(html)); }};
+  }
+  const error = {textContent: ""};
+  const root = {querySelector: sel => ({"#log": box, "#vSessionError": error})[sel] || null};
+  const ctx = vm.createContext({
+    document: {querySelector: sel => ({"#app": root, "#drawer": {}})[sel],
+      documentElement: {removeAttribute() {}}, addEventListener() {}},
+    location: {hash: ""}, URLSearchParams, CSS: {escape: String},
+    T: {tabs: {sessions: "Sessions"}, roles: {}, gpu_state: {}, events: {worker_start: "Worker started"}},
+    LIVE_STATES: new Set(), addEventListener() {}, setInterval() {},
+    ResizeObserver: class {}, morph() {}, RunsView() {},
+    request: url => url === "/api/runs" ? Promise.resolve([]) : new Promise((resolve, reject) => {
+      pending.push({url, resolve, reject});
+    }),
+  });
+  const run = code => vm.runInContext(code, ctx);
+  for (const file of ["core/format.js", "core/html.js", "core/api.js", "views/sessions.js",
+    "views/overview.js", "views/experiments.js", "views/usage.js", "ui/gantt.js"]) {
+    run(fs.readFileSync(path.join(js, file), "utf8"));
+  }
+  run("api = request;");
+  run(fs.readFileSync(path.join(js, "app.js"), "utf8"));
+  await tick();
+  run(`draw = () => {};
+    A.route = {run: "live", tab: "sessions"};
+    A.se.inst = "worker"; A.se.file = "worker.jsonl"; A.se.next = 7;`);
+  return {run, pending, box, result, error};
+}
+
+const reply = entries => ({files: ["worker.jsonl"], file: "worker.jsonl", entries, next: 7 + entries.length});
+
+test("overlapping refreshes append once and preserve manually opened results", async () => {
+  const {run, pending, box, result} = await page();
+  box.result = result(false);
+  const first = run("refresh(false)"), second = run("refresh(false)");
+  for (const p of pending.splice(0)) p.resolve({name: "live"});
+  await tick();
+  for (const p of pending.splice(0)) p.resolve({instances: []});
+  await tick();
+  const responses = pending.splice(0);
+  const payload = reply([{k: "user", text: "new message"},
+    {k: "result", call: "call-1", text: "output"}]);
+  responses.shift().resolve(payload);
+  await tick();
+  box.result.open = true;
+  for (const p of responses) p.resolve(payload);
+  await Promise.all([first, second]);
+  assert.equal(box.parts.length, 1);
+  assert.equal(box.result.open, true);
+  assert.equal(run("A.se.next"), 9);
+});
+
+test("a failed session fetch leaves history, expanded output, and cursor intact", async () => {
+  const {run, pending, box, result, error} = await page();
+  box.parts.push("old history");
+  const opened = box.result = result(true);
+  const failed = run("loadSession(false)");
+  pending.shift().reject(new Error("read failed"));
+  await failed;
+  assert.deepEqual(box.parts, ["old history"]);
+  assert.equal(box.result, opened);
+  assert.equal(box.scrollTop, 25);
+  assert.equal(run("A.se.next"), 7);
+  assert.equal(error.textContent, "read failed");
+  const retried = run("loadSession(false)");
+  const req = pending.shift();
+  assert.match(req.url, /[?&]from=7(?:&|$)/);
+  req.resolve(reply([{k: "user", text: "new message"}]));
+  await retried;
+  assert.equal(error.textContent, "");
+  assert.equal(box.parts[0], "old history");
+  assert.match(box.parts[1], /new message/);
+});
+
+test("obsolete route and session responses leave the current view unchanged", async () => {
+  const {run, pending, box} = await page();
+  const oldTab = run("loadTab(false)"), oldSession = run("loadSession(false)");
+  const [tab, session] = pending.splice(0);
+  run(`A.route = {run: "live", segment: true, tab: "timeline"}; A.se.next = 0;`);
+  const newTab = run("loadTab(false)");
+  pending.shift().resolve({instances: [], server_time: 100});
+  await newTab;
+  tab.resolve({instances: ["obsolete"]});
+  session.resolve(reply([{k: "user", text: "obsolete"}]));
+  await Promise.all([oldTab, oldSession]);
+  assert.equal(run("A.tabData.server_time"), 100);
+  assert.equal(run("A.se.next"), 0);
+  assert.deepEqual(box.parts, []);
+});
+
+test("the overview and filters agree with evaluator-based baseline comparisons", async () => {
+  const {run} = await page();
+  run(`const rows = [{gain: -.001, baseline_relation: 1}, {gain: -1, baseline_relation: 0}];`);
+  assert.equal(run(`rows.filter(EXP_FILTERS.find(([key]) => key === "up")[2]).length`), 1);
+  assert.equal(run(`rows.filter(EXP_FILTERS.find(([key]) => key === "down")[2]).length`), 0);
+  const text = run(`runDetail({health: {}, budget: {model_calls: {}}, result: {}, clock: {},
+    attention: [{code: "above_baseline", value: 1, of: 2}], experiments: rows})`);
+  assert.match(text, /2 experiments completed, 1 above baseline/);
+});
+
+test("baseline delivery repair activity is not labeled as experiment zero", async () => {
+  const {run} = await page();
+  assert.equal(run(`recentItem({n: 0, kind: "worker_start"}, 0).title`), "Worker started");
+  assert.match(run(`String(usageRows({0: {requests: 1}}, "Experiment"))`), />Baseline<\/td>/);
+});
+
+test("an interrupted GPU bar ends at the last observation", async () => {
+  const {run} = await page();
+  const mark = run(`String(gpuParts([{id: "abc", state: "unknown", experiment: 1,
+    submitted: 10, started: 20, partial_until: 30, queued_s: 10, run_s: 10}],
+    {lo: 0, hi: 100, now: 100}, true, n => n + "%").marks[0])`);
+  assert.match(mark, /calc\(30% - 20%\)/);
+  assert.match(mark, /partial/i);
+});
+
+test("a failed instance-list refresh leaves the previous tab data available", async () => {
+  const {run, pending} = await page();
+  run("A.tabData = {instances: [{id: 'worker'}]};");
+  const update = run("loadTab(false)");
+  pending.shift().reject(new Error("instances unavailable"));
+  await update;
+  assert.equal(run("A.tabData.instances?.[0].id"), "worker");
+});

@@ -112,7 +112,9 @@ The scorer writes one JSON object:
   summarized in role requests, with a path to the full file.
 
 The harness does not rank candidates by `score` or stop when `passed` is true. The planner
-selects the delivery explicitly, and the finish reviewer decides `goal_met`.
+selects the delivery explicitly, and the finish reviewer decides `goal_met`. The dashboard's
+above-baseline count and filters compare evaluator scores against the evaluator's baseline score,
+even if a display profile shows a raw metric instead.
 
 ### Gating improvements
 

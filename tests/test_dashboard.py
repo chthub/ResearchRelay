@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from researchrelay.dashboard import page
-from researchrelay.dashboard.model import gpu, prompt
+from researchrelay.dashboard.model import facts, gpu, prompt
 from researchrelay.dashboard.model import run as views
 from researchrelay.dashboard.model.health import health
 from researchrelay.dashboard.profile import Profiles
@@ -25,6 +26,11 @@ from researchrelay.dashboard.server import Handler
 from researchrelay.dashboard.snapshot import scrub, write_snapshot
 
 PACKAGE = Path(page.__file__).parent
+
+
+@pytest.fixture(autouse=True)
+def no_scheduler_queries(monkeypatch):
+    monkeypatch.setattr(views, "job_state", lambda _job: None)
 
 
 def state_of(**fields):
@@ -161,6 +167,102 @@ def write_run(
     return run
 
 
+def live_dashboard_run(root: Path, size: int, event_count: int):
+    path = write_run(root, "live", status="running")
+    state = json.loads((path / "state.json").read_text())
+    state.update(experiments=list(range(1, size + 1)), history=[attempt(1, 11.0)])
+    (path / "state.json").write_text(json.dumps(state))
+    rows = []
+    for n in range(1, size + 1):
+        for role, suffix, scope in (
+            ("worker", "worker", "work"),
+            ("experiment_reviewer", "reviewer", "result"),
+        ):
+            inst = f"worker_reviewer{n}-{suffix}"
+            host = path / "agents" / inst / "host"
+            host.mkdir(parents=True)
+            (host / "role.json").write_text(json.dumps({"role": role}))
+            (host / "request.jsonl").write_text(json.dumps({"number": n, "scope": scope}) + "\n")
+            sessions = path / "sessions" / inst
+            sessions.mkdir(parents=True)
+            (sessions / "worker.jsonl").write_text(
+                '{"type":"message","timestamp":"2026-11-05T00:01:00Z",'
+                '"message":{"role":"assistant","content":[],"usage":{"totalTokens":10}}}\n'
+            )
+        for stage in ("assumption", "scoring"):
+            rows.extend(
+                {"type": f"{stage}_{kind}", "experiment": n, "timestamp": f"2026-11-05T00:0{i}:00Z"}
+                for i, kind in enumerate(("start", "end"))
+            )
+    for i in range(event_count - len(rows)):
+        n = (i // 2) % size + 1
+        rows.append(
+            {
+                "type": "model_request",
+                "experiment": n,
+                "instance": f"worker_reviewer{n}-worker",
+                "role": "worker",
+                "timestamp": "2026-11-05T00:00:00Z",
+                "cost": {"total": 0.01},
+                "data": {"phase": "end" if i % 2 else "start", "outcome": "success"},
+            }
+        )
+    (path / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return Registry([root], []).scan()[0]
+
+
+def append_dashboard_event(run, event):
+    with (run.path / "events.jsonl").open("a") as stream:
+        stream.write(json.dumps(event) + "\n")
+
+
+def test_live_refresh_preserves_facts_summary_and_timeline(tmp_path, monkeypatch):
+    run = live_dashboard_run(tmp_path, 4, 80)
+    for path in run.path.rglob("*"):
+        os.utime(path, (100, 100))
+    monkeypatch.setattr(views.time, "time", lambda: 200.0)
+    run.facts()
+    append_dashboard_event(
+        run, {"type": "scoring_end", "experiment": 2, "timestamp": "2026-11-05T00:03:00Z"}
+    )
+    os.utime(run.path / "events.jsonl", (110, 110))
+    request = run.role_root / "worker_reviewer2-worker/host/request.jsonl"
+    with request.open("a") as stream:
+        stream.write('{"attempt": 1, "repair_round": 1}\n')
+    os.utime(request, (110, 110))
+    # Byte-level expectations captured before optimizing, with clock and paths pinned.
+    summary = views.summary(run, Profiles())
+    # The display fixes add one experiment field; the original payload stays byte-identical.
+    for row in summary["experiments"]:
+        del row["baseline_relation"]
+    values = (run.facts(), summary, views.timeline(run, Profiles()))
+    assert [
+        hashlib.sha256(json.dumps(value).replace(str(tmp_path), "<run-root>").encode()).hexdigest()
+        for value in values
+    ] == [
+        "db43d2c114ed2b0e6f5f628efd2c9c2fcea764ead308015d025d20cdee7fab26",
+        "6eccf12e4f7c6ca711b3aa8a72885cab0544003e24055491a263b807ea3207d3",
+        "b1a6fc31558ea2095256e3c12cabc6206a60ed155fa7a2ed7320c24551054955",
+    ]
+
+
+def test_live_refresh_groups_events_once(tmp_path, monkeypatch):
+    run = live_dashboard_run(tmp_path, 8, 160)
+    run.facts()
+    append_dashboard_event(run, {"type": "model_request", "experiment": 1})
+    calls = 0
+    original = facts.event_number
+
+    def count(event):
+        nonlocal calls
+        calls += 1
+        return original(event)
+
+    monkeypatch.setattr(facts, "event_number", count)
+    run.facts()
+    assert calls <= 161
+
+
 @pytest.fixture
 def continuation_chain(tmp_path):
     old, new = tmp_path / "old", tmp_path / "new"
@@ -280,6 +382,113 @@ def test_continuation_aggregates_without_counting_inherited_state_or_sessions_tw
     latest = registry.get("demo-100004", segment=True)
     assert [r["id"] for r in latest.facts()["roles"]] == ["reviewer"]
     assert views.usage_view(latest)["sources"] == 0
+
+
+def test_superseded_branch_is_visible_without_changing_current_experiments(continuation_chain):
+    registry, paths = continuation_chain
+    gpu_events(paths[0], "shared", 2, ("succeeded", "00:15:00"))
+    gpu_events(paths[1], "shared", 2, ("failed", "01:04:00"))
+    for path, state in ((paths[0], "succeeded"), (paths[1], "failed")):
+        record = path / "gpu-jobs/shared/record.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"job_id": "shared", "experiment": 2, "state": state}))
+    host = paths[1] / "agents/old-worker/host"
+    host.mkdir(parents=True)
+    (host / "role.json").write_text('{"role": "worker"}')
+    (host / "request.jsonl").write_text('{"number": 2}\n')
+    run = registry.scan()[0]
+    sibling = registry.get("demo-100002", segment=True)
+    append_dashboard_event(
+        sibling,
+        {
+            "phase": "reviewed",
+            "latest": attempt(8, 99.0),
+            "timestamp": "2026-11-05T01:01:00Z",
+        },
+    )
+    for kind, minute in (("start", 2), ("end", 3)):
+        append_dashboard_event(
+            sibling,
+            {
+                "type": f"scoring_{kind}",
+                "experiment": 2,
+                "timestamp": f"2026-11-05T01:0{minute}:00Z",
+            },
+        )
+    assert views.summary(run, Profiles())["result"]["best"]["n"] == 2
+    timeline = views.timeline(run, Profiles())
+    assert next(e for e in timeline["experiments"] if e["n"] == 2)["score_at"] == views.timestamp(
+        "2026-11-05T00:02:00Z"
+    )
+    assert timeline["gpu_jobs"][0]["state"] == "succeeded"
+    assert not any(i["id"].endswith("old-worker") for i in timeline["instances"])
+    assert any(
+        i["id"].endswith("old-worker") for i in views.instances_view(run, Profiles())["instances"]
+    )
+    assert run.events.page(hide={"model_request"})["kinds"]["gpu_job_failed"] == 1
+    assert views.summary(sibling, Profiles())["result"]["best"]["n"] == 8
+
+
+def test_baseline_delivery_repair_does_not_consume_an_experiment_slot(registry):
+    run = registry.scan()[0]
+    state_path = run.path / "state.json"
+    state = json.loads(state_path.read_text())
+    repair = attempt(0, 99.0)
+    state["history"].append(repair)
+    state.update(selection=repair, latest=repair, delivered=True)
+    state_path.write_text(json.dumps(state))
+    append_dashboard_event(run, {"type": "worker_start", "experiment": 0, "latest": repair})
+    host = run.role_root / "worker_reviewer0-worker/host"
+    host.mkdir(parents=True)
+    (host / "role.json").write_text('{"role": "worker"}')
+    (host / "request.jsonl").write_text('{"number": 0}\n')
+    summary = views.summary(run, Profiles())
+    assert summary["budget"]["experiments"]["submitted"] == 3
+    assert summary["result"]["best"]["n"] == 2
+    assert (summary["result"]["selected"], summary["result"]["delivered"]) == (0, True)
+    assert [e["n"] for e in views.timeline(run, Profiles())["experiments"]] == [1, 2, 3]
+    assert views.card(run, Profiles())["done"] == 2
+    assert views.card(run, Profiles())["best_n"] == 2
+    assert views.instances_view(run, Profiles())["instances"][0]["experiment"] == 0
+
+
+def test_planner_consultation_does_not_put_worker_in_review(tmp_path):
+    run = live_dashboard_run(tmp_path, 3, 40)
+    for identifier, role, request in (
+        ("worker_reviewer3-worker", "worker", {"number": 3, "instruction": "Shared instruction"}),
+        (
+            "planner_question",
+            "planner",
+            {"mode": "answer_question", "experiment": 3, "instruction": "Shared instruction"},
+        ),
+    ):
+        host = run.role_root / identifier / "host"
+        host.mkdir(parents=True, exist_ok=True)
+        (host / "role.json").write_text(json.dumps({"role": role}))
+        file = host / "request.jsonl"
+        file.write_text(json.dumps(request) + "\n")
+        os.utime(file, (200, 200) if role == "planner" else (100, 100))
+    shutil.rmtree(run.role_root / "worker_reviewer3-reviewer")
+    row = next(e for e in views.summary(run, Profiles())["experiments"] if e["n"] == 3)
+    assert (row["stage_code"], row["stage"]) == ("implementing", "worker")
+
+
+def test_above_baseline_uses_evaluator_score_not_raw_display_metric(tmp_path):
+    path = write_run(tmp_path)
+    baseline_path = path / "work/baseline-evaluation.json"
+    baseline_path.write_text(
+        json.dumps({"valid": True, "score": -10.0, "metrics": {"error": 10.0}})
+    )
+    state = json.loads((path / "state.json").read_text())
+    state["history"][0]["evaluation"].update(score=-9.999, metrics={"error": 9.999})
+    # The raw metric improved but the evaluator's gate tied this result to the baseline.
+    state["history"][1]["evaluation"].update(score=-10.0, metrics={"error": 9.0})
+    (path / "state.json").write_text(json.dumps(state))
+    (path / "dashboard.json").write_text('{"score": {"path": "metrics.error"}}')
+    summary = views.summary(Registry([tmp_path], []).scan()[0], Profiles())
+    card = next(a for a in summary["attention"] if a["code"] == "above_baseline")
+    assert (card["value"], card["of"]) == (1, 2)
+    assert [e["baseline_relation"] for e in summary["experiments"]] == [1, 0, None]
 
 
 @pytest.fixture
@@ -416,6 +625,14 @@ def test_page_script_parses(tmp_path):
     script = tmp_path / "page.js"
     script.write_text(html[html.index('"use strict";') : html.rindex("</script>")])
     subprocess.run([node, "--check", str(script)], check=True, capture_output=True)
+
+
+def test_dashboard_live_refresh_in_node():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to test the page script")
+    script = Path(__file__).with_name("dashboard_web") / "live-refresh.cjs"
+    subprocess.run([node, "--test", str(script)], check=True)
 
 
 def test_snapshot_is_one_file_without_host_paths(tmp_path):
@@ -840,6 +1057,46 @@ def test_active_gpu_jobs_are_measured_up_to_now():
     totals = gpu.totals([waiting, running])
     assert totals is not None
     assert (totals["running"], totals["queued"], totals["failed"]) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("with_record", [False, True])
+def test_interrupted_gpu_duration_stops_at_last_observation(registry, monkeypatch, with_record):
+    run = registry.scan()[0]
+    gpu_events(
+        run.path,
+        "r",
+        1,
+        ("queued", "01:00:00"),
+        ("running", "01:00:10"),
+        ("running", "01:00:25"),
+        ("cancel_failed", "01:01:00"),
+        message="not confirmed",
+    )
+    if with_record:
+        record = run.path / "gpu-jobs/r/record.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(
+            json.dumps(
+                {
+                    "job_id": "r",
+                    "experiment": 1,
+                    "state": "running",
+                    "gpus": 1,
+                    "submitted": views.timestamp("2026-11-05T01:00:00Z"),
+                    "started": views.timestamp("2026-11-05T01:00:10Z"),
+                    "cancel_error": "not confirmed",
+                }
+            )
+        )
+    for day in (6, 7):
+        now = views.timestamp(f"2026-11-0{day}T00:00:00Z")
+        monkeypatch.setattr(views.time, "time", lambda: now)
+        job = views.timeline(run, Profiles())["gpu_jobs"][0]
+        assert (job["state"], job["run_s"], job["ended"]) == ("unknown", 15, None)
+        assert job["partial_until"] == views.timestamp("2026-11-05T01:00:25Z")
+        assert job["message"] == "not confirmed"
+        assert views.experiment_detail(run, Profiles(), 1)["gpu_jobs"][0] == job
+        assert views.summary(run, Profiles())["gpu"]["gpu_s"] == 15
 
 
 def test_dashboard_tracks_unknown_gpu_submission_until_reconciled():

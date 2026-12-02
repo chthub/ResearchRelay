@@ -162,32 +162,46 @@ class EventLog:
             return {"seq": seq, "event": rows[seq - 1]}
 
 
-def timing(trail: list[dict]) -> dict:
-    # Use the audit's pure lifecycle parser, without executing any audit plugin.
-    valid = [e for e in trail if timestamp(e.get("timestamp")) is not None]
+def timing(trail: list[dict], cache: dict) -> dict:
+    # Only boundaries contribute to the audit's pure lifecycle parser.
+    valid = []
+    grouped: dict[int, list[dict]] = defaultdict(list)
+    experiments = set()
+    for event in trail:
+        number = event.get("experiment")
+        if type(number) is int:
+            experiments.add(number)
+        latest = (event.get("latest") or {}).get("number")
+        if type(latest) is int:
+            experiments.add(latest)
+        experiments.update(n for n in event.get("experiments") or [] if type(n) is int)
+        if event.get("type", "").endswith(("_start", "_end")) and timestamp(
+            event.get("timestamp")
+        ) is not None:
+            valid.append(event)
+            if number is not None:
+                grouped[number].append(event)
     intervals, _ = _event_intervals(valid)
-    experiments = sorted(
-        {
-            number
-            for e in trail
-            for number in (
-                e.get("experiment"),
-                (e.get("latest") or {}).get("number"),
-                *(e.get("experiments") or []),
-            )
-            if type(number) is int
-        }
-    )
     timeline = []
     by_experiment = {}
-    for number in experiments:
-        spans, _ = _event_intervals([e for e in valid if e.get("experiment") == number])
-        by_experiment[str(number)] = {
-            s: intervals_summary(spans[s]) if spans.get(s) else None for s in STAGES
-        }
-        for stage in STAGES:
-            for start, end in spans.get(stage, []):
-                timeline.append({"experiment": number, "stage": stage, "start": start, "end": end})
+    updated = {}
+    for number in sorted(experiments):
+        boundaries = grouped[number]
+        cached = cache.get(number)
+        if cached is None or cached[0] != boundaries:
+            spans, _ = _event_intervals(boundaries)
+            totals = {s: intervals_summary(spans[s]) if spans.get(s) else None for s in STAGES}
+            rows = [
+                {"experiment": number, "stage": stage, "start": start, "end": end}
+                for stage in STAGES
+                for start, end in spans.get(stage, [])
+            ]
+            cached = (boundaries, totals, rows)
+        updated[number] = cached
+        by_experiment[str(number)] = cached[1]
+        timeline.extend(cached[2])
+    cache.clear()
+    cache.update(updated)
     return {
         "source": "event_timestamp" if intervals else "unknown",
         "stages": {
@@ -301,20 +315,10 @@ class HarnessRecords:
         self.sources: dict[Path, HarnessRecords] = {}
         self.fingerprint = None
         self.cached_usage: list[dict] = []
-        self.cached_timing: dict = {}
-        self.timing_rows = -1
         self.lock = threading.RLock()
 
-    def refresh(self) -> list[dict]:
-        with self.lock:
-            trail = self.events.update()
-            if len(trail) != self.timing_rows:
-                self.cached_timing = timing(trail)
-                self.timing_rows = len(trail)
-            return trail
-
     def _usage_rows(self) -> list[dict]:
-        trail = self.refresh()
+        trail = self.events.update()
         paths = [
             self.path / "events.jsonl",
             *sorted((self.path / "agents").glob("*/logs/trajectory.jsonl")),

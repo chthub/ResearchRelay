@@ -36,6 +36,9 @@ class Run:
         self.sessions: dict[Path, SessionFile] = {}
         self.lock = threading.RLock()
         self._facts: tuple[str, dict] | None = None
+        self._trails: dict[tuple[Run, ...], tuple[str, list[dict]]] = {}
+        self.timing_cache: dict = {}
+        self.request_cache: dict = {}
         self._usage: tuple[float, dict] | None = None
         self.card: tuple[str, dict] | None = None
         self.segments: tuple[Run, ...] = ()
@@ -73,13 +76,19 @@ class Run:
                 return at
         return run_facts.stamp(self.path / "run-plan.md") or run_facts.stamp(self.path)
 
-    def trail(self) -> list[dict]:
+    def trail(self, parts: tuple[Run, ...] | None = None) -> list[dict]:
         if not self.segments:
-            return self.records.refresh()
-        return sorted(
-            (event for part in self.segments for event in part.records.events.update()),
-            key=lambda event: timestamp(event.get("timestamp")) or 0,
-        )
+            return self.records.events.update()
+        with self.lock:
+            parts = self.segments if parts is None else parts
+            rev = "|".join(part.rev() for part in parts)
+            cached = self._trails.get(parts)
+            if cached is None or cached[0] != rev:
+                cached = self._trails[parts] = rev, sorted(
+                    (event for part in parts for event in part.records.events.update()),
+                    key=lambda event: timestamp(event.get("timestamp")) or 0,
+                )
+            return cached[1]
 
     def etag(self) -> str:
         """A stuck run writes nothing, yet its page must still turn to 'may be stuck'."""
@@ -171,6 +180,7 @@ class Registry:
                     run = Run(name, latest.path, latest.job)
                 if run.segments != tuple(members):
                     run._facts = run._usage = run.card = None
+                    run._trails.clear()
                 run.segments = tuple(members)
                 run.job = latest.job
                 logical[name] = run

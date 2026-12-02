@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections import defaultdict
+from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -130,16 +132,24 @@ def role_request_path(base: Path) -> Path:
     return base / "host/request.jsonl"
 
 
-def role_request(base: Path) -> dict:
-    path = role_request_path(base)
-    current = {}
-    if path.suffix == ".jsonl":
+def role_request(base: Path, path: Path | None = None, cache: dict | None = None) -> dict:
+    path = path or role_request_path(base)
+    if path.suffix != ".jsonl":
+        return read_json(path)
+    try:
+        stat = path.stat()
+    except OSError:
+        return read_json(base / "host/context.json")
+    key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    cached = cache.get(path) if cache is not None else None
+    if not cached or cached[0] != key:
+        current = {}
         for record in events(path):
             current.update(record)
-        current.update(read_json(base / "host/context.json"))
-    else:
-        current = read_json(path)
-    return current
+        cached = (key, current)
+        if cache is not None:
+            cache[path] = cached
+    return {**cached[1], **read_json(base / "host/context.json")}
 
 
 def continuation_source(path: Path) -> Path | None:
@@ -212,10 +222,16 @@ def session_header(path: Path) -> dict:
 def session_files(run, inst: str) -> list[Path]:
     """Read the native conversations for this role instance."""
     base = role_directory(run, inst)
-    root = base.parent.parent
     current = (base / "host/request.jsonl").is_file()
     role = read_json(base / "host/role.json").get("role") if current else None
-    if role in {"worker", "experiment_reviewer"}:
+    return _session_files(base, current, role)
+
+
+def _session_files(
+    base: Path, current: bool, role: str | None, request: dict | None = None
+) -> list[Path]:
+    root = base.parent.parent
+    if current and role in {"worker", "experiment_reviewer"}:
         directory = root / "sessions" / base.name
         if directory.is_dir():
             return sorted(directory.glob("*.jsonl"), key=stamp)
@@ -234,7 +250,8 @@ def session_files(run, inst: str) -> list[Path]:
         return sorted((p for p in files if session_header(p).get("id") == role), key=stamp)
     if not files and base.name.startswith("planner_"):
         files = list((base / "work" / ".planner-session").glob("*.jsonl"))
-    request = role_request(base)
+    if request is None:
+        request = role_request(base)
     if not files and request.get("scope") == "result":
         number = candidate_number(str(request.get("evaluation_path", "")))
         for event in events(root / "events.jsonl"):
@@ -265,14 +282,24 @@ def role_rows(run, ended: bool) -> list[dict]:
             if current_planner and (base.name == "planner" or base.name.startswith("planner_")):
                 continue
             locations.append((f"previous{index}__{base.name}", base, source))
+    session_keys = {}
+    session_handles = {}
     for identifier, base, source in locations:
         role = read_json(base / "host" / "role.json")
         if not role:
             continue
         request_path = role_request_path(base)
-        request = role_request(base)
-        files = session_files(run, identifier)
+        request = role_request(base, request_path, run.request_cache)
+        current = request_path.suffix == ".jsonl" and request_path.is_file()
+        files = _session_files(base, current, role.get("role"), request)
         handles = [run.session(p) for p in files]
+        native_paths = [str(p.resolve()) for p in files]
+        if native_paths:
+            session_handles[identifier] = dict(zip(native_paths, handles))
+            session_keys[identifier] = {
+                p: session_header(Path(p)).get("id") or (p if current else Path(p).name)
+                for p in native_paths
+            }
         turns = sorted(t for h in handles for t in h.stats["turns"])
         tools: dict[str, int] = {}
         for handle in handles:
@@ -301,7 +328,7 @@ def role_rows(run, ended: bool) -> list[dict]:
                 if request.get("number", request.get("selection", {}).get("number")) is not None
                 else candidate_number(str(request.get("evaluation_path", ""))),
                 "scope": request.get("scope"),
-                "session_files": [str(p.resolve()) for p in files],
+                "session_files": native_paths,
                 "workspace": str((base / "work").resolve()) if (base / "work").exists() else None,
                 "active": source is None and not ended and bool(turns and turns[-1][2]),
                 "sessions": [
@@ -339,13 +366,7 @@ def role_rows(run, ended: bool) -> list[dict]:
     # Prefer the continued copy of a native session, then its latest request.
     # Files copied within one timestamp tick can have identical mtimes.
     def identity(row, path):
-        native = Path(path)
-        header = session_header(native)
-        # Legacy exports can lack headers; retain their scoped basename compatibility.
-        base = role_directory(run, row["id"])
-        fallback = str(native.resolve()) if (base / "host/request.jsonl").is_file() else native.name
-        session = header.get("id") or fallback
-        return row["role"], row["experiment"], session
+        return row["role"], row["experiment"], session_keys[row["id"]][path]
 
     owners = {}
     for row in sorted(out, key=lambda r: (r["origin"] is None, r["request_time"])):
@@ -354,7 +375,7 @@ def role_rows(run, ended: bool) -> list[dict]:
     for row in out:
         files = row.pop("session_files")
         owned = [
-            run.session(Path(p))
+            session_handles[row["id"]][p]
             for p in dict.fromkeys(files)
             if owners[identity(row, p)] == (row["id"], p)
         ]
@@ -371,6 +392,8 @@ def role_rows(run, ended: bool) -> list[dict]:
 
 
 def candidate_number(candidate: str) -> int | None:
+    if not candidate:
+        return None
     path = Path(candidate)
     for part in path.parts:
         match = re.fullmatch(r"worker_reviewer(\d+)", part)
@@ -381,20 +404,19 @@ def candidate_number(candidate: str) -> int | None:
 
 
 def event_number(event: dict) -> int | None:
+    number = event.get("experiment")
+    if isinstance(number, int):
+        return number
     selected = event.get("selection") if "selection" in event else event.get("best")
-    return next(
-        (
-            number
-            for number in (
-                event.get("experiment"),
-                (event.get("latest") or {}).get("number"),
-                (selected or {}).get("number"),
-                candidate_number(str(event.get("candidate", ""))),
-            )
-            if isinstance(number, int)
-        ),
-        None,
-    )
+    for number in ((event.get("latest") or {}).get("number"), (selected or {}).get("number")):
+        if isinstance(number, int):
+            return number
+    return candidate_number(str(event.get("candidate", "")))
+
+
+def lineage_roles(roles: list[dict], paths: set[Path]) -> list[dict]:
+    names = {str(path) for path in paths}
+    return [r for r in roles if r["origin"] is None or r["origin"]["run"] in names]
 
 
 def collect(run) -> dict:
@@ -419,21 +441,41 @@ def collect(run) -> dict:
         else None
     )
     task = read_json(run.path / "task-view.json")
-    trail = run.trail()
+    lineage = {run.path, *lineage_runs(run.path)} if run.segments else {run.path}
+    parts = tuple(part for part in run.segments if part.path in lineage)
+    trail = run.trail(parts)
     runtime = runtime_config(run)
     config = configuration(plan_markdown(run), runtime)
     ended = (run.path / "result.json").exists() or state.get("status") in ENDED_STATUS
     roles = role_rows(run, ended)
-    attempts: dict[tuple[int, int | str], dict] = {}
+    experiment_roles = [
+        role
+        for role in lineage_roles(roles, lineage)
+        if role["role"] in {"worker", "experiment_reviewer"}
+    ]
+    attempts: dict[int, dict[int | str, dict]] = defaultdict(dict)
     current: dict[int, dict] = {}
     pending_experiments = {item["number"]: item for item in state.get("pending_experiments", [])}
     numbers = set(state.get("experiments") or []) | pending_experiments.keys()
     by_instruction: dict[str, int] = {}
-    for item in [
-        *(e.get("latest", {}) for e in trail),
-        state.get("latest", {}),
-        *state.get("history", []),
-    ]:
+    by_experiment: dict[int, list[dict]] = defaultdict(list)
+    candidates = []
+    latest_events = []
+    legacy_design_review = any(r["scope"] == "design" for r in experiment_roles)
+    for event in trail:
+        number = event_number(event)
+        if number is not None:
+            by_experiment[number].append(event)
+        if "latest" in event:
+            latest_events.append(event["latest"])
+        numbers.update(event.get("experiments") or [])
+        n = event.get("experiment") or candidate_number(str(event.get("candidate", "")))
+        if isinstance(n, int):
+            numbers.add(n)
+        if event.get("candidate"):
+            candidates.append(str(event["candidate"]))
+        legacy_design_review |= event.get("phase") == "design_rejected"
+    for item in chain(latest_events, (state.get("latest"),), state.get("history", [])):
         if not isinstance(item, dict) or not isinstance(item.get("number"), int):
             continue
         n = item["number"]
@@ -442,29 +484,39 @@ def collect(run) -> dict:
             by_instruction[item["instruction"]] = n
         # Shared output paths stay fixed across repairs; attempt identifies the implementation.
         # Historical runs without attempt metadata had a distinct path for each implementation.
-        key = n, item.get("attempt", str(item.get("candidate") or ""))
-        attempts[key] = {**attempts.get(key, {}), **item}
+        key = item.get("attempt", str(item.get("candidate") or ""))
+        attempts[n][key] = {**attempts[n].get(key, {}), **item}
         current[n] = item
     # Requests associate concurrent role instances with their assumption, without polling processes.
-    for role in roles:
+    for role in experiment_roles:
         req = role["request"]
         n = req.get("number") or candidate_number(str(req.get("evaluation_path", "")))
         if n and req.get("instruction"):
             by_instruction[req["instruction"]] = n
             numbers.add(n)
-    for event in trail:
-        numbers.update(event.get("experiments") or [])
-        n = event.get("experiment") or candidate_number(str(event.get("candidate", "")))
-        if isinstance(n, int):
-            numbers.add(n)
-    legacy_design_review = any(r["scope"] == "design" for r in roles) or any(
-        e.get("phase") == "design_rejected" for e in trail
-    )
+    numbers.discard(0)  # A delivery repair of the baseline is not planner-admitted work.
+    linked_roles: dict[int, list[dict]] = defaultdict(list)
+    for role in sorted(experiment_roles, key=lambda r: r["request_time"]):
+        req = role["request"]
+        rn = req.get("number")
+        if rn is None:
+            rn = candidate_number(str(req.get("evaluation_path", "")))
+        if rn is None:
+            rn = by_instruction.get(req.get("instruction", ""))
+        if rn is None and role["role"] == "worker":
+            suffix = re.escape(role["id"].rsplit("_", 1)[-1])
+            pattern = re.compile(rf"-0*{suffix}-worker$")
+            for candidate in candidates:
+                if pattern.search(candidate):
+                    rn = candidate_number(candidate)
+        if rn is not None and rn in numbers:
+            role["assumption"] = rn
+            linked_roles[rn].append(role)
     rows = []
     for n in sorted(numbers):
-        rounds = [value for (number, _), value in attempts.items() if number == n]
+        rounds = list(attempts[n].values())
         latest = current.get(n, {})
-        experiment_events = [e for e in trail if event_number(e) == n]
+        experiment_events = by_experiment[n]
         lifecycle = [
             e
             for e in experiment_events
@@ -474,21 +526,7 @@ def collect(run) -> dict:
         stale = last_event.get("phase") == "evaluation_invalidated" or bool(
             latest.get("evaluation_stale") and last_event.get("phase") != "evaluating"
         )
-        linked = []
-        for role in roles:
-            req = role["request"]
-            rn = req.get("number") or candidate_number(str(req.get("evaluation_path", "")))
-            rn = rn or by_instruction.get(req.get("instruction", ""))
-            if rn is None and role["role"] == "worker":
-                suffix = role["id"].rsplit("_", 1)[-1]
-                for event in trail:
-                    candidate = str(event.get("candidate", ""))
-                    if re.search(rf"-0*{re.escape(suffix)}-worker$", candidate):
-                        rn = candidate_number(candidate)
-            if rn == n:
-                role["assumption"] = n
-                linked.append(role)
-        linked.sort(key=lambda r: r["request_time"])
+        linked = linked_roles[n]
         repair = max(
             [r.get("repair_round", 0) for r in rounds]
             + [r["request"].get("repair_round", 0) for r in linked]
@@ -699,9 +737,9 @@ def collect(run) -> dict:
         "selection": selection,
         "selection_source": selection_source,
         "baseline": baseline,
-        "timing": timing(trail) if run.segments else run.records.cached_timing,
+        "timing": timing(trail, run.timing_cache),
         "pauses": timeline_pauses(run),
-        "gpu_jobs": gpu.collect([part.path for part in run.segments] or [run.path], trail),
+        "gpu_jobs": gpu.collect([part.path for part in parts] or [run.path], trail, closed=ended),
     }
 
 
