@@ -317,9 +317,7 @@ installation and global configuration untouched.
   active account file for every request. On an authentication failure the host rereads the
   account file and restarts the role once in its native session. When the token cannot cover
   the remaining budget plus the one-hour margin, the host asks Pi's OAuth resolver to
-  refresh the exact configured account file under a lock. The default resolver does not
-  run inference. An explicit `auth_refresh_command` uses the Pi CLI calling convention
-  described in [Writing a task](writing-a-task.md#providers).
+  refresh the exact configured account file under a lock, without running inference.
 - **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): an
   interrupted run can continue in a *new* directory without modifying the source if it wrote
   a closed, current-format `result.json` before selection or during the initial delivery

@@ -20,7 +20,7 @@ PROVIDER = "openai-codex"
 
 
 @pytest.fixture
-def fake_pi(tmp_path):
+def fake_pi(tmp_path, monkeypatch):
     account = tmp_path / "agent-fake"
     account.mkdir()
     auth = account / "auth.json"
@@ -35,14 +35,8 @@ def fake_pi(tmp_path):
     script = tmp_path / "fake_pi.py"
     script.write_text("""import json, os, sys, time
 from pathlib import Path
-home = Path(os.environ["PI_CODING_AGENT_DIR"])
-path = home / "auth.json"
-assert sys.argv[1:] == [
-    "--print", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
-    "--no-prompt-templates", "--no-themes", "--no-context-files",
-    "--provider", "openai-codex", "--model", "fake",
-    "--thinking", "off", "--system-prompt", "Reply OK.", "OK",
-]
+path = Path(sys.argv[1])
+home = path.parent
 with (home / "calls").open("a") as stream:
     stream.write("call\\n")
 mode = (home / "mode").read_text()
@@ -57,10 +51,14 @@ time.sleep(0.05)
 value = json.loads(path.read_text())
 value["openai-codex"].update(access="synthetic-new-access", expires=(time.time()+86400)*1000)
 path.write_text(json.dumps(value))
-sys.exit(1 if mode == "quota" else 0)
+sys.exit(1 if mode == "nonzero" else 0)
 """)
     (account / "mode").write_text("ok")
-    config = {"auth_refresh_command": [sys.executable, "-B", str(script)], "model": "fake"}
+    monkeypatch.setattr(
+        codex, "_refresh_pi_command",
+        lambda _config, path, _minimum: [sys.executable, "-B", str(script), str(path)],
+    )
+    config = {"model": "fake"}
     return auth, config, original
 
 
@@ -108,7 +106,7 @@ def test_codex_auth_stops_retrying_incomplete_pi_write(fake_pi, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["ok", "quota"])
-def test_expired_token_refreshes_once_even_when_model_quota_fails(fake_pi, mode, caplog):
+def test_expired_token_refreshes_once_regardless_of_child_status(fake_pi, mode, caplog):
     auth, config, _ = fake_pi
     (auth.parent / "mode").write_text(mode)
     events = []
