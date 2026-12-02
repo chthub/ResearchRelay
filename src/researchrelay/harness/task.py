@@ -1,12 +1,14 @@
-"""Small, domain-independent task and evaluator contract. No file-content hashing."""
+"""Small, domain-independent task and evaluator contract."""
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +166,25 @@ class Evaluator:
     parameters: dict = field(default_factory=dict)
 
 
+def _evaluator_sha256(directory: Path, data_inputs: set[Path]) -> str:
+    def files(root: Path) -> Iterator[Path]:
+        for path in root.iterdir():
+            if path in data_inputs or path.name == "__pycache__":
+                continue
+            if path.is_dir() and not path.is_symlink():
+                yield from files(path)
+            elif path.suffix != ".pyc" and path.is_file():
+                yield path
+
+    digest = sha256()
+    for path in sorted(files(directory)):
+        content = path.read_bytes()
+        digest.update(os.fsencode(path.relative_to(directory)) + b"\0")
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    return digest.hexdigest()
+
+
 @dataclass(frozen=True)
 class Task:
     name: str
@@ -279,7 +300,7 @@ class Task:
         return result
 
     def evaluation_contract(self) -> dict:
-        """Host-only resume check; compare input locations without reading their contents."""
+        """Host-only resume check: hash evaluator code and compare data input locations."""
         root = self._task_directory
         if (
             root is not None
@@ -298,8 +319,14 @@ class Task:
             return {name: location(path) for name, path in paths.items()}
 
         evaluator = self.evaluator
+        data_inputs = {
+            *self.inputs.values(),
+            *evaluator.private_inputs.values(),
+            *evaluator.delivery_inputs.values(),
+        }
         return {
             "directory": location(evaluator.directory),
+            "directory_sha256": _evaluator_sha256(evaluator.directory, data_inputs),
             "command": list(evaluator.command),
             "generate": list(evaluator.generate) if evaluator.generate is not None else None,
             "finalize": list(evaluator.finalize) if evaluator.finalize is not None else None,

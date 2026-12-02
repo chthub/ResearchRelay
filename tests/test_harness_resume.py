@@ -86,13 +86,10 @@ def frozen_evaluation(tmp_path):
     )
     path.write_text(json.dumps(value))
     source, _, config, limits = source_run(tmp_path, Task.load(path))
-    contract = {
-        **value["evaluator"],
-        "directory": "source/evaluator",
-        "inputs": {"numbers": "task/numbers.txt"},
-        "private_inputs": {"expected": "task/private/expected.txt"},
-    }
-    (source / "evaluation-contract.json").write_text(json.dumps(contract))
+    contract = json.loads((source / "evaluation-contract.json").read_text())
+    assert contract["directory"] == "source/evaluator"
+    assert contract["inputs"] == {"numbers": "task/numbers.txt"}
+    assert contract["private_inputs"] == {"expected": "task/private/expected.txt"}
     return source, path, value, config, limits
 
 
@@ -118,6 +115,36 @@ def test_resume_rejects_changed_evaluator(frozen_evaluation, field, replacement)
     path.write_text(json.dumps(value))
     with pytest.raises(RelayError, match="evaluator differs"):
         load_resume(source, Task.load(path), config, limits)
+
+
+def test_resume_rejects_evaluator_code_changed_in_place(frozen_evaluation):
+    source, path, value, config, limits = frozen_evaluation
+    script = Path(value["evaluator"]["directory"]) / "evaluate.py"
+    script.write_text(script.read_text() + "\n# Changed scorer\n")
+    with pytest.raises(RelayError, match="evaluator differs"):
+        load_resume(source, Task.load(path), config, limits)
+
+
+def test_resume_ignores_evaluator_bytecode_and_data_changes(tmp_path):
+    package = tmp_path / "package"
+    shutil.copytree(EXAMPLE.parent, package)
+    path = package / "task.json"
+    value = json.loads(path.read_text())
+    data = package / "evaluator/data"
+    data.mkdir()
+    (data / "numbers.txt").write_text("1")
+    value["inputs"]["numbers"] = "evaluator/data"
+    path.write_text(json.dumps(value))
+    source, task, config, limits = source_run(tmp_path, Task.load(path))
+    (data / "numbers.txt").write_text("2")
+    (package / "private/expected.txt").write_text("2")
+    cache = package / "evaluator/__pycache__"
+    cache.mkdir(exist_ok=True)
+    (cache / "ignored.txt").write_text("cache contents")
+    (cache.parent / "evaluate.pyc").write_bytes(b"bytecode")
+    assert load_resume(source, task, config, limits).saved_workers == {
+        1: {"summary": "Already implemented"}
+    }
 
 
 def test_resume_accepts_rebound_frozen_evaluator(frozen_evaluation):

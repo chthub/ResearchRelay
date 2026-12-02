@@ -266,6 +266,8 @@ installation and global configuration untouched.
   interrupted run can continue in a *new* directory without modifying the source if it wrote
   a closed, current-format `result.json` at a supported checkpoint before selection.
   Resume requires the saved `runtime-config.json` and a matching `evaluation-contract.json`.
+  The contract checks evaluator settings, input locations, and a SHA-256 of evaluator files
+  by relative path and contents. It skips Python bytecode and does not hash data inputs.
   Ctrl-C, SIGTERM, and reaching the time budget can close a run; a host killed outright by
   SIGKILL or a node failure cannot be resumed from `state.json`. Interrupted repairs and
   runs interrupted after selection are unsupported. Sessions, request history, evaluations
@@ -334,7 +336,7 @@ with host paths removed, which is how the screenshots in the README were made.
 | `state.json`, `result.json` | status, history, selection, budgets, quota waits |
 | `events.jsonl` | typed lifecycle events |
 | `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
-| `evaluation-contract.json` | host-only evaluator settings and input paths required for resume |
+| `evaluation-contract.json` | host-only evaluator settings, evaluator file digest, and input paths required for resume |
 | `work/` | the shared research tree above |
 | `experiments/NNN/attempt-K/` | per-attempt links to task, evaluation, review; `snapshot/` copy before each formal repair |
 | `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |
