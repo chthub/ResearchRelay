@@ -164,7 +164,7 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 | Field | Meaning |
 |---|---|
 | `provider`, `model`, `thinking` | defaults for all roles; `roles.<role>` can override them. `thinking` must be a nonempty string. |
-| `snapshot` | path to a Pi `models.json` descriptor (`researchrelay model-snapshot` writes one). A role can override it with a `snapshot` or `models` path or inline descriptor object; if the role sets both, its `snapshot` takes precedence. For Codex, a descriptor can use `modelOverrides` with a model bundled in the configured Pi installation. |
+| `snapshot` | path to a Pi `models.json` descriptor (`researchrelay model-snapshot` writes one). A role can override it with its own `snapshot` path or inline descriptor object. For Codex, a descriptor can use `modelOverrides` with a model bundled in the configured Pi installation. |
 | `runtime_env`, `node_modules` | Python environment with executable `bin/python`; Pi installation directory |
 | `cpus`, `max_workers` | total CPUs; parallel experiment limit (each gets a disjoint CPU subset) |
 | `planner_mode` | `"batch"` (default) asks the planner after the whole batch; `"rolling"` asks after each finished experiment, grouping results that arrive while the planner is busy |
@@ -200,8 +200,9 @@ and the bundled role prompts and Pi extensions are available from a checkout or 
 wheel. Install the Pi Node dependencies separately. The default template generates a script for a
 Slurm cluster. Use
 `--template-dir` with [`examples/local/`](../examples/local/) to launch on the current machine.
-During freeze, `--set roles.worker.contextWindow=VALUE` changes the context window in the
-frozen worker model descriptor; direct runs take it from the descriptor itself.
+During freeze, `--set 'roles.worker.snapshot="worker.json"'` overrides a template's default
+worker model descriptor. `--set roles.worker.contextWindow=VALUE` changes the context window
+in the frozen descriptor; direct runs take it from the descriptor itself.
 
 Optional offline analysis can supply an `audit(run_dir, out_dir[, options])` plugin to
 `harness audit --plugin PATH`. It returns a dictionary and can write reports under `out_dir`.

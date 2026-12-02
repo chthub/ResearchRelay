@@ -1732,14 +1732,14 @@ def test_missing_accounting_command_fails_before_any_model_prompt(setup, tmp_pat
     assert not (tmp_path / "shared" / "work/fake.prompts.jsonl").exists()
 
 
-def test_role_override_and_models_path_are_explicit(setup, tmp_path):
+def test_role_override_and_snapshot_path_are_explicit(setup, tmp_path):
     make, _ = setup
     runner = make()
     snapshot = tmp_path / "worker-models.json"
     snapshot.write_text(
         json.dumps({"providers": {"openai-codex": {"models": [{"id": "explicit-worker"}]}}})
     )
-    runner.config["roles"] = {"worker": {"model": "explicit-worker", "models": str(snapshot)}}
+    runner.config["roles"] = {"worker": {"model": "explicit-worker", "snapshot": str(snapshot)}}
     act(runner, tmp_path / "shared" / "worker")
     private = runner.root / "worker-worker"
     assert json.loads((private / "host/role.json").read_text())["model"] == "explicit-worker"
@@ -2012,7 +2012,7 @@ def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch)
             "planner": {
                 "provider": claude.NAME,
                 "model": opus,
-                "models": str(planner_snapshot),
+                "snapshot": str(planner_snapshot),
             }
         },
     )

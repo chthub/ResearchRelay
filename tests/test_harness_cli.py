@@ -47,14 +47,13 @@ def runtime(tmp_path):
     return path
 
 
-@pytest.mark.parametrize("field", ["models", "snapshot"])
-def test_check_accepts_inline_role_descriptor(runtime, field):
+def test_check_accepts_inline_role_descriptor(runtime):
     config = json.loads(runtime.read_text())
     descriptor = {"providers": {"openai-codex": {"models": [{"id": "worker-model"}]}}}
-    config["roles"] = {"worker": {"model": "worker-model", field: descriptor}}
+    config["roles"] = {"worker": {"model": "worker-model", "snapshot": descriptor}}
     runtime.write_text(json.dumps(config))
     loaded, _ = cli.runtime_config(runtime)
-    assert loaded["roles"]["worker"][field] == descriptor
+    assert loaded["roles"]["worker"]["snapshot"] == descriptor
 
 
 def test_check_loads_web_config_with_headers(runtime):
@@ -121,7 +120,7 @@ def test_cli_reports_missing_model_descriptor(
     config = json.loads(runtime.read_text())
     missing = runtime.parent / "missing-models.json"
     if role_override:
-        config["roles"] = {"worker": {"models": missing.name}}
+        config["roles"] = {"worker": {"snapshot": missing.name}}
     else:
         config["snapshot"] = missing.name
     runtime.write_text(json.dumps(config))
@@ -133,7 +132,7 @@ def test_cli_reports_missing_model_descriptor(
     assert entrypoint.main() == 2
     message = capsys.readouterr().err
     assert str(missing) in message
-    assert ("roles.worker.models" if role_override else "snapshot") in message
+    assert ("roles.worker.snapshot" if role_override else "snapshot") in message
 
 
 @pytest.mark.parametrize("command", ["check", "prepare"])
@@ -269,7 +268,7 @@ def test_offline_commands_validate_anthropic_thinking(runtime, model, supported,
         "planner": {
             "provider": claude.NAME,
             "model": model,
-            "models": snapshot.name,
+            "snapshot": snapshot.name,
             "thinking": thinking,
         },
     }

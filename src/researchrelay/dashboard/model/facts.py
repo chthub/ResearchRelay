@@ -42,10 +42,12 @@ def runtime_config(run) -> dict:
     if runtime:
         directory = path.resolve().parent
         for settings in (runtime, *(runtime.get("roles") or {}).values()):
-            for key in ("snapshot", "models"):
-                value = settings.get(key)
-                if isinstance(value, str):
-                    settings[key] = str(directory / Path(value).expanduser())
+            # Finished runs may still use the old model catalog key.
+            if "models" in settings and "snapshot" not in settings:
+                settings["snapshot"] = settings["models"]
+            value = settings.get("snapshot")
+            if isinstance(value, str):
+                settings["snapshot"] = str(directory / Path(value).expanduser())
     return runtime
 
 
@@ -95,7 +97,7 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
         config["roles"] = {}
         for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
             effective = role_config(runtime, role)
-            snapshot = effective.get("snapshot", effective.get("models"))
+            snapshot = effective.get("snapshot")
             if isinstance(snapshot, str):
                 snapshot = read_json(Path(snapshot).expanduser())
             catalog = (snapshot or {}).get("providers", {}).get(effective.get("provider"), {})

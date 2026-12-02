@@ -18,10 +18,7 @@ TASK_IN_SANDBOX = "/task.md"
 
 def role_config(config: dict, role: str | None) -> dict:
     override = config.get("roles", {}).get(role, {}) if role is not None else {}
-    effective = config | override
-    if "models" in override and "snapshot" not in override:
-        effective.pop("snapshot", None)
-    return effective
+    return config | override
 
 
 def descriptor_model(descriptor: dict, config: dict) -> dict:

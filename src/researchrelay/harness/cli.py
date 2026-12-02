@@ -94,11 +94,11 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
             not isinstance(settings["thinking"], str) or not settings["thinking"]
         ):
             raise RelayError(f"{path}: {prefix}thinking must be a nonempty string")
-        for key in ("snapshot", "models", "runtime_env", "node_modules"):
-            if key not in settings and (name is not None or key == "models"):
+        for key in ("snapshot", "runtime_env", "node_modules"):
+            if key not in settings and name is not None:
                 continue
             raw = settings.get(key)
-            if name is not None and key in {"snapshot", "models"} and isinstance(raw, dict):
+            if name is not None and key == "snapshot" and isinstance(raw, dict):
                 continue
             if not isinstance(raw, str) or not raw:
                 raise RelayError(f"{path}: {prefix}{key} requires an explicit path")
@@ -185,9 +185,8 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         effective = role_config(config, role)
         provider = providers.harness_provider(role, effective)
         override = roles.get(role, {})
-        key = "snapshot" if "snapshot" in effective else "models"
-        label = f"roles.{role}.{key}" if key in override else key
-        descriptor = effective[key]
+        label = f"roles.{role}.snapshot" if "snapshot" in override else "snapshot"
+        descriptor = effective["snapshot"]
         try:
             if isinstance(descriptor, dict):
                 models = descriptor

@@ -206,7 +206,7 @@ def snapshots(config: dict, base: Path, out: Path) -> None:
     for role in (None, *config.get("roles", {})):
         override = config if role is None else config["roles"][role]
         effective = role_config(config, role)
-        raw = effective.get("snapshot", effective.get("models"))
+        raw = effective.get("snapshot")
         if isinstance(raw, dict):
             descriptor = copy.deepcopy(raw)
             name = "pi-models.json" if role is None else f"{role}-models.json"
@@ -217,7 +217,7 @@ def snapshots(config: dict, base: Path, out: Path) -> None:
                 raise RelayError("Supply a model descriptor, never an auth/profile file")
             descriptor = read_json(source)
         else:
-            raise RelayError("Every model requires an explicit snapshot/models descriptor")
+            raise RelayError("Every model requires an explicit snapshot descriptor")
         for provider in descriptor.get("providers", {}).values():
             key = provider.get("apiKey")
             if key is not None and (
@@ -249,7 +249,6 @@ def snapshots(config: dict, base: Path, out: Path) -> None:
         if not target.exists():
             write_json(target, descriptor)
         override["snapshot"] = str(target)
-        override.pop("models", None)
         if role is not None and raw == config.get("snapshot") and "contextWindow" not in override:
             # Keep inherited fields inherited when no separate descriptor is required.
             if override["snapshot"] == config["snapshot"]:
@@ -260,9 +259,9 @@ def model_windows(config: dict) -> dict:
     result = {}
     for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
         model = role_config(config, role)
-        raw = model.get("snapshot", model.get("models"))
+        raw = model.get("snapshot")
         if not isinstance(raw, (str, dict)):
-            raise RelayError("Every model requires an explicit snapshot/models descriptor")
+            raise RelayError("Every model requires an explicit snapshot descriptor")
         descriptor = raw if isinstance(raw, dict) else read_json(Path(raw))
         try:
             result[role] = descriptor_model(descriptor, model).get("contextWindow")
@@ -463,7 +462,7 @@ def freeze(args: argparse.Namespace) -> dict:
     # Resolve runtime file paths before relocating inherited package paths.
     for obj in (config, *config.get("roles", {}).values()):
         for field in (
-            "snapshot", "models", "auth_file", "runtime_env", "node_modules", "web_search_config"
+            "snapshot", "auth_file", "runtime_env", "node_modules", "web_search_config"
         ):
             if isinstance(obj.get(field), str):
                 obj[field] = str((runtime_path.parent / Path(obj[field]).expanduser()).resolve())
@@ -486,15 +485,10 @@ def freeze(args: argparse.Namespace) -> dict:
     for name, obj in [(None, config), *config.get("roles", {}).items()]:
         provider = obj.get("provider", config["provider"])
         prefix = "" if name is None else f"roles.{name}."
-        explicit = any(
-            value.split("=", 1)[0] in {prefix + "snapshot", prefix + "models"} for value in args.set
-        )
+        explicit = any(value.split("=", 1)[0] == prefix + "snapshot" for value in args.set)
         # Registered providers maintain their current model descriptors. Reuse
         # deployment/runtime settings, not stale copies of those descriptors.
-        role_models = (
-            name is not None and "models" in obj and "snapshot" not in role_config(config, name)
-        )
-        if provider in provider_defaults and not explicit and not role_models:
+        if provider in provider_defaults and not explicit:
             obj["snapshot"] = str(templates / provider_defaults[provider]["snapshot"])
     if args.cpus is not None:
         config["cpus"] = args.cpus
