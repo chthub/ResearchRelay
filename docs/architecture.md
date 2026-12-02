@@ -8,6 +8,21 @@ CPUs and budgets.
 
 This page describes the mechanisms and where each one lives in `src/researchrelay/`.
 
+## Offline pre-run checks
+
+- `researchrelay harness check` validates the task, including declared paths, output names
+  and evaluator configuration. With `--runtime`, it also validates runtime settings and
+  provider-specific role settings.
+- `researchrelay harness prepare` requires a runtime file, validates the same configuration
+  and prints a run plan for review: models and tools by role, budgets, and which paths are
+  visible to research roles or only to the evaluator.
+- `researchrelay doctor` reports the local Python environment, Node, Pi and Claude CLI
+  availability and versions, GPU information from `nvidia-smi`, whether PyTorch is installed,
+  CPU affinity and whether a Slurm job ID is set. It does not test CUDA through PyTorch.
+
+None of these commands calls a model. The harness checks also leave the evaluator unrun
+and defer checking the requested CPU count against the current allocation until `run`.
+
 ## The run loop
 
 ```mermaid
@@ -90,6 +105,13 @@ and returns a job ID; a run-wide background manager submits and tracks the job t
 Slurm submits one single-node job per request and groups active jobs into one status
 query no more often than every 15 s. The local backend queues work until the current
 run's GPUs are free.
+
+Both backends require `max_gpus_per_job` and `max_minutes_per_job`. Three admission caps
+are independently optional: `max_gpu_hours` for the whole run,
+`max_jobs_per_experiment` for total admitted jobs per experiment, and
+`max_running_jobs_per_experiment` for queued or running jobs per experiment. Omitting a
+key leaves that cap unset. See [worker GPU jobs](writing-a-task.md#worker-gpu-jobs)
+for accounting details.
 
 On the compute node, `harness/gpu_runner.py` resolves `CUDA_VISIBLE_DEVICES` against the
 UUIDs and indices that `nvidia-smi` reports inside the job. It maps each UUID to its
@@ -212,6 +234,14 @@ installation and global configuration untouched.
   the same request in the same native session. When every account is exhausted, the
   affected roles wait for the reset time or retry every `quota_retry_seconds`; waiting counts
   against the wall-clock budget. Events record the account directory name only.
+- **Local Anthropic spend cap** (`providers/claude_spend.py`): set
+  `RELAY_CLAUDE_SPEND_LIMIT_USD` to a positive USD amount to enable the cap and ledger.
+  The host relay prices the token usage Anthropic reports for forwarded requests using
+  the model snapshot and appends it to the host-only ledger (`RELAY_CLAUDE_SPEND_FILE`,
+  default `<key file>.spend.jsonl`).
+  The relay refuses new requests once the recorded total reaches the cap. In-flight
+  requests can still finish and take the total over the cap; unreadable usage does not
+  count toward the total.
 - **Token refresh** (`providers/codex.py`): the relay reads the current access token from the
   active account file for every request. On an authentication failure the host rereads the
   account file and restarts the role once in its native session. When the token cannot cover
