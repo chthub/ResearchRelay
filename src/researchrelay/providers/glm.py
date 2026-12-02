@@ -61,7 +61,7 @@ def snapshot(profile: Path, output: Path) -> dict:
         "context_window": candidates[0].get("contextWindow"),
         "output": str(output),
         "model_called": False,
-        "credentials_read": False,
+        "credentials_copied": False,
     }
 
 

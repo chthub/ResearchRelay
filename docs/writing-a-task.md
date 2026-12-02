@@ -278,6 +278,10 @@ a usage-limit error into a reset time), `auth_file` and `covers` (whether an acc
 serve until a deadline). The core handles account switching and waiting generically through
 these hooks.
 
+The `model-snapshot` receipt reports `credentials_copied: false` for the descriptor and
+`model_called: false`. Codex, DeepSeek and GLM may read known host credentials to scan
+the written descriptor for leaks.
+
 The built-in providers show the range:
 
 - [`glm.py`](../src/researchrelay/providers/glm.py): a local OpenAI-compatible gateway on

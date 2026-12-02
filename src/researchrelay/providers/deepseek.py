@@ -37,7 +37,7 @@ def deepseek_key() -> str:
 
 
 def snapshot(catalog: Path, output: Path, model_id: str = MODEL) -> dict:
-    """One model from Pi's bundled DeepSeek catalog; the key is an env reference, never read."""
+    """Copy one model from Pi's bundled DeepSeek catalog and scan it for known secrets."""
     entries = load_json(catalog).get(API, {}).values()
     candidates = [m for m in entries if m.get("id") == model_id and m.get("type") == "chat"]
     if len(candidates) != 1:
@@ -70,7 +70,7 @@ def snapshot(catalog: Path, output: Path, model_id: str = MODEL) -> dict:
         "max_tokens": model.get("maxTokens"),
         "output": str(output),
         "model_called": False,
-        "credentials_read": False,
+        "credentials_copied": False,
     }
 
 
