@@ -23,7 +23,7 @@ PROVIDER = "openai-codex"
 def fake_pi(tmp_path):
     account = tmp_path / "agent-fake"
     account.mkdir()
-    auth = account / "auth.json"
+    auth = account / "renamed.json"
     original = {
         "type": "oauth",
         "access": "synthetic-old-access",
@@ -35,8 +35,10 @@ def fake_pi(tmp_path):
     script = tmp_path / "fake_pi.py"
     script.write_text("""import json, os, sys, time
 from pathlib import Path
-home = Path(os.environ["PI_CODING_AGENT_DIR"])
-assert all(flag in sys.argv for flag in ("--no-session", "--no-tools", "--no-extensions"))
+path = Path(sys.argv[1])
+home = path.parent
+assert path.name == "renamed.json"
+assert int(sys.argv[2]) > 3600000
 with (home / "calls").open("a") as stream:
     stream.write("call\\n")
 mode = (home / "mode").read_text()
@@ -48,13 +50,13 @@ if mode == "timeout":
 if mode == "fail":
     sys.exit(1)
 time.sleep(0.05)
-path = home / "auth.json"
 value = json.loads(path.read_text())
 value["openai-codex"].update(access="synthetic-new-access", expires=(time.time()+86400)*1000)
 path.write_text(json.dumps(value))
 sys.exit(1 if mode == "quota" else 0)
 """)
     (account / "mode").write_text("ok")
+    (account / "auth.json").write_text("unused sibling")
     config = {"auth_refresh_command": [sys.executable, "-B", str(script)], "model": "fake"}
     return auth, config, original
 
@@ -221,19 +223,18 @@ def test_startup_refresh_uses_runtime_and_emits_no_credentials(fake_pi, tmp_path
 
 def test_default_command_uses_installed_pi_entry_without_path_pi(tmp_path, monkeypatch):
     modules = tmp_path / "node_modules"
-    entry = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-    entry.parent.mkdir(parents=True)
-    entry.touch()
+    modules.mkdir()
     runtime = tmp_path / "runtime"
     (runtime / "bin").mkdir(parents=True)
     (runtime / "bin/node").touch()
     monkeypatch.setattr(codex.shutil, "which", lambda _: None)
-    assert codex._refresh_pi_command(
-        {"node_modules": str(modules), "runtime_env": str(runtime)}
-    ) == [
-        str(runtime / "bin/node"),
-        str(entry),
-    ]
+    path = tmp_path / "account.json"
+    command = codex._refresh_pi_command(
+        {"node_modules": str(modules), "runtime_env": str(runtime)}, path, 4800000
+    )
+    assert command[:3] == [str(runtime / "bin/node"), "--input-type=module", "-e"]
+    assert "getAuth" in command[3]
+    assert command[4:] == [str(modules), str(path), "4800000"]
 
 
 def test_lock_timeout_never_calls_pi(fake_pi):
