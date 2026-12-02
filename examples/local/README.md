@@ -9,12 +9,12 @@ want the run tied to an exact source commit, checked offline before it starts, a
 the background with progress lines and a `_SUCCESS` marker.
 
 ```bash
-researchrelay harness freeze --template-dir examples/local \
-  --task /tmp/toy-task/task.json --runtime runtime.json --out launches/toy-1 \
-  --cpus 4 --job-name toy --output-root runs --log-dir logs
-cat launches/toy-1/README.md       # run plan and the launch command
+.venv/bin/researchrelay harness freeze --template-dir examples/local \
+  --task /tmp/toy-task/task.json --runtime outputs/setup/runtime.json \
+  --out outputs/launches/toy-1 --cpus 4 --job-name toy --output-root runs --log-dir logs
+cat outputs/launches/toy-1/README.md       # run plan and the launch command
 # then start it with the printed command, for example:
-nohup bash launches/toy-1/toy.sh > logs/toy.log 2>&1 &
+nohup bash outputs/launches/toy-1/toy.sh > logs/toy.log 2>&1 &
 ```
 
 | File | Purpose |

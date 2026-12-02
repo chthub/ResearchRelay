@@ -95,11 +95,24 @@ def attempt(number, score, *, accepted=True):
     }
 
 
-def write_run(root: Path, name="demo-123456", *, status="interrupted", task="demo_task") -> Path:
-    run = root / name / "run"
+def write_run(
+    root: Path, name="demo-123456", *, status="interrupted", task="demo_task", wrapped=False
+) -> Path:
+    run = root / name
+    if wrapped:
+        run /= "run"
     run.mkdir(parents=True)
-    (root / name / "runtime.json").write_text(
-        json.dumps({"candidates": 5, "model_calls": 100, "seconds": 3600})
+    (run / "runtime-config.json").write_text(
+        json.dumps(
+            {
+                "provider": "test-provider",
+                "model": "test-model",
+                "roles": {"worker": {"thinking": "high"}},
+                "candidates": 5,
+                "model_calls": 100,
+                "seconds": 3600,
+            }
+        )
     )
     state = {
         "status": status,
@@ -153,7 +166,7 @@ def continuation_chain(tmp_path):
     old, new = tmp_path / "old", tmp_path / "new"
     paths = []
     for index, name in enumerate(("demo-100001", "demo-100002", "demo-100003", "demo-100004")):
-        path = write_run(old if index == 0 else new, name)
+        path = write_run(old if index == 0 else new, name, wrapped=True)
         state = json.loads((path / "state.json").read_text())
         if index:
             parent = paths[0] if index < 3 else paths[2]
@@ -169,9 +182,9 @@ def continuation_chain(tmp_path):
         if index == 3:
             state.update(status="completed", goal_met=True, error=None)
         (path / "state.json").write_text(json.dumps(state))
-        (path / "runtime-config.json").write_text(
-            json.dumps({"auth_file": f"/private/agent-test-{index}/auth.json"})
-        )
+        runtime = json.loads((path / "runtime-config.json").read_text())
+        runtime["auth_file"] = f"/private/agent-test-{index}/auth.json"
+        (path / "runtime-config.json").write_text(json.dumps(runtime))
         events: list[dict] = [
             json.loads(line) for line in (path / "events.jsonl").read_text().splitlines()
         ]
@@ -273,6 +286,26 @@ def test_continuation_aggregates_without_counting_inherited_state_or_sessions_tw
 def registry(tmp_path):
     write_run(tmp_path)
     return Registry([tmp_path], [])
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_dashboard_uses_the_runtime_recorded_by_the_cli(tmp_path, wrapped):
+    path = write_run(tmp_path, "demo", wrapped=wrapped)
+    if wrapped:
+        (path.parent / "runtime.json").write_text(json.dumps({"candidates": 1}))
+
+    run = Registry([tmp_path], []).scan()[0]
+    profiles = Profiles()
+    card = views.card(run, profiles)
+    assert (card["limit"], card["calls_limit"]) == (5, 100)
+    summary = views.summary(run, profiles)
+    assert summary["budget"]["experiments"]["limit"] == 5
+    assert summary["clock"]["limit_s"] == 3600
+    config = views.config_view(run, profiles)
+    assert config["roles"]["worker"]["model"] == "test-model"
+    assert config["roles"]["worker"]["thinking"] == "high"
+    assert config["limits"]["model_calls"] == 100
+    assert config["limits"]["seconds"] == 3600
 
 
 def test_effective_time_budget_reaches_summary_and_config(tmp_path):
@@ -423,9 +456,28 @@ def test_summary_answers_304_until_the_run_changes(server):
     status, etag, body = fetch(url)
     assert status == 200 and json.loads(body)["name"] == "done-1"
     assert fetch(url, etag)[0] == 304
-    with (runs / "done-1/run/events.jsonl").open("a") as stream:
+    with (runs / "done-1/events.jsonl").open("a") as stream:
         stream.write("{}\n")
     assert fetch(url, etag)[0] == 200
+
+
+def test_summary_etag_tracks_run_completion_with_recently_cached_facts(server, monkeypatch):
+    monkeypatch.setattr("researchrelay.dashboard.registry.time.time", lambda: 100.0)
+    base, runs = server
+    url = f"{base}/api/run/summary?run=live-2"
+    status, live_tag, body = fetch(url)
+    assert status == 200 and live_tag and not json.loads(body)["ended"]
+
+    run = runs / "live-2"
+    state = json.loads((run / "state.json").read_text())
+    state.update(status="completed", goal_met=True)
+    (run / "state.json").write_text(json.dumps(state))
+    (run / "result.json").write_text("{}")
+
+    status, final_tag, body = fetch(url, live_tag)
+    assert status == 200 and final_tag and final_tag != live_tag
+    assert json.loads(body)["ended"]
+    assert fetch(url, final_tag)[0] == 304
 
 
 def test_quiet_live_run_still_gets_fresh_answers(server, monkeypatch):
@@ -436,7 +488,43 @@ def test_quiet_live_run_still_gets_fresh_answers(server, monkeypatch):
     now = __import__("time").time()
     monkeypatch.setattr("researchrelay.dashboard.registry.time.time", lambda: now + 60)
     assert run.etag() != before and run.etag().startswith(run.rev())
-    assert (runs / "live-2/run/result.json").exists() is False
+    assert (runs / "live-2/result.json").exists() is False
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["per-role", "shared-finished"])
+def test_experiment_sessions_use_per_role_directories(server, shared):
+    base, runs = server
+    run = runs / "done-1"
+    names = {"worker": "worker.jsonl", "reviewer": "2026-11-05T00-00-00-000Z_reviewer.jsonl"}
+    for name, filename in names.items():
+        folder = f"worker_reviewer1-{name}"
+        role = name if name == "worker" else "experiment_reviewer"
+        agent = run / "agents" / folder
+        (agent / "host").mkdir(parents=True)
+        (agent / "host/role.json").write_text(json.dumps({"role": role}))
+        (agent / "host/request.jsonl").write_text(json.dumps({"number": 1}) + "\n")
+        directory = run / "sessions" / ("worker_reviewer1" if shared else folder)
+        directory.mkdir(parents=True, exist_ok=True)
+        (agent / "pi-home").mkdir()
+        (agent / "pi-home/sessions").symlink_to(directory, target_is_directory=True)
+        records = [
+            {"type": "session", "id": name},
+            {"type": "message", "message": {"role": "user", "content": f"hello {name}"}},
+        ]
+        (directory / filename).write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    status, _, body = fetch(f"{base}/api/run/instances?run=done-1")
+    assert status == 200
+    assert {(r["id"], r["role"], r["experiment"]) for r in json.loads(body)["instances"]} == {
+        ("worker_reviewer1-reviewer", "experiment_reviewer", 1),
+        ("worker_reviewer1-worker", "worker", 1),
+    }
+    for name, filename in names.items():
+        status, _, body = fetch(f"{base}/api/session?run=done-1&inst=worker_reviewer1-{name}")
+        assert status == 200
+        session = json.loads(body)
+        assert session["files"] == [filename]
+        assert [e["text"] for e in session["entries"] if e["k"] == "user"] == [f"hello {name}"]
 
 
 def test_continuation_http_keeps_root_segment_logs_separate(server, continuation_chain):

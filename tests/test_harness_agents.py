@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from researchrelay.common import write_json
-from researchrelay.harness import agents, worker_resources
+from researchrelay.harness import agents, pi_launch, worker_resources
 from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, AgentError, PiAgents
 from researchrelay.harness.gpu_backends import JobSpec, JobStatus
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
@@ -44,8 +45,7 @@ def setup(tmp_path, monkeypatch):
         "pi-extensions/harness-accounting/gpu.ts",
         "pi-extensions/harness-accounting/questions.ts",
         "pi-extensions/research-tools/accounting.ts",
-        "src/researchrelay/netfwd.py",
-        "src/researchrelay/harness/pi_boot.py",
+        "pi-extensions/no-detach/index.ts",
     ):
         target = project / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -74,7 +74,7 @@ def setup(tmp_path, monkeypatch):
         finally:
             released.append(run)
 
-    monkeypatch.setattr(agents, "PROJECT", project)
+    monkeypatch.setattr(pi_launch, "PROJECT", project)
     monkeypatch.setattr(agents, "provider_runtime", provider)
     config = {
         "provider": "openai-codex",
@@ -144,6 +144,36 @@ def act(runner, workspace, role="worker", on_question=None, **extra):
         deadline=time.monotonic() + 15,
         on_question=on_question,
     )
+
+
+def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
+    build = tomllib.loads((PROJECT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
+    includes = build["targets"]["wheel"].get("force-include", {})
+    assert {"config/harness-roles", "pi-extensions"} <= includes.keys()
+    installed = tmp_path / "site-packages"
+    for source, target in includes.items():
+        shutil.copytree(PROJECT / source, installed / target)
+    package = installed / "researchrelay"
+    monkeypatch.setattr(pi_launch, "PACKAGE_ROOT", package)
+    monkeypatch.setattr(pi_launch, "PROJECT", tmp_path / "no-checkout")
+
+    make, _ = setup
+    runner = make()
+    assert act(runner, tmp_path / "shared/work")["summary"] == "done"
+    prompts = package / "config/harness-roles"
+    host = runner.root / "work-worker/host"
+    assert (host / "prompt.md").read_text() == (
+        (prompts / "common.md").read_text() + "\n\n" + (prompts / "worker.md").read_text()
+    )
+    paths = json.loads((host / "paths.json").read_text())["paths"]
+    mounts = {p["target"]: p["source"] for p in paths}
+    assert mounts["/opt/harness/harness-accounting"] == str(
+        package / "pi-extensions/harness-accounting"
+    )
+    assert mounts["/opt/harness/research-tools/accounting.ts"] == str(
+        package / "pi-extensions/research-tools/accounting.ts"
+    )
+    assert mounts["/opt/relay/ext/no-detach"] == str(package / "pi-extensions/no-detach")
 
 
 def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch):

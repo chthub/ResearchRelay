@@ -54,6 +54,10 @@ def events(path: Path) -> list[dict]:
     return out
 
 
+def runtime_config(run) -> dict:
+    return read_json(run.path / "runtime-config.json")
+
+
 def configuration(markdown: str, runtime: dict | None = None) -> dict:
     rows = {}
     for line in markdown.splitlines():
@@ -206,18 +210,28 @@ def session_header(path: Path) -> dict:
 
 
 def session_files(run, inst: str) -> list[Path]:
-    """Include persistent planner and result-review conversations in workspaces."""
+    """Read the native conversations for this role instance."""
     base = role_directory(run, inst)
     root = base.parent.parent
-    files = list((base / "pi-home" / "sessions").glob("*.jsonl"))
-    if (base / "host/request.jsonl").is_file():
-        role = read_json(base / "host/role.json").get("role")
+    current = (base / "host/request.jsonl").is_file()
+    role = read_json(base / "host/role.json").get("role") if current else None
+    if role in {"worker", "experiment_reviewer"}:
+        directory = root / "sessions" / base.name
+        if directory.is_dir():
+            return sorted(directory.glob("*.jsonl"), key=stamp)
+        # Finished runs may have one shared session directory for the pair.
+        suffix = "-worker" if role == "worker" else "-reviewer"
+        shared = directory.with_name(base.name.removesuffix(suffix))
         if role == "worker":
-            files = [p for p in files if p.name == "worker.jsonl"]
-        else:
-            identity = "reviewer" if role == "experiment_reviewer" else role
-            files = [p for p in files if session_header(p).get("id") == identity]
-        return sorted(files, key=stamp)
+            worker = shared / "worker.jsonl"
+            return [worker] if worker.is_file() else []
+        return sorted(
+            (p for p in shared.glob("*.jsonl") if session_header(p).get("id") == "reviewer"),
+            key=stamp,
+        )
+    files = list((base / "pi-home" / "sessions").glob("*.jsonl"))
+    if current:
+        return sorted((p for p in files if session_header(p).get("id") == role), key=stamp)
     if not files and base.name.startswith("planner_"):
         files = list((base / "work" / ".planner-session").glob("*.jsonl"))
     request = role_request(base)
@@ -406,7 +420,7 @@ def collect(run) -> dict:
     )
     task = read_json(run.path / "task-view.json")
     trail = run.trail()
-    runtime = read_json(run.metadata_root / "runtime.json")
+    runtime = runtime_config(run)
     config = configuration(plan_markdown(run), runtime)
     ended = (run.path / "result.json").exists() or state.get("status") in ENDED_STATUS
     roles = role_rows(run, ended)

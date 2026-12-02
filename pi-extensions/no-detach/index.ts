@@ -3,16 +3,15 @@
  * background `&` that the same command does not `wait` for. Such processes are invisible to
  * pi-async-bash and to the host, which ends the run (and kills them) once the agent stops.
  *
- * Loaded by the harness for every role (src/researchrelay/harness/pi_launch.py). The rejection text
- * is fixed; harness/pi_launch.py DETACH_REJECTION repeats it so the host can count rejections.
+ * Loaded by the harness for every role (src/researchrelay/harness/pi_launch.py).
  * No runtime imports: the sandbox mounts only this directory.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-export const REJECTION =
+const REJECTION =
   "Rejected: nohup, setsid, disown and a background `&` start processes that this tool does not " +
   "track; they are killed when the run ends and their output never reaches you. Run the command " +
-  "with the bash tool's background: true instead (`a & b & wait` inside one command is allowed).";
+  "in the foreground (`a & b & wait` inside one command is allowed).";
 
 const DETACHERS = new Set(["nohup", "setsid", "disown"]);
 // Commands that run their arguments as another command: a detacher anywhere after them counts.
@@ -180,9 +179,8 @@ export function detachReason(command: string): string | undefined {
   return background >= 0 && waited < background ? "background &" : undefined;
 }
 
-export const WAIT_REJECTION =
-  "Rejected: waiting with sleep. Results of background jobs arrive automatically as " +
-  "messages; do other work or end your turn.";
+const WAIT_REJECTION =
+  "Rejected: waiting with sleep. Do other work or end your turn instead of polling.";
 
 /** Recognise commands, not mentions in strings/comments/heredocs. This is not a shell sandbox. */
 export function waitReason(command: string, background = false, depth = 0): string | undefined {
@@ -236,7 +234,13 @@ export default function noDetach(pi: ExtensionAPI) {
     if (event.toolName !== "bash") return undefined;
     const command = (event.input as { command?: unknown }).command;
     if (typeof command === "string" && detachReason(command) !== undefined) {
-      return { block: true, reason: REJECTION };
+      const schema = pi.getAllTools().find((tool) => tool.name === "bash")?.parameters;
+      const supportsBackground = pi.getActiveTools().includes("bash") &&
+        schema && "properties" in schema && Object.hasOwn(schema.properties ?? {}, "background");
+      const reason = supportsBackground
+        ? REJECTION + " You can also use `background: true` with the bash tool."
+        : REJECTION;
+      return { block: true, reason };
     }
     if (typeof command === "string") {
       const background = (event.input as { background?: unknown }).background === true;

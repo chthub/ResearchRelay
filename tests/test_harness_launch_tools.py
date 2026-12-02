@@ -74,6 +74,41 @@ def test_archive_dirty_patch_and_explicit_untracked(tmp_path, monkeypatch):
     assert read_json(source.parent / "validation/source.json")["patch_applied"]
 
 
+def test_quick_start_outputs_do_not_block_freeze(tmp_path):
+    readme = (ROOT / "README.md").read_text().replace("\\\n", " ").splitlines()
+    local = (ROOT / "examples/local/README.md").read_text().replace("\\\n", " ").splitlines()
+    snapshot = next(line.split() for line in readme if " model-snapshot --provider " in line)
+    copy = next(line.split() for line in readme if line.startswith("cp config/harness-runtime"))
+    freeze = next(line.split() for line in local if " harness freeze --template-dir " in line)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    shutil.copyfile(ROOT / ".gitignore", repo / ".gitignore")
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", ".gitignore"], check=True)
+    subprocess.run(
+        [
+            *git,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "Add ignore rules",
+        ],
+        check=True,
+    )
+    for name in (snapshot[snapshot.index("--out") + 1], copy[2]):
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+
+    launch = repo / freeze[freeze.index("--out") + 1]
+    package.export_source(repo, "HEAD", launch / "source", False, [])
+    assert subprocess.check_output([*git, "status", "--porcelain"]) == b""
+
+
 def test_exact_smoke_commit_ignores_dirty_without_applying_it(tmp_path, monkeypatch):
     def git(command):
         action = command[3]

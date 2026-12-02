@@ -133,31 +133,35 @@ and evaluator calls on the CPUs you give it.
 ```bash
 # 1. log in once to a model account through Pi (an OpenAI Codex subscription: run /login)
 node_modules/.bin/pi
-# 2. write the model descriptor and a runtime file
+# 2. after exiting Pi, write the model descriptor and a runtime file
+mkdir -p outputs/setup
 .venv/bin/researchrelay model-snapshot --provider openai-codex --profile-dir ~/.pi/agent \
-  --out models.json
-cp config/harness-runtime.example.json runtime.json   # set snapshot, runtime_env (.venv),
-                                                      # node_modules, cpus and budgets
+  --out outputs/setup/models.json
+cp config/harness-runtime.example.json outputs/setup/runtime.json
+# Edit outputs/setup/runtime.json: set snapshot to "models.json", runtime_env to
+# "../../.venv", and node_modules to "../../node_modules". Adjust CPUs and budgets.
 # 3. check the plan offline (no credentials read, no model called), then run
-.venv/bin/researchrelay harness prepare --task /tmp/toy-task/task.json --runtime runtime.json
-.venv/bin/researchrelay harness run --task /tmp/toy-task/task.json --runtime runtime.json \
-  --out runs/toy-1 --approve
+.venv/bin/researchrelay harness prepare --task /tmp/toy-task/task.json \
+  --runtime outputs/setup/runtime.json
+.venv/bin/researchrelay harness run --task /tmp/toy-task/task.json \
+  --runtime outputs/setup/runtime.json --out runs/toy-1 --approve
 # 4. follow it in the dashboard (http://127.0.0.1:8741 by default)
 .venv/bin/python -m researchrelay.dashboard --runs-dir runs
 ```
 
 To use Claude instead, set the runtime's `provider` to `anthropic` and its `model` to
 `claude-haiku-5-5`. Generate the snapshot with
-`researchrelay model-snapshot --provider anthropic --out models.json`. To use a different
-Claude model, pass `--model` (for example, `--model claude-fable-5-2`) and set the same
-model in the runtime. Fable 5.2 supports `minimal`, `low`, `medium`, `high`, `xhigh`,
-and `max` thinking.
+`.venv/bin/researchrelay model-snapshot --provider anthropic --out outputs/setup/models.json`.
+To use a different Claude model, pass `--model` (for example, `--model claude-fable-5-2`)
+and set the same model in the runtime. Fable 5.2 supports `minimal`, `low`, `medium`,
+`high`, `xhigh`, and `max` thinking.
 Set `RELAY_CLAUDE_KEY_FILE` to a private file containing your Anthropic API key, or use
 `~/.config/anthropic/api-key`. The key stays on the host.
 
 To launch in the background from a sealed package tied to a source commit, freeze it with
-the local template: `researchrelay harness freeze --template-dir examples/local ...`
-([details](examples/local/)). On a Slurm cluster use [`examples/slurm`](examples/slurm/)
+the [local template](examples/local/) and write the package under `outputs/launches/`.
+Git ignores `outputs/`, so the generated setup and launch files keep the worktree clean.
+On a Slurm cluster use [`examples/slurm`](examples/slurm/)
 instead. `examples/vec` contains the runtime configurations used in the challenge.
 
 ## Documentation

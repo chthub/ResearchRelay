@@ -34,14 +34,18 @@ from .evaluator import EvaluatorRunner, check_outputs
 from .events import emit
 from .gpu import GPUJobs
 from .gpu_config import TOOLS as GPU_TOOLS
-from .pi_launch import install_pi_home_extras, pi_args, read_only_mounts
+from .pi_launch import (
+    PACKAGE_ROOT,
+    install_pi_home_extras,
+    pi_args,
+    read_only_mounts,
+    resource_path,
+)
 from .requests import HOST_FIELDS, append_request, response_path
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
 from .task import RESPONSE_FIELDS as REQUIRED
 from .task import parse_experiments, selected_result, validate_implementation
 from .worker_resources import worker_resource_message
-
-PROJECT = Path(__file__).resolve().parents[3]
 
 
 class AgentError(RelayError):
@@ -819,7 +823,7 @@ class PiAgents:
         # Only the task request is mounted; role/budget records remain host-private.
         (host / "request.jsonl").touch(exist_ok=True)
         _json(host / "budget.json", {"max_calls": 0, "deadline_ms": 0})
-        prompts = PROJECT / "config/harness-roles"
+        prompts = resource_path("config/harness-roles")
         (host / "prompt.md").write_text(
             (prompts / "common.md").read_text() + "\n\n" + (prompts / f"{role}.md").read_text()
         )
@@ -904,15 +908,15 @@ class PiAgents:
                     *read_only_mounts(config),
                     (host / "prompt.md", "/task.md"),
                     (
-                        PROJECT / "pi-extensions/harness-accounting",
+                        resource_path("pi-extensions/harness-accounting"),
                         "/opt/harness/harness-accounting",
                     ),
                     (
-                        PROJECT / "pi-extensions/research-tools/accounting.ts",
+                        resource_path("pi-extensions/research-tools/accounting.ts"),
                         "/opt/harness/research-tools/accounting.ts",
                     ),
-                    (PROJECT / "src/researchrelay/netfwd.py", "/opt/harness/netfwd.py"),
-                    (PROJECT / "src/researchrelay/harness/pi_boot.py", "/opt/harness/boot.py"),
+                    (PACKAGE_ROOT / "netfwd.py", "/opt/harness/netfwd.py"),
+                    (PACKAGE_ROOT / "harness/pi_boot.py", "/opt/harness/boot.py"),
                 ),
             )
             sandbox_resources = {

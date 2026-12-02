@@ -16,6 +16,7 @@ from .page import render_page
 INSTANCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 SESSION_RE = re.compile(r"^[\w.:+-]{1,200}\.jsonl$")
 RUN_VIEWS = {
+    "/api/run/summary": views.summary,
     "/api/run/timeline": views.timeline,
     "/api/run/config": views.config_view,
     "/api/run/instances": views.instances_view,
@@ -97,15 +98,12 @@ class Handler(BaseHTTPRequestHandler):
         if run is None:
             self._error(HTTPStatus.NOT_FOUND, "unknown run")
             return
-        if path == "/api/run/summary":
-            rev = self._unchanged(run)
-            if rev is not None:
-                self._json(views.summary(run, self.profiles), etag=rev)
-            return
         if path in RUN_VIEWS:
             rev = self._unchanged(run)
             if rev is not None:
-                self._json(RUN_VIEWS[path](run, self.profiles), etag=rev)
+                data = RUN_VIEWS[path](run, self.profiles)
+                # If the run changed during the read, let the next poll fetch again.
+                self._json(data, etag=rev if run.etag() == rev else None)
             return
         if path == "/api/run/experiment":
             self._json(views.experiment_detail(run, self.profiles, int(query.get("n", ""))))

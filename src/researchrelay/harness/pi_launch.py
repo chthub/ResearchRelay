@@ -8,22 +8,17 @@ from pathlib import Path
 from ..agentbox import PROXY_URL
 from ..common import RelayError, load_json, write_json
 
-PROJECT = Path(__file__).resolve().parents[3]
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PROJECT = PACKAGE_ROOT.parents[1]
 BUILTIN_EXTENSIONS = {"codemode", "tool_search"}
 # The assembled task goes into Pi's system prompt from this read-only file.
 TASK_IN_SANDBOX = "/task.md"
-# Always loaded: rejects nohup/setsid/disown/background `&` that the bash tool cannot track.
-NO_DETACH_EXTENSION = PROJECT / "pi-extensions/no-detach"
-# Host copies of the extension's fixed tool errors (REJECTION and WAIT_REJECTION in its index.ts).
-DETACH_REJECTION = (
-    "Rejected: nohup, setsid, disown and a background `&` start processes that this tool does not "
-    "track; they are killed when the run ends and their output never reaches you. Run the command "
-    "with the bash tool's background: true instead (`a & b & wait` inside one command is allowed)."
-)
-WAIT_REJECTION = (
-    "Rejected: waiting with sleep. Results of background jobs arrive automatically as "
-    "messages; do other work or end your turn."
-)
+
+
+def resource_path(relative: str) -> Path:
+    """Use checkout resources when available and packaged resources otherwise."""
+    source = PROJECT / relative
+    return source if source.exists() else PACKAGE_ROOT / relative
 
 
 def _extension_mounts(config: dict) -> list[tuple[Path, str, str]]:
@@ -76,7 +71,7 @@ def _skill_mounts(config: dict) -> list[tuple[Path, str]]:
 
 def read_only_mounts(config: dict) -> list[tuple[Path, str]]:
     mounts = [(host, inside) for host, inside, _ in _extension_mounts(config)]
-    mounts.append((NO_DETACH_EXTENSION, "/opt/relay/ext/no-detach"))
+    mounts.append((resource_path("pi-extensions/no-detach"), "/opt/relay/ext/no-detach"))
     rg = shutil.which("rg")
     if rg is None:
         raise RelayError("Missing agent prerequisite: rg (ripgrep)")

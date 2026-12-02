@@ -71,12 +71,14 @@ setting moved furthest from development; see [results](../../docs/results/).
 
 ## Preparing and launching
 
+Use the [quick start](../../README.md#run-a-task-on-your-machine) to set up your runtime.
+
 ```bash
 export VEC_ROOT=/path/to/vec-workspace
 python examples/vec/prepare_t2.py --out /tmp/t2 --research      # research task, 3 boards
 python examples/vec/prepare_t3.py --out /tmp/t3 --research
 python examples/vec/prepare_t1.py --out /tmp/t1                  # --legacy-root defaults to $VEC_ROOT/vec-agent
-researchrelay harness prepare --task /tmp/t2/task.json --runtime runtime.json
+researchrelay harness prepare --task /tmp/t2/task.json --runtime outputs/setup/runtime.json
 ```
 
 `--role-instructions-dir DIR` swaps in your own guidance, and `--baseline-dir` or
@@ -86,8 +88,9 @@ researchrelay harness prepare --task /tmp/t2/task.json --runtime runtime.json
 For a batch scheduler, freeze a sealed package instead of running directly:
 
 ```bash
-python examples/vec/launch_tools.py freeze --task t2 --runtime runtime.json \
-  --out launches/t2-next --account ACCOUNT --partition PARTITION --cpus 24 --mem 64G --time 14:00:00
+python examples/vec/launch_tools.py freeze --task t2 --runtime outputs/setup/runtime.json \
+  --out outputs/launches/t2-next \
+  --account ACCOUNT --partition PARTITION --cpus 24 --mem 64G --time 14:00:00
 ```
 
 The package is validated offline, then made read-only, and the tool prints the submit
