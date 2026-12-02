@@ -34,10 +34,10 @@ def read_json(path: Path) -> dict:
 
 def records(path: Path):
     try:
-        with path.open() as stream:
+        with path.open("rb") as stream:
             for line, raw in enumerate(stream, 1):
                 try:
-                    value = json.loads(raw)
+                    value = json.loads(raw.decode("utf-8"))
                 except ValueError:
                     continue
                 if isinstance(value, dict):

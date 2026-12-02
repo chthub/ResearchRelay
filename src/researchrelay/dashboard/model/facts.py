@@ -13,7 +13,6 @@ from ...harness.pi_launch import role_config
 from . import gpu
 from .paths import role_paths
 from .records import read_json, records, role_request, role_request_path, timing
-from .sessions import open_session
 
 ENDED_STATUS = {"completed", "failed", "interrupted", "incomplete"}
 
@@ -35,9 +34,19 @@ def stamp(path: Path) -> float:
 
 
 def runtime_config(run) -> dict:
-    return read_json(run.path / "runtime-config.json") or read_json(
-        run.metadata_root / "runtime.json"
-    )
+    path = run.path / "runtime-config.json"
+    runtime = read_json(path)
+    if not runtime:
+        path = run.metadata_root / "runtime.json"
+        runtime = read_json(path)
+    if runtime:
+        directory = path.resolve().parent
+        for settings in (runtime, *(runtime.get("roles") or {}).values()):
+            for key in ("snapshot", "models"):
+                value = settings.get(key)
+                if isinstance(value, str):
+                    settings[key] = str(directory / Path(value).expanduser())
+    return runtime
 
 
 def configuration(markdown: str, runtime: dict | None = None) -> dict:
@@ -161,7 +170,7 @@ def role_directory(run, inst: str) -> Path:
 
 def session_header(path: Path) -> dict:
     try:
-        with open_session(path) as stream:
+        with path.open("rb") as stream:
             value = json.loads(stream.readline())
         return value if isinstance(value, dict) and value.get("type") == "session" else {}
     except (OSError, ValueError):
@@ -179,16 +188,18 @@ def session_files(run, inst: str) -> list[Path]:
 def _session_files(
     base: Path, current: bool, role: str | None, request: dict | None = None
 ) -> list[Path]:
-    root = base.parent.parent
+    root = base.parent.parent.resolve()
 
     def sessions(directory: Path, pattern: str = "*.jsonl") -> list[Path]:
-        try:
-            directory = directory.resolve()
-        except (OSError, RuntimeError):
-            return []
-        if not directory.is_relative_to(root.resolve()):
-            return []
-        return [p for p in directory.glob(pattern) if not p.is_symlink() and p.is_file()]
+        files = []
+        for path in directory.glob(pattern):
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if resolved.is_relative_to(root) and resolved.is_file():
+                files.append(resolved)
+        return list(dict.fromkeys(files))
 
     if current and role in {"worker", "experiment_reviewer"}:
         directory = root / "sessions" / base.name
@@ -203,9 +214,13 @@ def _session_files(
             (p for p in sessions(shared) if session_header(p).get("id") == "reviewer"),
             key=stamp,
         )
-    files = sessions(base / "pi-home" / "sessions")
     if current:
-        return sorted((p for p in files if session_header(p).get("id") == role), key=stamp)
+        for directory in (root / "sessions" / base.name, base / "pi-home" / "sessions"):
+            files = [p for p in sessions(directory) if session_header(p).get("id") == role]
+            if files:
+                return sorted(files, key=stamp)
+        return []
+    files = sessions(base / "pi-home" / "sessions")
     if not files and base.name.startswith("planner_"):
         files = sessions(base / "work" / ".planner-session")
     if request is None:
