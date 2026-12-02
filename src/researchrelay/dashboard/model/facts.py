@@ -216,7 +216,19 @@ def session_files(run, inst: str) -> list[Path]:
     current = (base / "host/request.jsonl").is_file()
     role = read_json(base / "host/role.json").get("role") if current else None
     if role in {"worker", "experiment_reviewer"}:
-        return sorted((root / "sessions" / base.name).glob("*.jsonl"), key=stamp)
+        directory = root / "sessions" / base.name
+        if directory.is_dir():
+            return sorted(directory.glob("*.jsonl"), key=stamp)
+        # Finished runs may have one shared session directory for the pair.
+        suffix = "-worker" if role == "worker" else "-reviewer"
+        shared = directory.with_name(base.name.removesuffix(suffix))
+        if role == "worker":
+            worker = shared / "worker.jsonl"
+            return [worker] if worker.is_file() else []
+        return sorted(
+            (p for p in shared.glob("*.jsonl") if session_header(p).get("id") == "reviewer"),
+            key=stamp,
+        )
     files = list((base / "pi-home" / "sessions").glob("*.jsonl"))
     if current:
         return sorted((p for p in files if session_header(p).get("id") == role), key=stamp)

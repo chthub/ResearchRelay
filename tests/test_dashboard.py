@@ -491,7 +491,7 @@ def test_quiet_live_run_still_gets_fresh_answers(server, monkeypatch):
     assert (runs / "live-2/result.json").exists() is False
 
 
-@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("shared", [False, True], ids=["per-role", "shared-finished"])
 def test_experiment_sessions_use_per_role_directories(server, shared):
     base, runs = server
     run = runs / "done-1"
@@ -523,10 +523,8 @@ def test_experiment_sessions_use_per_role_directories(server, shared):
         status, _, body = fetch(f"{base}/api/session?run=done-1&inst=worker_reviewer1-{name}")
         assert status == 200
         session = json.loads(body)
-        assert session["files"] == ([] if shared else [filename])
-        assert [e["text"] for e in session["entries"] if e["k"] == "user"] == (
-            [] if shared else [f"hello {name}"]
-        )
+        assert session["files"] == [filename]
+        assert [e["text"] for e in session["entries"] if e["k"] == "user"] == [f"hello {name}"]
 
 
 def test_continuation_http_keeps_root_segment_logs_separate(server, continuation_chain):
