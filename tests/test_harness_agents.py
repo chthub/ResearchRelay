@@ -948,7 +948,7 @@ def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remo
     runner.config["roles"] = {}
     for role in workspaces:
         web = tmp_path / f"{role}-web.json"
-        web.write_text(json.dumps({"marker": role}))
+        web.write_text(json.dumps({"searxng": {"headers": {"User-Agent": role}}}))
         lsp = tmp_path / f"{role}-lsp"
         (lsp / "bin").mkdir(parents=True)
         (lsp / "lsp.lock.json").write_text(role)
@@ -979,7 +979,8 @@ def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remo
                     "hidden": [],
                 },
             )["shared_reads"]
-            assert json.loads(reads["/pi/web-search.json"])["marker"] == role
+            web = json.loads(reads["/pi/web-search.json"])
+            assert web["searxng"]["headers"] == {"User-Agent": role}
             assert not (agent_home / "web-search.json").exists()
             assert reads[f"{inside}/lsp/lsp.lock.json"] == reads[f"{inside}/lsp/bin/server"] == role
         runner.begin_worker_batch(1)  # Force the next planner turn to reopen Pi too.

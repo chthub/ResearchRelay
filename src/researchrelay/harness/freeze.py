@@ -25,7 +25,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..common import RelayError
-from .pi_launch import resource_path, role_config
+from .pi_launch import descriptor_model, resource_path, role_config
 from .task import INPUT_NAME, Task, check_evaluator_inputs, read_json, write_json
 
 
@@ -226,14 +226,20 @@ def snapshots(config: dict, base: Path, out: Path) -> None:
                 raise RelayError(
                     "Model descriptor credentials must be environment-variable references"
                 )
-        provider = descriptor.get("providers", {}).get(effective["provider"], {})
-        matches = [m for m in provider.get("models", []) if m["id"] == effective["model"]]
-        if len(matches) != 1:
+        try:
+            descriptor_model(descriptor, effective)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise RelayError(
-                f"Model descriptor missing {effective['provider']}/{effective['model']}"
-            )
+                f"Invalid model descriptor for {effective['provider']}/{effective['model']}"
+            ) from None
         if "contextWindow" in override:
-            matches[0]["contextWindow"] = override.pop("contextWindow")
+            provider = descriptor["providers"][effective["provider"]]
+            model_id = effective["model"]
+            entry = next((m for m in provider.get("models", []) if m["id"] == model_id), None)
+            model_override = provider.get("modelOverrides", {}).get(model_id, {})
+            if entry is None or "contextWindow" in model_override:
+                entry = provider.setdefault("modelOverrides", {}).setdefault(model_id, {})
+            entry["contextWindow"] = override.pop("contextWindow")
             if role is not None:
                 name = f"{role}-models.json"
         target = out / name
@@ -258,10 +264,11 @@ def model_windows(config: dict) -> dict:
         if not isinstance(raw, (str, dict)):
             raise RelayError("Every model requires an explicit snapshot/models descriptor")
         descriptor = raw if isinstance(raw, dict) else read_json(Path(raw))
-        entries = descriptor.get("providers", {}).get(model["provider"], {}).get("models", [])
-        result[role] = next(
-            (item.get("contextWindow") for item in entries if item["id"] == model["model"]), None
-        )
+        try:
+            result[role] = descriptor_model(descriptor, model).get("contextWindow")
+        except (KeyError, FileNotFoundError):
+            # The inherited runtime being compared may not have this model.
+            result[role] = None
     return result
 
 
@@ -391,6 +398,8 @@ def freeze(args: argparse.Namespace) -> dict:
         raise RelayError("Package directory cannot be inside the external evaluator directory")
     if original is not None:
         check_evaluator_inputs(original, private, original_evaluator, "Baseline")
+        if out.is_relative_to(original):
+            raise RelayError("Package directory cannot be inside the baseline directory")
         if any(path.is_symlink() for path in original.rglob("*")):
             raise RelayError("Cannot archive a baseline containing symlinks")
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
@@ -398,8 +407,6 @@ def freeze(args: argparse.Namespace) -> dict:
     template = read_json(templates / "template.json")
     if reuse:
         task = relocate(task, reuse, out)
-        if out.is_relative_to(original):
-            raise RelayError("Package directory cannot be inside the baseline directory")
     assert isinstance(task, dict)
     # Rebind repository-owned public code/materials to the archive, regardless of layout.
     for mapping, keys in (
@@ -566,10 +573,8 @@ def freeze(args: argparse.Namespace) -> dict:
     plan = run_plan(Task.load(out / "task/task.json"), checked, limits)
     submit = fill(template["submit"], replacements)
     plan += "\n| Role | contextWindow | compaction |\n|---|---|---|\n"
-    for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
+    for role, window in model_windows(config).items():
         model = role_config(config, role)
-        entries = read_json(Path(model["snapshot"]))["providers"][model["provider"]]["models"]
-        window = next(item["contextWindow"] for item in entries if item["id"] == model["model"])
         plan += f"| {role} | {window} | {model.get('compaction', {})} |\n"
     plan += "\n| Deployment | Configuration |\n|---|---|\n"
     plan += "\n".join(f"| {key} | {value} |" for key, value in settings.items())

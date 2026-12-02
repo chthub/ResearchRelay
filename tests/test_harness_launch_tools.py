@@ -597,6 +597,44 @@ def test_freeze_preserves_role_models_override(offline_package, provider):
     assert read_json(out / "runtime-comparison.json")["model_differences"] == []
 
 
+def test_freeze_builtin_codex_model_override(offline_package):
+    root, _ = offline_package
+    runtime_path = root / "runtime.json"
+    runtime = read_json(runtime_path)
+    model = "gpt-6.1-sol"
+    catalog = Path(runtime["node_modules"]) / "@earendil-works/pi-ai/dist/providers/data"
+    catalog.mkdir(parents=True)
+    write_json(catalog / "openai-codex.json", {
+        "openai-codex-responses": {f"chat:{model}": {"id": model, "contextWindow": 500000}},
+    })
+    runtime["roles"] = {"worker": {
+        "model": model,
+        "models": {"providers": {"openai-codex": {"modelOverrides": {
+            model: {"contextWindow": 100000}
+        }}}},
+    }}
+    write_json(runtime_path, runtime)
+    out = root / "package"
+    args = parser().parse_args([
+        "freeze", "--task", str(root / "task.json"), "--runtime", str(runtime_path),
+        "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
+        "--template-dir", str(ROOT / "examples/local"),
+        "--set", "roles.worker.contextWindow=120000",
+    ])
+    try:
+        assert dispatch(args)["sealed"]
+        assert read_json(out / "runtime-comparison.json")["model_differences"] == [
+            {"field": "worker", "old": 100000, "new": 120000}
+        ]
+        worker = read_json(out / "runtime.template.json")["roles"]["worker"]
+        codex = read_json(Path(worker["snapshot"]))["providers"]["openai-codex"]
+        assert codex["modelOverrides"][model] == {"contextWindow": 120000}
+    finally:
+        for path in (out, *out.rglob("*")):
+            if path.is_dir():
+                path.chmod(0o700)
+
+
 @pytest.mark.parametrize("window", [None, 230000])
 @pytest.mark.parametrize("inherited_provider", [False, True])
 def test_freeze_reuse_refreshes_provider_snapshots(offline_package, window, inherited_provider):

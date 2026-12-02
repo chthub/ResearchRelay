@@ -288,6 +288,12 @@ class _CodexAuthRefresh:
         return False
 
 
+def builtin_model(node_modules: Path, model_id: str) -> dict:
+    """Read Pi's bundled Codex catalog without starting Pi or reading a login."""
+    catalog = node_modules / "@earendil-works/pi-ai/dist/providers/data/openai-codex.json"
+    return load_json(catalog)["openai-codex-responses"][f"chat:{model_id}"]
+
+
 def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
     """Copy one model descriptor from a Pi profile and scan it for known secrets."""
     store = load_json(profile / "models-store.json")
