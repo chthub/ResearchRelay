@@ -41,6 +41,15 @@ def test_experiments_keep_instruction_and_parent(legacy):
 
 
 @pytest.mark.parametrize("parent", [None, True, False, -1, "0", 0.0, [], {}, 1, 3, 5])
+def test_planner_prompt_includes_valid_rolling_wait():
+    planner = EXAMPLE.parents[3] / "config/harness-roles/planner.md"
+    response = '{"stop":false,"experiments":[]}'
+    assert response in planner.read_text()
+    assert parse_experiments(json.loads(response), remaining=0, allow_empty=True) == []
+    with pytest.raises(RelayError, match="nonempty"):
+        parse_experiments(json.loads(response), remaining=0)
+
+
 def test_parent_requires_zero_or_an_existing_submitted_number(parent):
     with pytest.raises(RelayError, match="parent must be an integer"):
         parse_experiments(

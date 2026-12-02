@@ -58,7 +58,8 @@ flowchart LR
      `free_worker_slots`, `remaining_candidates`, `remaining_wall_seconds`,
      `remaining_model_calls`, and `available_model_calls` (calls not yet granted, including
      those kept for selection and finish review). The planner
-     can submit new experiments into free slots or return an empty list while work is pending.
+     can submit new experiments into free slots or return
+     `{"stop": false, "experiments": []}` to wait while experiments are running or queued.
 3. **Review.** The experiment reviewer must return `verdict`, `feedback` and `implementation`
    (`as_planned | deviated | incomplete | error`; `task.RESPONSE_FIELDS`,
    `task.IMPLEMENTATION_STATES`). The host accepts an experiment when its evaluation is valid
@@ -231,9 +232,9 @@ When `lsp_dir` is configured, `harness/pi_launch.py` stages LSP state and writes
 `additionalWorkspaceRoots` in each role's `$HOME/.pi/agent/lsp.json`. The list uses the
 sandbox paths of directory mounts for task inputs and materials. Experiment reviewers
 also get their read-only experiment directory; finish reviewers get the selected
-experiment directory from the read-only shared `/work` mount. Single-file mounts and
-other experiments are not added. The mounts stay read-only, and runtime state is
-kept in the role's writable home. This requires an LSP adapter that supports
+experiment directory from the read-only shared `/work` mount, including after a provider
+restart. Single-file mounts and other experiments are not added. The mounts stay read-only,
+and runtime state is kept in the role's writable home. This requires an LSP adapter that supports
 `additionalWorkspaceRoots`.
 
 Host-to-role requests are an append-only JSON Lines file mounted read-only at

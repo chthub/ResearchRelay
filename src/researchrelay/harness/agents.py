@@ -1151,6 +1151,7 @@ class PiAgents:
             deadline,
             previous.reservation,
             mode=previous.request.get("mode", previous.role),
+            current_candidate=previous.request.get("current_candidate"),
         )
         try:
             session.on_question = previous.on_question

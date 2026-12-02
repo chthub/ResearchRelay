@@ -847,6 +847,39 @@ def test_auth_failure_after_relaunch_is_not_retried_again(codex_setup, tmp_path)
     assert not runner._sessions
 
 
+def test_finish_reviewer_keeps_selected_lsp_root_on_restart(setup, tmp_path):
+    make, _ = setup
+    runner = make()
+    lsp = tmp_path / "lsp"
+    (lsp / "bin").mkdir(parents=True)
+    write_json(lsp / "lsp.lock.json", {})
+    runner.config["roles"] = {"finish_reviewer": {"lsp_dir": str(lsp)}}
+    workspace = tmp_path / "shared/finish_reviewer"
+    workspace.mkdir(parents=True)
+    (workspace.parent / "worker_reviewer1/output").mkdir(parents=True)
+    candidate = "/work/worker_reviewer1/output"
+    deadline = min(runner.deadline, time.monotonic() + 15)
+    reservation = runner._claim("finish_reviewer", deadline)
+    session = runner._launch(
+        "finish_reviewer", workspace, (), (), deadline, reservation,
+        mode="finish_reviewer", current_candidate=candidate,
+    )
+    try:
+        session.request = {"mode": "finish_reviewer", "current_candidate": candidate}
+        config = workspace / "home/.pi/agent/lsp.json"
+        assert json.loads(config.read_text())["additionalWorkspaceRoots"] == [
+            "/work/worker_reviewer1"
+        ]
+        session = runner._restart(session, workspace, (), deadline)
+        assert session.request["current_candidate"] == candidate
+        assert json.loads(config.read_text())["additionalWorkspaceRoots"] == [
+            "/work/worker_reviewer1"
+        ]
+    finally:
+        runner._shutdown(session)
+        runner._release(reservation)
+
+
 def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     make, _ = setup
     runner = make()

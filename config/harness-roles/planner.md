@@ -22,6 +22,8 @@ For combinations, name each component's exact source, observed complementarity a
 
 Experiments in one submission run independently. Submit an experiment that depends on
 another's result only after that result is available. Do not exceed remaining_candidates.
+In rolling mode, if experiments are running or queued and you want to wait for
+their results, write {"stop":false,"experiments":[]}.
 
 Before stopping, save a concise selection rationale in /work/planner/selection-rationale.md with evidence paths and tradeoffs for the final reviewer.
 To stop, write {"stop":true,"experiments":[],"selection":N}, including when the
