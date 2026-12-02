@@ -115,6 +115,8 @@ workers only. The Pi extension appends a tool request; the host answers the pend
 call through a native command, outside model accounting. Admission creates a record
 and returns a job ID; a run-wide background manager submits and tracks the job through
 `GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
+Run assembly creates the manager and shares it with the engine and role runner.
+The engine uses it directly when restoring GPU jobs and reusing saved worker responses.
 The `BACKENDS` registry in `harness/gpu_backends.py` selects a backend for validation and
 execution. Slurm submits one single-node job per request and groups jobs with known IDs into one
 status query no more often than every 15 s. If `sbatch` returns neither a job ID nor a
@@ -298,7 +300,9 @@ installation and global configuration untouched.
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a
   fixed steering message; a stopped evaluation returns invalid with the reason. Guard
   events and feedback name the executable and, when identifiable, the script, using only
-  their base names and no other arguments. The guard can be turned off with `memory_guard: false`.
+  their base names and no other arguments. Run assembly creates one guard; each runner
+  watches its own sandbox leaders and supplies its own event callback. The guard can be
+  turned off with `memory_guard: false`.
 
 ## Long unattended runs
 
@@ -347,7 +351,8 @@ installation and global configuration untouched.
   Otherwise the worker continues from a nonempty native session file, or restarts with an empty
   workspace. Resumed roles get an interruption message before their normal pending notification. Batch mode uses the saved planner notification count; rolling mode
   keeps queued work and acknowledged experiment IDs. Time extensions are recorded
-  cumulatively in `state.json`.
+  cumulatively in `state.json`. The engine restores the checkpoint next to where it
+  writes state; the resume loader validates the source and copies the retained files.
 
 ## Relay across runs
 

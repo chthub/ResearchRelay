@@ -29,7 +29,6 @@ from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
 from ..providers.base import ProviderRun, RecoveryError
 from ..runtime.providers import ProviderResources, provider_runtime
-from .evaluator import EvaluatorRunner
 from .events import emit
 from .gpu import GPUJobs
 from .gpu_config import TOOLS as GPU_TOOLS
@@ -152,7 +151,8 @@ class PiAgents:
         deadline: float,
         max_model_calls: int,
         used_model_calls: int = 0,
-        evaluator: EvaluatorRunner | None = None,
+        guard: memguard.MemoryGuard | None = None,
+        gpu: GPUJobs | None = None,
     ):
         if not math.isfinite(deadline) or deadline <= time.monotonic():
             raise AgentError("Run deadline has expired")
@@ -176,63 +176,37 @@ class PiAgents:
         self._provider_runs: dict[str, ProviderRun] = {}
         self._local = threading.local()
         self._question_order: deque[tuple[str, str]] = deque()
-        self._evaluator = evaluator
-        self._guard_roots: tuple[int, ...] = ()
-        self._guard_sessions: dict[int, _Session] = {}
-        self._memory_lock = threading.RLock()
-        self._guard: memguard.MemoryGuard | None = None
-        if config.get("memory_guard", True):
-            self._guard = memguard.MemoryGuard.start_for(
-                lambda: self._guard_roots + (evaluator._guard_roots if evaluator else ())
-            )
-        if evaluator is not None:
-            evaluator.memory_poll = self._memory_events
-        self.gpu = (
-            GPUJobs(self.root.parent, config["gpu"], runtime_env) if "gpu" in config else None
-        )
+        self._guard = guard
+        self.gpu = gpu
         self.gpu_shutdown_pending = False
 
-    def _memory_events(self) -> None:
-        """Drain once across polling threads; only the affected live role receives steer."""
-        with self._memory_lock:
-            if self._guard is None:
-                return
-            for event in self._guard.drain():
-                with self._lock:
-                    session = self._guard_sessions.get(event["root"])
-                fields: dict = {"role": None, "instance": None, "experiment": None}
-                delivered = False
-                if session is not None:
-                    fields.update(
-                        role=session.role,
-                        instance=session.private.name,
-                        instance_id=session.handle.context.instance_id,
-                        experiment=session.experiment,
-                    )
-                    if (
-                        event["killed"]
-                        and not self._closed
-                        and not session.disposed
-                        and session.handle.closure is None
-                        and session.handle.process is not None
-                        and session.handle.process.poll() is None
-                    ):
-                        try:
-                            self._send(
-                                session,
-                                {
-                                    "type": "prompt",
-                                    "streamingBehavior": "steer",
-                                    "message": memguard.message(event),
-                                },
-                            )
-                            delivered = True
-                        except Exception:
-                            # The sandbox may have closed between the live check and send.
-                            pass
-                elif self._evaluator is not None:
-                    fields.update(self._evaluator.memory_event(event) or {})
-                emit(self.root.parent, "memory_guard", **event, **fields, delivered=delivered)
+    def _memory_event(self, session: _Session, event: dict) -> None:
+        delivered = False
+        if (
+            event["killed"]
+            and not self._closed
+            and not session.disposed
+            and session.handle.closure is None
+            and session.handle.process is not None
+            and session.handle.process.poll() is None
+        ):
+            try:
+                self._send(
+                    session, {
+                        "type": "prompt",
+                        "streamingBehavior": "steer",
+                        "message": memguard.message(event),
+                    },
+                )
+                delivered = True
+            except Exception:
+                # The sandbox may have closed between the live check and send.
+                pass
+        emit(
+            self.root.parent, "memory_guard", **event, role=session.role,
+            instance=session.private.name, experiment=session.experiment,
+            instance_id=session.handle.context.instance_id, delivered=delivered,
+        )
 
     @property
     def model_calls(self) -> int:
@@ -444,7 +418,8 @@ class PiAgents:
         )
 
     def _poll(self, session: _Session):
-        self._memory_events()
+        if self._guard is not None:
+            self._guard.dispatch()
         result = session.handle.poll()
         self._events(session, result.events)
         if self._closed:
@@ -918,9 +893,8 @@ class PiAgents:
             )
             with self._lock:
                 self._sessions.append(session)
-                if handle.process is not None:
-                    self._guard_sessions[handle.process.pid] = session
-                    self._guard_roots = (*self._guard_roots, handle.process.pid)
+                if self._guard is not None and handle.process is not None:
+                    self._guard.watch(handle.process.pid, partial(self._memory_event, session))
                 closed = self._closed
             if closed:
                 self._shutdown(session)
@@ -1025,12 +999,8 @@ class PiAgents:
                         session.disposed = True
                         session.reservation.remaining -= session.grants
                         session.grants = 0
-                        if session.handle.process is not None:
-                            self._guard_roots = tuple(
-                                pid
-                                for pid in self._guard_roots
-                                if pid != session.handle.process.pid
-                            )
+                        if self._guard is not None and session.handle.process is not None:
+                            self._guard.unwatch(session.handle.process.pid)
                         if session in self._sessions:
                             self._sessions.remove(session)
                         if self._planner is session:
@@ -1235,8 +1205,8 @@ class PiAgents:
                 raise
         finally:
             try:
-                if type(worker_experiment) is int:
-                    self.cancel_gpu_experiment(
+                if self.gpu is not None and type(worker_experiment) is int:
+                    self.gpu.cancel_experiment(
                         worker_experiment,
                         "worker submitted result" if worker_submitted else "worker stopped",
                     )
@@ -1244,20 +1214,13 @@ class PiAgents:
                 if not scoped:
                     self._release(reservation)
 
-    def cancel_gpu_experiment(self, experiment: int, reason: str) -> None:
-        if self.gpu is not None:
-            self.gpu.cancel_experiment(experiment, reason)
-
-    def restore_gpu(self, source: Path) -> None:
-        if self.gpu is not None:
-            self.gpu.restore(source)
-
     def close(self) -> None:
         with self._condition:
             self._closed = True
             self._condition.notify_all()
         errors = []
         gpu_error = None
+        # Stop GPU jobs before waiting for active workers to release their reservations.
         if self.gpu is not None:
             try:
                 self.gpu.close()
@@ -1279,12 +1242,6 @@ class PiAgents:
                     self._condition.wait(0.01)
                 elif errors:
                     break
-        if self._guard is not None:
-            self._guard.stop()
-            self._memory_events()
-            self._guard = None
-        if self._evaluator is not None:
-            self._evaluator.memory_poll = lambda: None
         self.gpu_shutdown_pending = gpu_error is not None and not errors
         if errors:
             raise AgentError("Failed to close a role sandbox") from errors[0]

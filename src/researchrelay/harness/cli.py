@@ -8,6 +8,7 @@ import signal
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
@@ -125,8 +126,11 @@ def dispatch(args: argparse.Namespace) -> dict:
     ):
         raise RelayError("Continuation directory must be separate from its source run")
     # Import the execution layer only after offline validation and explicit approval.
+    from ..memguard import MemoryGuard
     from .agents import PiAgents
     from .evaluator import EvaluatorRunner
+    from .events import emit
+    from .gpu import GPUJobs
 
     directory.mkdir(parents=True, mode=0o700)
     (directory / "run-plan.md").write_text(plan)
@@ -134,31 +138,47 @@ def dispatch(args: argparse.Namespace) -> dict:
     write_json(directory / "runtime-config.json", config)
     write_json(directory / "evaluation-contract.json", task.evaluation_contract())
     deadline = time.monotonic() + effective_seconds - (resume.elapsed if resume else 0)
-    evaluator = EvaluatorRunner(
-        task,
-        directory / "evaluations",
-        runtime_env=Path(config["runtime_env"]),
-        cpus=config["cpus"],
-        deadline=deadline,
-    )
-    try:
+    runtime_env = Path(config["runtime_env"])
+
+    def unowned_memory_event(event: dict) -> None:
+        emit(
+            directory, "memory_guard", **event, role=None, instance=None, experiment=None,
+            delivered=False,
+        )
+
+    with ExitStack() as setup:
+        guard = (
+            MemoryGuard.start(on_unowned=unowned_memory_event)
+            if config.get("memory_guard", True)
+            else None
+        )
+        if guard is not None:
+            setup.callback(guard.close)
+        evaluator = EvaluatorRunner(
+            task, directory / "evaluations", runtime_env=runtime_env, cpus=config["cpus"],
+            deadline=deadline, guard=guard,
+        )
+        setup.callback(evaluator.close)
+        gpu = GPUJobs(directory, config["gpu"], runtime_env) if "gpu" in config else None
+        if gpu is not None:
+            setup.callback(gpu.close)
         agents = PiAgents(
             directory / "agents",
             config=config,
-            runtime_env=Path(config["runtime_env"]),
+            runtime_env=runtime_env,
             node_modules=Path(config["node_modules"]),
             cpus=config["cpus"],
             deadline=deadline,
             max_model_calls=limits.model_calls,
             used_model_calls=resume.model_calls if resume else 0,
-            evaluator=evaluator,
+            guard=guard,
+            gpu=gpu,
         )
-    except BaseException:
-        evaluator.close()
-        raise
+        setup.pop_all()
     write_json(directory / "task-view.json", task.public_view())
     harness = Harness(
-        task, directory, agents=agents, evaluator=evaluator, limits=limits, deadline=deadline
+        task, directory, agents=agents, evaluator=evaluator, limits=limits, deadline=deadline,
+        guard=guard, gpu=gpu,
     )
     if threading.current_thread() is not threading.main_thread():
         return harness.run(resume=resume)

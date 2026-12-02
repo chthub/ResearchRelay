@@ -12,10 +12,11 @@ from test_harness_engine import EXAMPLE, FakeEvaluator, ScriptedAgents
 from researchrelay.common import RelayError
 from researchrelay.deploy.freeze import frozen_contract_root, relocate
 from researchrelay.harness import cli
-from researchrelay.harness.engine import Harness, Limits
+from researchrelay.harness.engine import Harness
+from researchrelay.harness.evaluator import evaluation_fingerprint
 from researchrelay.harness.requests import append_request, request_records
 from researchrelay.harness.resume import load_resume
-from researchrelay.harness.task import Task
+from researchrelay.harness.task import Limits, Task
 
 
 def source_run(tmp_path, task=None):
@@ -507,7 +508,9 @@ def test_resume_retains_reused_evaluation_fingerprint_without_stale_marker(tmp_p
         "parent_output_directory": "/materials/baseline",
         "candidate": str(source / "work/worker_reviewer1/output"),
         "evaluation": {"valid": True, "score": 0, "passed": True, "metrics": {}, "feedback": ""},
-        "evaluation_fingerprint": {"answer.txt": "previously-recorded-sha256"},
+        "evaluation_fingerprint": evaluation_fingerprint(
+            task, source / "work/worker_reviewer1/output"
+        ),
         "accepted": True,
     }
     state.update(history=[record], pending_experiments=[])
@@ -518,7 +521,12 @@ def test_resume_retains_reused_evaluation_fingerprint_without_stale_marker(tmp_p
     resume = load_resume(source, task, config, limits)
     destination = tmp_path / "continued"
     destination.mkdir()
-    copied = resume.copy_to(destination)["history"][0]
+    harness = Harness(
+        task, destination, agents=ScriptedAgents(), evaluator=FakeEvaluator(),
+        limits=limits, deadline=time.monotonic() + 30,
+    )
+    harness._restore(resume)
+    copied = harness.history[0]
     assert copied == {
         **record,
         "candidate": str(destination / "work/worker_reviewer1/output"),

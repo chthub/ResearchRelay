@@ -14,10 +14,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..common import RelayError
-from .engine import Limits
 from .evaluator import check_outputs, verify_evaluation
 from .requests import read_response
-from .task import Task, read_json, selected_result, validate_worker_response
+from .task import Limits, Task, read_json, selected_result, validate_worker_response
 
 
 @dataclass
@@ -74,7 +73,7 @@ class Resume:
             ]
         )
 
-    def copy_to(self, destination: Path) -> dict:
+    def copy_to(self, destination: Path) -> None:
         skipped = {f"worker_reviewer{number}" for number in self.restart_workers}
         skipped_roles = {f"{name}-{role}" for name in skipped for role in ("worker", "reviewer")}
 
@@ -97,17 +96,6 @@ class Resume:
             target = destination / request.relative_to(self.source)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(request, target)
-        # Only host paths in completed candidate records change. Scores, reviews,
-        # relative /work paths and original evidence remain byte-for-byte data.
-        state = dict(self.state)
-        state["history"] = []
-        for item in self.state["history"]:
-            record = dict(item)
-            candidate = Path(record["candidate"])
-            if candidate.is_relative_to(self.source):
-                record["candidate"] = str(destination / candidate.relative_to(self.source))
-            state["history"].append(record)
-        return state
 
 
 def _worker_session(path: Path) -> Path | None:

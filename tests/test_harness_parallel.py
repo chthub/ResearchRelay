@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import threading
 import time
 from collections import deque
@@ -16,10 +17,17 @@ import pytest
 from researchrelay.harness import agents as agent_module
 from researchrelay.harness import pi_launch
 from researchrelay.harness.agents import PiAgents
-from researchrelay.harness.engine import Harness, Limits, run_role
+from researchrelay.harness.engine import Harness, run_role
 from researchrelay.harness.resume import load_resume
 from researchrelay.harness.role_runtime import RuntimeRegistry, live_namespace_members
-from researchrelay.harness.task import RESPONSE_FIELDS, Evaluation, Evaluator, Task, write_json
+from researchrelay.harness.task import (
+    RESPONSE_FIELDS,
+    Evaluation,
+    Evaluator,
+    Limits,
+    Task,
+    write_json,
+)
 from researchrelay.runtime.providers import ProviderResources
 
 PROJECT = Path(__file__).parents[1]
@@ -44,6 +52,10 @@ class Trace:
 
 
 class GatedAgents:
+    available_model_calls = sys.maxsize
+    provider_quota: dict = {}
+    gpu_shutdown_pending = False
+
     def __init__(self, proposals: list[dict], labels: list[str], trace: Trace, *, gated=True):
         self.proposals = deque(proposals)
         self.planner_requests: list[dict] = []

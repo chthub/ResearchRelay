@@ -103,6 +103,7 @@ def test_cli_uses_effective_deadline_for_agents_evaluator_engine(tmp_path, monke
         "cpus": 1,
         "runtime_env": "/fake",
         "node_modules": "/fake",
+        "memory_guard": False,
         "provider": "openai-codex",
         "model": "fake",
         "thinking": "high",

@@ -14,7 +14,10 @@ from threading import RLock
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from ..memguard import MemoryGuard
+    from .gpu import GPUJobs
     from .resume import Resume
+    from .task import Limits
 
 from ..common import RelayError
 from .evaluator import (
@@ -43,6 +46,15 @@ from .task import (
 class Agents(Protocol):
     @property
     def model_calls(self) -> int: ...
+
+    @property
+    def available_model_calls(self) -> int: ...
+
+    @property
+    def provider_quota(self) -> dict: ...
+
+    @property
+    def gpu_shutdown_pending(self) -> bool: ...
 
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None: ...
 
@@ -300,16 +312,6 @@ class Evaluations(Protocol):
 
 
 @dataclass(frozen=True)
-class Limits:
-    seconds: float = 3600
-    candidates: int = 10
-    model_calls: int = 200
-    max_workers: int = 1
-    max_worker_retries: int = 1
-    planner_mode: str = "batch"
-
-
-@dataclass(frozen=True)
 class _Worker:
     number: int
     instruction: str
@@ -331,9 +333,12 @@ class Harness:
         evaluator: Evaluations,
         limits: Limits,
         deadline: float,
+        guard: MemoryGuard | None = None,
+        gpu: GPUJobs | None = None,
     ):
         self.task, self.directory = task, directory
         self.agents, self.evaluator, self.limits = agents, evaluator, limits
+        self.guard, self.gpu = guard, gpu
         self.deadline = deadline
         self.history: list[dict] = []
         self.baseline: dict | None = None
@@ -377,7 +382,7 @@ class Harness:
                     planner_notified_experiments=sorted(self.notified_experiments),
                     planner_deferred_stop=self.deferred_stop,
                 )
-            quota = getattr(self.agents, "provider_quota", {})
+            quota = self.agents.provider_quota
             self.state["provider_quota"] = {
                 key: self._previous_quota.get(key, 0) + quota.get(key, 0)
                 for key in ("switches", "waits", "wait_seconds")
@@ -385,6 +390,62 @@ class Harness:
             self.state["elapsed_seconds"] = round(time.monotonic() - self.started, 3)
             write_json(self.directory / "state.json", self.state)
             emit(self.directory, "phase_snapshot", phase=phase, **fields)
+
+    def _restore(self, resume: Resume) -> None:
+        resume.copy_to(self.directory)
+        restored = resume.state
+        # Rebase only host candidate paths; leave the source checkpoint untouched.
+        history = []
+        for item in restored["history"]:
+            record = dict(item)
+            candidate = Path(record["candidate"])
+            if candidate.is_relative_to(resume.source):
+                record["candidate"] = str(self.directory / candidate.relative_to(resume.source))
+            history.append(record)
+        if self.gpu is not None:
+            self.gpu.restore(resume.source)
+        self.history = history
+        baseline = restored.get("baseline")
+        self.baseline = dict(baseline) if baseline is not None else None
+        self._verify_resume_evaluations()
+        if restored.get("selection") is not None:
+            self.selection = selected_result(
+                {"selection": restored["selection"]["number"]}, self.baseline, self.history
+            )
+        self.admitted, self.notified = resume.admitted, resume.notified
+        if self.rolling:
+            self.notified_experiments = set(restored["planner_notified_experiments"])
+            self.deferred_stop = restored["planner_deferred_stop"]
+        self.pending = list(resume.pending)
+        self.saved_workers = dict(resume.saved_workers)
+        self.started -= resume.elapsed
+        self._previous_quota = restored["provider_quota"]
+        self.state["time_extensions"] = list(restored["time_extensions"])
+        self.state["effective_seconds"] = resume.effective_seconds(self.limits)
+        if resume.extra_seconds:
+            emit(
+                self.directory,
+                "time_budget_extended",
+                **self.state["time_extensions"][-1],
+                effective_seconds=self.state["effective_seconds"],
+            )
+        self._attempts = {item["number"]: item["attempt"] + 1 for item in self.history}
+        self.state["continuation"] = {
+            "source": str(resume.source),
+            "previous_elapsed_seconds": resume.elapsed,
+            "previous_model_calls": resume.model_calls,
+            "reused_worker_responses": sorted(self.saved_workers),
+        }
+        emit(
+            self.directory,
+            "run_resume",
+            source=str(resume.source),
+            pending_experiments=[item["number"] for item in self.pending],
+        )
+        self._record(
+            "resumed", history=self.history, baseline=self.baseline,
+            selection=self.selection, delivery_round=restored.get("delivery_round"),
+        )
 
     @staticmethod
     def _compact(value, details: str | None = None):
@@ -624,9 +685,8 @@ class Harness:
 
     def _work(self, job: _Worker) -> dict:
         if job.number in self.saved_workers:
-            cancel_gpu = getattr(self.agents, "cancel_gpu_experiment", None)
-            if cancel_gpu is not None:
-                cancel_gpu(job.number, "worker result already submitted")
+            if self.gpu is not None:
+                self.gpu.cancel_experiment(job.number, "worker result already submitted")
             self._record("worker_response_reused", experiment=job.number)
             return self.saved_workers.pop(job.number)
         with span(self.directory, "worker", experiment=job.number, attempt=job.attempt):
@@ -822,7 +882,11 @@ class Harness:
             try:
                 self.evaluator.close()
             finally:
-                self.agents.close()
+                try:
+                    self.agents.close()
+                finally:
+                    if self.guard is not None:
+                        self.guard.close()
             raise
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -875,7 +939,7 @@ class Harness:
                         "remaining_model_calls": remaining_calls,
                         "available_model_calls": min(
                             remaining_calls,
-                            getattr(self.agents, "available_model_calls", remaining_calls),
+                            self.agents.available_model_calls,
                         ),
                     }
                     if self.rolling
@@ -1096,52 +1160,7 @@ class Harness:
         delivered = False
         try:
             if resume is not None:
-                restored = resume.copy_to(self.directory)
-                restore_gpu = getattr(self.agents, "restore_gpu", None)
-                if restore_gpu is not None:
-                    restore_gpu(resume.source)
-                self.history = restored["history"]
-                baseline = restored.get("baseline")
-                self.baseline = dict(baseline) if baseline is not None else None
-                self._verify_resume_evaluations()
-                if restored.get("selection") is not None:
-                    self.selection = selected_result(
-                        {"selection": restored["selection"]["number"]}, self.baseline, self.history
-                    )
-                self.admitted, self.notified = resume.admitted, resume.notified
-                if self.rolling:
-                    self.notified_experiments = set(restored["planner_notified_experiments"])
-                    self.deferred_stop = restored["planner_deferred_stop"]
-                self.pending = list(resume.pending)
-                self.saved_workers = dict(resume.saved_workers)
-                self.started -= resume.elapsed
-                self._previous_quota = resume.state["provider_quota"]
-                self.state["time_extensions"] = list(resume.state["time_extensions"])
-                self.state["effective_seconds"] = resume.effective_seconds(self.limits)
-                if resume.extra_seconds:
-                    emit(
-                        self.directory,
-                        "time_budget_extended",
-                        **self.state["time_extensions"][-1],
-                        effective_seconds=self.state["effective_seconds"],
-                    )
-                self._attempts = {item["number"]: item["attempt"] + 1 for item in self.history}
-                self.state["continuation"] = {
-                    "source": str(resume.source),
-                    "previous_elapsed_seconds": resume.elapsed,
-                    "previous_model_calls": resume.model_calls,
-                    "reused_worker_responses": sorted(self.saved_workers),
-                }
-                emit(
-                    self.directory,
-                    "run_resume",
-                    source=str(resume.source),
-                    pending_experiments=[item["number"] for item in self.pending],
-                )
-                self._record(
-                    "resumed", history=self.history, baseline=self.baseline,
-                    selection=self.selection, delivery_round=restored.get("delivery_round"),
-                )
+                self._restore(resume)
                 if not self.rolling:
                     self._run_pending()
             else:
@@ -1186,16 +1205,16 @@ class Harness:
             emit(self.directory, "run_interrupt", error=self.state["error"])
         finally:
             close_errors = []
-            for resource in (self.agents, self.evaluator):
+            for resource in (self.agents, self.guard, self.evaluator):
+                if resource is None:
+                    continue
                 try:
                     resource.close()
                 except BaseException as failure:
                     close_errors.append(resource)
                     error = error or failure
                     self.state.update(status="interrupted", close_error=type(failure).__name__)
-            if close_errors == [self.agents] and getattr(
-                self.agents, "gpu_shutdown_pending", False
-            ):
+            if close_errors == [self.agents] and self.agents.gpu_shutdown_pending:
                 self.state["gpu_shutdown_pending"] = True
             self.state.update(
                 shutdown_confirmed=not close_errors,

@@ -21,6 +21,7 @@ from researchrelay.common import write_json
 from researchrelay.harness import agents, pi_launch, worker_resources
 from researchrelay.harness.agents import AgentError, PiAgents
 from researchrelay.harness.engine import run_role
+from researchrelay.harness.gpu import GPUJobs
 from researchrelay.harness.gpu_backends import JobSpec, JobStatus, LocalBackend
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
 from researchrelay.harness.task import RESPONSE_FIELDS
@@ -88,10 +89,13 @@ def setup(tmp_path, monkeypatch):
     runners = []
 
     def make(budget=20, seconds=30, cpus=1, max_workers=1, gpu=None):
+        runtime_env = Path(sys.prefix)
+        jobs = GPUJobs(tmp_path, gpu, runtime_env) if gpu else None
         runner = PiAgents(
             tmp_path / f"roles-{len(runners)}",
             config={**config, "max_workers": max_workers, **({"gpu": gpu} if gpu else {})},
-            runtime_env=Path(sys.prefix),
+            runtime_env=runtime_env,
+            gpu=jobs,
             node_modules=modules,
             cpus=cpus,
             deadline=time.monotonic() + seconds,

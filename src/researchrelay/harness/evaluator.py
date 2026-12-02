@@ -6,8 +6,8 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from hashlib import file_digest, sha256
 from pathlib import Path
 
@@ -120,7 +120,10 @@ def check_outputs(directory: Path, names: tuple[str, ...]) -> list[Path]:
 
 
 class EvaluatorRunner:
-    def __init__(self, task: Task, root: Path, *, runtime_env: Path, cpus: int, deadline: float):
+    def __init__(
+        self, task: Task, root: Path, *, runtime_env: Path, cpus: int, deadline: float,
+        guard: memguard.MemoryGuard | None = None,
+    ):
         root = root.absolute()
         root.mkdir(parents=True, exist_ok=True)
         if root.is_symlink() or next(root.iterdir(), None) is not None:
@@ -131,25 +134,16 @@ class EvaluatorRunner:
         self._sequence = 0
         self._closed = False
         self._lock = threading.Lock()
-        self.memory_poll: Callable[[], None] = lambda: None
-        self._guard_roots: tuple[int, ...] = ()
-        # Retain attribution after exit so a queued event still identifies its execution.
-        self._guard_executions: dict[int, _MemoryExecution] = {}
+        self._guard = guard
 
-    def memory_event(self, event: dict) -> dict | None:
-        with self._lock:
-            execution = self._guard_executions.get(event["root"])
-            if execution is None:
-                return None
-            if event["killed"]:
-                execution.event = event
-            return {
-                "role": "evaluator",
-                "instance": execution.instance,
-                "experiment": execution.experiment,
-                "phase": execution.phase,
-                "stage": execution.stage,
-            }
+    def _memory_event(self, execution: _MemoryExecution, event: dict) -> None:
+        if event["killed"]:
+            execution.event = event
+        emit(
+            self.root.parent, "memory_guard", **event, role="evaluator",
+            instance=execution.instance, experiment=execution.experiment,
+            phase=execution.phase, stage=execution.stage, delivered=False,
+        )
 
     def _run(
         self,
@@ -251,15 +245,18 @@ class EvaluatorRunner:
                     "scoring" if scoring else "generation",
                 )
                 process = handle.process
-                if process is not None:
-                    self._guard_executions[process.pid] = execution_memory
-                    self._guard_roots = (*self._guard_roots, process.pid)
+                if self._guard is not None and process is not None:
+                    # Roles precede evaluator processes when the guard breaks a tie.
+                    self._guard.watch(
+                        process.pid, partial(self._memory_event, execution_memory), priority=1,
+                    )
         except OSError as error:
             raise RelayError(f"Evaluator sandbox startup failed: {error}") from error
         try:
             while True:
                 observed = handle.poll()
-                self.memory_poll()
+                if self._guard is not None:
+                    self._guard.dispatch()
                 if execution_memory.event is not None:
                     raise _MemoryGuardFailure(
                         "Evaluator stopped by memory protection (memory_guard): "
@@ -286,12 +283,10 @@ class EvaluatorRunner:
                 time.sleep(0.005)
         finally:
             handle.dispose()
-            with self._lock:
+            if self._guard is not None:
                 if process is not None:
-                    self._guard_roots = tuple(
-                        pid for pid in self._guard_roots if pid != process.pid
-                    )
-            self.memory_poll()
+                    self._guard.unwatch(process.pid)
+                self._guard.dispatch()
             # A child may have been killed just as the leader exited (even with exit 0).
             if execution_memory.event is not None:
                 raise _MemoryGuardFailure(

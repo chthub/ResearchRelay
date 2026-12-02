@@ -187,6 +187,16 @@ def selected_result(proposal: dict, baseline: dict | None, history: list[dict]) 
 
 
 @dataclass(frozen=True)
+class Limits:
+    seconds: float = 3600
+    candidates: int = 10
+    model_calls: int = 200
+    max_workers: int = 1
+    max_worker_retries: int = 1
+    planner_mode: str = "batch"
+
+
+@dataclass(frozen=True)
 class Evaluator:
     directory: Path
     command: tuple[str, ...]

@@ -453,15 +453,15 @@ def readable_guard(tmp_path, monkeypatch):
     (cgroup / "memory.stat").write_text("anon 0\nshmem 0\n")
     monkeypatch.setattr(memguard, "memory_cgroups", lambda: [(cgroup, 10**12)])
     started = []
-    start = memguard.MemoryGuard.start_for
+    start = memguard.MemoryGuard.start
 
-    def capture(cls, roots):
-        guard = start(roots)
+    def capture(cls, **options):
+        guard = start(**options)
         assert guard is not None
         started.append(guard)
         return guard
 
-    monkeypatch.setattr(memguard.MemoryGuard, "start_for", classmethod(capture))
+    monkeypatch.setattr(memguard.MemoryGuard, "start", classmethod(capture))
     return started
 
 
@@ -472,7 +472,7 @@ def test_guard_enabled_disabled_real_sandbox_flow(tmp_path, monkeypatch, readabl
     assert len(readable_guard) == int(enabled)
     for guard in readable_guard:
         assert guard._stop.is_set() and not guard._thread.is_alive()
-        assert guard.root() == ()
+        assert not guard._watches
 
 
 @pytest.mark.parametrize("stage", ["generation", "scoring"])
@@ -505,7 +505,8 @@ def test_guard_killed_evaluation_repairs_and_run_continues(
             root_pid = handle.process.pid
 
             def stop_candidate():
-                assert root_pid in readable_guard[0].root()
+                guard = readable_guard[0]
+                assert root_pid in guard._watches
                 procs = memguard.snapshot(root=root_pid)
                 victim = next(
                     (
@@ -519,20 +520,19 @@ def test_guard_killed_evaluation_repairs_and_run_continues(
                 if victim is not None and not killed:
                     os.kill(victim.pid, signal.SIGKILL)
                     killed.append(victim.pid)
-                    readable_guard[0].events.put(
-                        {
-                            "root": root_pid,
-                            "pid": victim.pid,
-                            "sandbox_pid": victim.nspid,
-                            "command": victim.command,
-                            "process_gb": 5.0,
-                            "cgroup_gb": 90.0,
-                            "limit_gb": 100.0,
-                            "killed": True,
-                            "killed_pids": [victim.pid],
-                            "reason": "killed largest process",
-                        }
-                    )
+                    event = {
+                        "root": root_pid,
+                        "pid": victim.pid,
+                        "sandbox_pid": victim.nspid,
+                        "command": victim.command,
+                        "process_gb": 5.0,
+                        "cgroup_gb": 90.0,
+                        "limit_gb": 100.0,
+                        "killed": True,
+                        "killed_pids": [victim.pid],
+                        "reason": "killed largest process",
+                    }
+                    guard._events.put((event, guard._watches[root_pid][1]))
                 return poll()
 
             monkeypatch.setattr(handle, "poll", stop_candidate)

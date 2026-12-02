@@ -8,11 +8,10 @@ from pathlib import Path
 
 from .. import providers
 from ..common import RelayError
-from .engine import Limits
 from .gpu_config import TOOLS as GPU_TOOLS
 from .gpu_config import gpu_plan, validate_gpu
 from .pi_launch import DEFAULT_TOOLS, descriptor_model, role_config, skill_mounts
-from .task import RESPONSE_FIELDS, Task, read_json
+from .task import RESPONSE_FIELDS, Limits, Task, read_json
 
 
 def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, Limits]:

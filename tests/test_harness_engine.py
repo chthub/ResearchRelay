@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+import sys
 import time
 from collections import defaultdict, deque
 from contextlib import nullcontext
@@ -12,14 +13,18 @@ from pathlib import Path
 
 import pytest
 
-from researchrelay.harness.engine import Harness, Limits
+from researchrelay.harness.engine import Harness
 from researchrelay.harness.evaluator import _ExecutionFailure
-from researchrelay.harness.task import Evaluation, Task
+from researchrelay.harness.task import Evaluation, Limits, Task
 
 EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
 
 
 class ScriptedAgents:
+    available_model_calls = sys.maxsize
+    provider_quota: dict = {}
+    gpu_shutdown_pending = False
+
     def __init__(self, answers=(42,), reviews=(), *, selection=None, proposals=()):
         self.answers = iter(answers)
         self.reviews = deque(reviews)
