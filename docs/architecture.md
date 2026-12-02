@@ -397,8 +397,9 @@ The core provides deployment packaging for any task:
   timestamped report directory and never runs candidates, scorers or models. The built-in
   audit reads each trajectory and native session once per segment. It reports per-experiment
   scores and repairs, timing, model latency, provider errors, tool usage, literal writes
-  outside each role's workspace, and continuation accounting. Missing measurements stay
-  unavailable. The dashboard and audit share timing helpers in `harness/events.py` and
+  outside each role's workspace, and continuation accounting. Continuations sum counts
+  and list interruption gaps; each segment keeps its own tool table. Missing measurements
+  stay unavailable. The dashboard and audit share timing helpers in `harness/events.py` and
   stored-file readers in `harness/runfiles.py`. Only the dashboard uses old-layout fallbacks.
   Assistant errors come from the current segment's trajectory,
   including errors before a provider stream starts. The write check excludes each role's

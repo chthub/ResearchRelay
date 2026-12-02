@@ -161,7 +161,8 @@ def test_audit_separates_expected_bash_nonzero_exits(tmp_path):
     assert report["totals"]["tool_errors"] == 3
     assert report["totals"]["expected_nonzero"] == 6
     assert report["tool_review"]["worker"]["expected_nonzero"] == 6
-    assert report["accounting"]["tool_review"]["worker"]["expected_nonzero"] == 6
+    assert report["totals"]["expected_nonzero"] == 6
+    assert "tool_review" not in report["accounting"]
     assert "Expected non-zero: 6" in (out / "report.md").read_text()
     assert [call["expected_nonzero"] for call in tool_calls(root)] == (
         [True] * 6 + [False] * 3
@@ -215,6 +216,13 @@ def test_typed_correction_and_cumulative_resume(tmp_path):
     assert report["accounting"]["model_call_budget"] == 8
     assert report["accounting"]["request_count_matches_state"]
     assert report["accounting"]["compactions"] == 1
+    assert report["accounting"]["roles"] == {
+        "worker": {"requests": 2, "success": 2, "failed": 0, "unfinished_requests": 0}
+    }
+    first = json.loads((out / "continuation/0/report.json").read_text())
+    assert first["tool_review"]["worker"]["instances"] == 1
+    assert report["tool_review"]["worker"]["instances"] == 1
+    assert "tool_review" not in report["accounting"]["segments"][0]
     assert report["accounting"]["formal_worker_retries"] == 1  # Copied history is not summed.
     assert report["accounting"]["interruption_gaps"][0]["seconds"] == 7
     assert report["lifecycle"]["format_corrections"][0]["issue"] == "Required field"

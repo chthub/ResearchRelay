@@ -415,34 +415,26 @@ def boundaries(calls: list[dict]) -> dict:
     roles = defaultdict(
         lambda: {
             "tool_calls": 0,
-            "harness_access_calls": 0,
             "outside_write_calls": 0,
             "outside_writes": [],
-            "unresolved_writes": [],
         }
     )
     for call in calls:
         group = roles[call["role"]]
         group["tool_calls"] += 1
-        args = call["arguments"]
-        if "/opt/harness" in json.dumps(args):
-            group["harness_access_calls"] += 1
+        own = call.get("cwd")
+        if not own:
+            continue
         outside = []
-        for path in write_paths(call["tool"], args):
-            if not path.startswith("/") and call.get("cwd"):
-                path = posixpath.join(call["cwd"], path)
+        for path in write_paths(call["tool"], call["arguments"]):
+            if not path.startswith("/"):
+                path = posixpath.join(own, path)
             if not path.startswith("/") or "$" in path:
-                group["unresolved_writes"].append({**call, "path": path})
                 continue
             path = posixpath.normpath(path)
-            if path == call.get("response_path"):
+            if path in (call.get("response_path"), "/materials/host/request.jsonl"):
                 continue
-            own = call.get("cwd")
-            if not own:
-                group["unresolved_writes"].append({**call, "path": path})
-            elif path != "/materials/host/request.jsonl" and not (
-                path == own or path.startswith(own.rstrip("/") + "/")
-            ):
+            if path != own and not path.startswith(own.rstrip("/") + "/"):
                 outside.append(path)
         if outside:
             group["outside_write_calls"] += 1
@@ -450,8 +442,7 @@ def boundaries(calls: list[dict]) -> dict:
     return {
         "status": "available" if calls else "unavailable",
         "roles": dict(roles),
-        "note": "Tool arguments only: literal write targets and "
-        "/opt/harness mentions, including failed attempts; not proof of successful writes. "
+        "note": "Tool arguments show literal write targets, including failed attempts. "
         "Relative paths use recorded workspace; computed paths and indirect script writes "
         "are not resolved. Standard stream/device redirections are excluded. "
         "The role's recorded response path and /materials/host/request.jsonl are excluded.",
@@ -836,70 +827,24 @@ def usage_markdown(report: dict) -> list[str]:
 
 def combine(segments: list[tuple[Path, dict]]) -> dict:
     counts = Counter()
-    tools = defaultdict(Counter)
-    errors = defaultdict(Counter)
     role_counts = defaultdict(Counter)
     compactions = set()
-    lifecycle = {"format_corrections": [], "auto_retries": [], "compactions": []}
     for _, report in segments:
         counts.update(report["totals"])
         for role, data in report["roles"].items():
-            tools[role].update(data["tools"])
-            errors[role].update(data["errors"])
             role_counts[role].update(
-                {
-                    k: data[k]
-                    for k in (
-                        "requests",
-                        "success",
-                        "failed",
-                        "unfinished_requests",
-                        "expected_nonzero",
-                    )
-                }
+                {k: data[k] for k in ("requests", "success", "failed", "unfinished_requests")}
             )
-        for key in ("format_corrections", "auto_retries"):
-            lifecycle[key].extend(report["lifecycle"][key])
-        for event in report["lifecycle"]["compactions"]:
-            identity = json.dumps(event["identity"], sort_keys=True)
-            if identity not in compactions:
-                compactions.add(identity)
-                lifecycle["compactions"].append(event)
-    current, result = (
-        segments[-1][0],
-        read_json(segments[-1][0] / "result.json", strict=True)
-        or read_json(segments[-1][0] / "state.json", strict=True),
+        compactions.update(
+            json.dumps(event["identity"], sort_keys=True)
+            for event in report["lifecycle"]["compactions"]
+        )
+    counts["compactions"] = len(compactions)
+    current, latest = segments[-1]
+    result = read_json(current / "result.json", strict=True) or read_json(
+        current / "state.json", strict=True
     )
     runtime = read_json(current / "runtime-config.json", strict=True)
-    counts["compactions"] = len(compactions)
-    merged_tools = {}
-    for role in role_counts:
-        entries = [r["tool_review"][role] for _, r in segments if role in r["tool_review"]]
-        available = set().union(*(set(e["available_tools"]) for e in entries))
-        queries, jobs = Counter(), Counter()
-        for entry in entries:
-            queries.update(entry["queries"])
-            jobs.update(entry["bash_jobs"])
-        merged_tools[role] = {
-            "instances": sum(e["instances"] for e in entries),
-            "role_launches": sum(e["role_launches"] for e in entries),
-            "experiment_denominator": len(
-                [e for e in segments[-1][1]["experiments"] if e["number"]]
-            ),
-            "tool_call_denominator": sum(tools[role].values()),
-            "tools": dict(tools[role]),
-            "errors": dict(errors[role]),
-            "expected_nonzero": role_counts[role]["expected_nonzero"],
-            "bash_jobs": dict(jobs),
-            "queries": dict(queries),
-            "query_denominator": sum(queries.values()),
-            "repeat_extra_calls": sum(e["repeat_extra_calls"] for e in entries),
-            "repeated_queries": [q for e in entries for q in e["repeated_queries"]],
-            "available_tools": sorted(available),
-            "unused_tools": sorted(available - set(tools[role])),
-            "sleep_bash_calls": sum(e["sleep_bash_calls"] for e in entries),
-            "sleep_seconds": sum(e["sleep_seconds"] for e in entries),
-        }
     gaps = []
     for (previous, _), (following, _) in zip(segments, segments[1:]):
         end_file = previous / "result.json"
@@ -924,18 +869,9 @@ def combine(segments: list[tuple[Path, dict]]) -> dict:
         "request_count_matches_state": counts["requests"] == result.get("model_calls")
         if "model_calls" in result
         else None,
-        "roles": {
-            role: {**values, "tools": dict(tools[role]), "errors": dict(errors[role])}
-            for role, values in role_counts.items()
-        },
-        "segments": [
-            {"run": str(path), "totals": report["totals"], "tool_review": report["tool_review"]}
-            for path, report in segments
-        ],
-        "lifecycle": lifecycle,
-        "tool_review": merged_tools,
-        "role_launches": sum(e["role_launches"] for e in merged_tools.values()),
-        "formal_worker_retries": segments[-1][1]["formal_worker_retries"],
+        "roles": dict(role_counts),
+        "segments": [{"run": str(path), "totals": report["totals"]} for path, report in segments],
+        "formal_worker_retries": latest["formal_worker_retries"],
         "interruption_gaps": gaps,
         "note": "Totals sum segment RPC completions; native compactions deduplicated "
         "across sources. "
@@ -1038,8 +974,8 @@ def _closeout_markdown(report: dict) -> list[str]:
     lines += ["", "## Role boundaries", "", report["role_boundaries"]["note"]]
     for role, data in report["role_boundaries"]["roles"].items():
         lines.append(
-            f"- {role}: /opt/harness calls={data['harness_access_calls']}/{data['tool_calls']}; "
-            f"outside literal write calls={data['outside_write_calls']}/{data['tool_calls']}; "
+            f"- {role}: outside literal write calls="
+            f"{data['outside_write_calls']}/{data['tool_calls']}; "
             f"evidence in role_boundaries.roles.{role}.outside_writes"
         )
     return lines
