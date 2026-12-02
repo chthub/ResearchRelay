@@ -235,6 +235,11 @@ def load_resume(
             "Resume requires a closed interrupted research run, before selection "
             "or after an initial candidate delivery execution failure"
         )
+    contract = source / "evaluation-contract.json"
+    if contract.exists() and json.dumps(read_json(contract), sort_keys=True) != json.dumps(
+        task.evaluation_contract(), sort_keys=True
+    ):
+        raise RelayError("Resume evaluator differs from the source evaluator")
     if read_json(source / "task-view.json") != task.public_view():
         raise RelayError("Resume task differs from the source task")
     prior_config = source / "runtime-config.json"
@@ -251,10 +256,12 @@ def load_resume(
         baseline["candidate"] = str(task.baseline)  # Continue from this package's identical copy.
     extensions = list(state.get("time_extensions", []))
     if extra_seconds:
-        extensions.append({
-            "seconds": extra_seconds,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+        extensions.append(
+            {
+                "seconds": extra_seconds,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        )
     state["time_extensions"] = extensions
     if not (0 <= state["model_calls"] < limits.model_calls) or not (
         0 <= state["elapsed_seconds"] < limits.seconds + sum(item["seconds"] for item in extensions)
@@ -265,8 +272,10 @@ def load_resume(
         raise RelayError("Resume of an interrupted implementation repair is not supported")
     admitted = state["admitted"]
     # Rolling checkpoints acknowledge explicit experiment IDs, not a history prefix.
-    notified = state["planner_notified"] if limits.planner_mode == "rolling" else _planner_notified(
-        source, state
+    notified = (
+        state["planner_notified"]
+        if limits.planner_mode == "rolling"
+        else _planner_notified(source, state)
     )
     pending = state["pending_experiments"]
     # Runs frozen before the structured parent field: keep the parent unknown (null) and let

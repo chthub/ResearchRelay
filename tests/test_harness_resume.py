@@ -1,6 +1,7 @@
 """Closed-run continuation retains artifacts, admission and provider budgets."""
 
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -12,14 +13,15 @@ from researchrelay.harness import cli
 from researchrelay.harness.engine import Harness, Limits
 from researchrelay.harness.evaluator import _ExecutionFailure
 from researchrelay.harness.events import span
+from researchrelay.harness.freeze import relocate
 from researchrelay.harness.requests import request_records
 from researchrelay.harness.resume import load_resume
 from researchrelay.harness.task import Task
 
 
-def source_run(tmp_path):
+def source_run(tmp_path, task=None):
     source = tmp_path / "source"
-    task = Task.load(EXAMPLE)
+    task = task or Task.load(EXAMPLE)
     config = {"seconds": 100, "model_calls": 20, "candidates": 2}
     limits = Limits(seconds=100, model_calls=20, candidates=2)
     pair = source / "work/worker_reviewer1"
@@ -54,6 +56,74 @@ def source_run(tmp_path):
     return source, task, config, limits
 
 
+@pytest.fixture
+def frozen_evaluation(tmp_path):
+    package = tmp_path / "package"
+    shutil.copytree(EXAMPLE.parent, package / "task")
+    (package / "source-commit.txt").write_text("fixture\n")
+    (package / "source").mkdir()
+    shutil.move(package / "task/evaluator", package / "source/evaluator")
+    delivery_input = tmp_path / "external.txt"
+    delivery_input.write_text("external data")
+    path = package / "task/task.json"
+    (path.parent / "evaluator-input.txt").write_text("different data")
+    (path.parent / "private/other.txt").write_text("different truth")
+    value = json.loads(path.read_text())
+    value["evaluator"].update(
+        directory=str(package / "source/evaluator"),
+        generate=["generate"],
+        finalize=["finalize"],
+        delivery_inputs={"delivery": str(delivery_input)},
+        parameters={"count": 1},
+    )
+    path.write_text(json.dumps(value))
+    source, _, config, limits = source_run(tmp_path, Task.load(path))
+    contract = {
+        **value["evaluator"],
+        "directory": "source/evaluator",
+        "inputs": {"numbers": "task/numbers.txt"},
+        "private_inputs": {"expected": "task/private/expected.txt"},
+    }
+    (source / "evaluation-contract.json").write_text(json.dumps(contract))
+    return source, path, value, config, limits
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    [
+        ("command", ["different-score"]),
+        ("generate", ["different-generate"]),
+        ("finalize", ["different-finalize"]),
+        ("parameters", {"count": True}),
+        ("private_inputs", {"other": "private/expected.txt"}),
+        ("private_inputs", {"expected": "private/other.txt"}),
+        ("delivery_inputs", {}),
+        ("delivery_inputs", {"delivery": "numbers.txt"}),
+        ("directory", "."),
+        ("inputs", {"numbers": "evaluator-input.txt"}),
+    ],
+)
+def test_resume_rejects_changed_evaluator(frozen_evaluation, field, replacement):
+    source, path, value, config, limits = frozen_evaluation
+    target = value if field == "inputs" else value["evaluator"]
+    target[field] = replacement
+    path.write_text(json.dumps(value))
+    with pytest.raises(RelayError, match="evaluator differs"):
+        load_resume(source, Task.load(path), config, limits)
+
+
+def test_resume_accepts_rebound_frozen_evaluator(frozen_evaluation):
+    source, path, value, config, limits = frozen_evaluation
+    package = path.parents[1]
+    moved = package.with_name("new-package")
+    shutil.copytree(package, moved)
+    new_task = moved / "task/task.json"
+    new_task.write_text(json.dumps(relocate(value, package, moved)))
+    shutil.rmtree(package)
+    resume = load_resume(source, Task.load(new_task), config, limits)
+    assert resume.saved_workers == {1: {"summary": "Already implemented"}}
+
+
 @pytest.mark.parametrize("delivery_attempt", [0, 1])
 def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
     tmp_path, delivery_attempt
@@ -62,7 +132,9 @@ def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
         def _finish(self):
             assert self.selection is not None
             with span(
-                self.directory, "delivery", experiment=self.selection["number"],
+                self.directory,
+                "delivery",
+                experiment=self.selection["number"],
                 attempt=delivery_attempt,
             ):
                 raise _ExecutionFailure("old candidate delivery failure")
@@ -72,8 +144,12 @@ def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
     limits = Limits(**config)
     source = tmp_path / "source"
     first = OldFatalHarness(
-        task, source, agents=ScriptedAgents(answers=(40, 41)), evaluator=FakeEvaluator(),
-        limits=limits, deadline=time.monotonic() + 30,
+        task,
+        source,
+        agents=ScriptedAgents(answers=(40, 41)),
+        evaluator=FakeEvaluator(),
+        limits=limits,
+        deadline=time.monotonic() + 30,
     ).run()
     assert first["status"] == "interrupted" and first["selection"]["number"] == 2
     for name, value in (("task-view.json", task.public_view()), ("runtime-config.json", config)):
@@ -89,7 +165,11 @@ def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
     evaluator = DeliveryEvaluator()
     output = tmp_path / "continued"
     result = Harness(
-        task, output, agents=agents, evaluator=evaluator, limits=limits,
+        task,
+        output,
+        agents=agents,
+        evaluator=evaluator,
+        limits=limits,
         deadline=time.monotonic() + 30,
     ).run(resume=resume)
     assert result["status"] == "completed" and result["shutdown_confirmed"]

@@ -268,6 +268,8 @@ def dispatch(args: argparse.Namespace) -> dict:
         *task.evaluator.delivery_inputs.values(),
         task.evaluator.directory,
     ]
+    if task.baseline is not None:
+        sources.append(task.baseline)
     if any(
         directory.is_relative_to(source) or source.is_relative_to(directory) for source in sources
     ):
@@ -286,6 +288,7 @@ def dispatch(args: argparse.Namespace) -> dict:
     (directory / "run-plan.md").write_text(plan)
     print(plan, flush=True)
     write_json(directory / "runtime-config.json", config)
+    write_json(directory / "evaluation-contract.json", task.evaluation_contract())
     deadline = time.monotonic() + effective_seconds - (resume.elapsed if resume else 0)
     evaluator = EvaluatorRunner(
         task,

@@ -312,6 +312,7 @@ with host paths removed, which is how the screenshots in the README were made.
 | `state.json`, `result.json` | status, history, selection, budgets, quota waits |
 | `events.jsonl` | typed lifecycle events |
 | `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
+| `evaluation-contract.json` | host-only evaluator settings and input paths checked on resume; older runs may lack it |
 | `work/` | the shared research tree above |
 | `experiments/NNN/attempt-K/` | per-attempt links to task, evaluation, review; `snapshot/` copy before each formal repair |
 | `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |

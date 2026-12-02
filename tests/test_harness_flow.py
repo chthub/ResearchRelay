@@ -201,6 +201,19 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
         tmp_path, monkeypatch, instructions=instructions, generated=generated, calls=calls
     )
     assert result["model_calls"] == calls, result
+    contract = json.loads((out / "evaluation-contract.json").read_text())
+    assert contract["directory"] == "evaluator"
+    assert contract["private_inputs"] == {"expected": "private/expected.txt"}
+    for context, *_ in launches:
+        if context.principal.run_id == "harness":
+            assert context.shared_workspace == out / "work"
+            assert all(
+                not out.is_relative_to(source)
+                for source in [
+                    *(mount.source for mount in context.mounts),
+                    *(source for source, _ in context.extra_ro),
+                ]
+            )
     assert len(released) == calls
     assert cli.exit_code(args, result) == (1 if exhausted else 0)
     if exhausted:
@@ -400,7 +413,8 @@ def test_new_worker_reads_previous_worker_folder_without_session_reuse(tmp_path,
     expected = {"parent": 1, "parent_output_directory": "/work/worker_reviewer1/output"}
     for role in ("worker", "experiment_reviewer"):
         request = next(
-            o["request"] for o in observations
+            o["request"]
+            for o in observations
             if o["role"] == role and o["request"].get("number") == 2
         )
         assert {key: request[key] for key in expected} == expected

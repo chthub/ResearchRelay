@@ -167,6 +167,7 @@ class Task:
     baseline: Path | None = None
     role_instructions: dict[str, str] = field(default_factory=dict)
     documentation_files: tuple[str, ...] = ()
+    _task_directory: Path | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: Path) -> Task:
@@ -252,6 +253,7 @@ class Task:
             else None,
             role_instructions,
             documentation_files,
+            base,
         )
 
     @staticmethod
@@ -262,6 +264,37 @@ class Task:
         if len(result) != len(set(result)):
             raise RelayError("Output filenames must be unique")
         return result
+
+    def evaluation_contract(self) -> dict:
+        """Host-only resume check; compare input locations without reading their contents."""
+        root = self._task_directory
+        if (
+            root is not None
+            and root.name == "task"
+            and (root.parent / "source-commit.txt").is_file()
+        ):
+            # Freeze can rebind inputs and evaluator code into the sibling source archive.
+            root = root.parent
+
+        def location(path: Path) -> str:
+            return str(
+                path.relative_to(root) if root is not None and path.is_relative_to(root) else path
+            )
+
+        def locations(paths: dict[str, Path]) -> dict[str, str]:
+            return {name: location(path) for name, path in paths.items()}
+
+        evaluator = self.evaluator
+        return {
+            "directory": location(evaluator.directory),
+            "command": list(evaluator.command),
+            "generate": list(evaluator.generate) if evaluator.generate is not None else None,
+            "finalize": list(evaluator.finalize) if evaluator.finalize is not None else None,
+            "parameters": evaluator.parameters,
+            "inputs": locations(self.inputs),
+            "private_inputs": locations(evaluator.private_inputs),
+            "delivery_inputs": locations(evaluator.delivery_inputs),
+        }
 
     def public_view(self, role: str | None = None) -> dict:
         """Public paths, shared instructions and only the requested role's guidance."""
