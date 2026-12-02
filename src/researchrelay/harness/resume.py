@@ -71,14 +71,14 @@ class Resume:
 
     def copy_to(self, destination: Path) -> dict:
         skipped = {f"worker_reviewer{number}" for number in self.restart_workers}
-        skipped_workers = {name + "-worker" for name in skipped}
+        skipped_roles = {f"{name}-{role}" for name in skipped for role in ("worker", "reviewer")}
 
         def ignore(directory: str, names: list[str]) -> set[str]:
             # Restart with neither the partial workspace nor its unusable session.
             if Path(directory) == self.source / "work":
                 return skipped.intersection(names)
             if Path(directory) == self.source / "sessions":
-                return skipped_workers.intersection(names)
+                return skipped_roles.intersection(names)
             return set()
 
         for name in ("work", "sessions"):
@@ -87,7 +87,7 @@ class Resume:
                 shutil.copytree(source, destination / name, symlinks=True, ignore=ignore)
         # Carry request context with continued conversations, never copy credentials/logs.
         for request in (self.source / "agents").glob("*/host/request.jsonl"):
-            if request.parents[1].name in skipped_workers:
+            if request.parents[1].name in skipped_roles:
                 continue
             target = destination / request.relative_to(self.source)
             target.parent.mkdir(parents=True, exist_ok=True)

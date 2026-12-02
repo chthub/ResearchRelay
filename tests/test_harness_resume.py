@@ -302,13 +302,29 @@ def test_unparseable_worker_session_falls_back_to_empty_restart(tmp_path, conten
     session = source / "sessions/worker_reviewer1-worker/worker.jsonl"
     session.parent.mkdir(parents=True)
     session.write_text(content)
+    reviewer = source / "sessions/worker_reviewer1-reviewer/reviewer.jsonl"
+    reviewer.parent.mkdir()
+    reviewer.write_text('{"type":"session","id":"rejected-review"}\n')
+    for role in ("worker", "reviewer"):
+        (source / "agents" / f"worker_reviewer1-{role}" / "pi-home").mkdir(
+            parents=True, exist_ok=True
+        )
+        (source / "agents" / f"worker_reviewer1-{role}" / "pi-home/sessions").symlink_to(
+            source / "sessions" / f"worker_reviewer1-{role}", target_is_directory=True
+        )
+    request = source / "agents/worker_reviewer1-reviewer/host/request.jsonl"
+    request.parent.mkdir()
+    request.write_text('{"number":1}\n')
     resume = load_resume(source, task, config, limits)
     assert resume.restart_workers == [1] and resume.continue_workers == {}
     destination = tmp_path / "continued"
     destination.mkdir()
     resume.copy_to(destination)
     assert not (destination / "work/worker_reviewer1").exists()
-    assert not (destination / "sessions/worker_reviewer1-worker/worker.jsonl").exists()
+    for role in ("worker", "reviewer"):
+        assert not (destination / "sessions" / f"worker_reviewer1-{role}").exists()
+        assert not (destination / "agents" / f"worker_reviewer1-{role}").exists()
+    assert session.read_text() == content and reviewer.is_file()
 
 
 @pytest.mark.parametrize(

@@ -214,7 +214,7 @@ on the worker's resources; questions and planning turns never run concurrently. 
 experiment's worker and reviewer keep their own sessions across repair rounds. Each mounts
 only its own directory from `sessions/worker_reviewerN-worker/` or
 `sessions/worker_reviewerN-reviewer/` at `/pi/shared-sessions`. Resume copies the sessions
-into the new run (`resume.Resume.copy_to`).
+into the new run except for experiments restarting with empty workspaces (`resume.Resume.copy_to`).
 A response with missing or invalid fields or missing files gets one format correction in the same
 session, separate from formal repairs.
 
