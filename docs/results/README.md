@@ -49,3 +49,7 @@ What we observe, on four boards with two submissions each:
 | `score-progression.csv` | development scores by run and official test scores; rows marked `not adopted` did not become a baseline and are left out of the figure |
 | `plot_progression.py` | draws `score-progression-{light,dark}.{png,svg}` from the CSV |
 | `dashboard-*.png` | dashboard snapshots of the last T1 run |
+
+To regenerate the chart, install Matplotlib separately in a plotting environment and run
+`python docs/results/plot_progression.py` from the repository root. The harness does not need
+Matplotlib to run a task.

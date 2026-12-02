@@ -63,8 +63,9 @@ flowchart LR
    `task.IMPLEMENTATION_STATES`). A revise verdict reopens the *same* worker session with the
    review, the evaluation path and a "repair in place, keep the hypothesis" instruction.
    `max_worker_retries` (default 1) bounds formal repairs. After a repair, the output files are
-   compared by relative path and SHA-256, ignoring documentation and caches. An identical
-   tree reuses the earlier valid evaluation; any change triggers a fresh score. The reviewer
+   compared by relative path and SHA-256. Declared outputs always count; other files matching
+   documentation or cache exclusions do not. An identical fingerprint reuses the earlier valid
+   evaluation; a changed fingerprint triggers a fresh score. The reviewer
    resumes its own session and reviews only unresolved findings and changed code.
 4. **Stop and select.** The planner ends with `{"stop": true, "experiments": [], "selection": N}`.
    `N` is `0` (baseline) or an accepted experiment. The harness never ranks by score or stops
@@ -161,19 +162,22 @@ composed by a model.
 
 | Sandbox | Mounted read-only | Sees private truth | Network, credentials, research tools |
 |---|---|---|---|
-| Generation (`evaluator.generate`, `finalize`) | candidate, public inputs (delivery adds `delivery_inputs`), request | no | no |
-| Scoring (`evaluator.command`) | evaluator directory, generated outputs, `private_inputs`, request | **yes** | no |
+| Generation (`evaluator.generate`, `finalize`) | candidate, public inputs (delivery also uses `delivery_inputs`), request | only files explicitly supplied as delivery inputs, during finalization | no |
+| Scoring (`evaluator.command`) | candidate, public inputs, evaluator directory, generated outputs if present, `private_inputs`, request | **yes** | no |
 | Research roles | public inputs, `/materials/baseline`, shared `/work` | never | model socket and optional logged proxy |
 
 The scorer receives `/inputs/request/request.json` and writes `/work/result.json`. Candidate
 code never executes in the process that holds the truth: tasks that need to run candidate code
 use `generate`, and the scorer only reads its outputs. An evaluation is a JSON object
 `{valid, score, passed, metrics, feedback}` (`task.Evaluation`). An invalid candidate scores
-`null`. A scorer or sandbox crash stops the run with an error; it is never recorded as a
-zero.
+`null`. A failed candidate-generation process can return an invalid evaluation. A scorer crash stops the
+run; memory-guard stops are handled separately. Without a finalize command, delivery copies the
+selected candidate's declared outputs.
 
-`Task.load` rejects tasks whose public inputs overlap the private ones. The VEC evidence
-audit separately checks that no recorded role mount touches a private path (see
+`Task.load` rejects public inputs and baselines that overlap declared private inputs.
+Finalization may use a development target explicitly named in `delivery_inputs` (as VEC T1
+and research T2 do). Research roles and development generation do not receive those mounts.
+The VEC evidence audit separately checks that no recorded role mount touches a private path (see
 [audit plugins](#offline-audit)).
 
 ### Statistical gates are task policy
@@ -303,22 +307,23 @@ material. The task layer carries progress forward between runs. In the VEC bundl
 
 - `examples/vec/build_baseline.py` packages a reviewed experiment as a new **baseline
   package**. It records the source run, experiment, scores and review. A model then rewrites
-  the docstrings and method notes for first-time readers. The tool rejects the rewrite unless
-  the Python AST, docstrings aside, is unchanged.
+  the docstrings and method notes for first-time readers. The tool accepts replacement Python files
+  only when their ASTs match after docstrings are removed. Only the top-level `METHOD.md` and
+  `README.md` can also be replaced; runtime sidecars are kept byte-for-byte.
 - The next run's prepare script mounts that package as `/materials/baseline`, and closeout
   findings become task notes and role guidance.
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
   export of the source, task, runtime, model snapshots, deployment script and validation
-  logs. It never submits a job and never copies credentials.
+  logs. It never submits a job or copies provider credentials from the host account files. Keep
+  credentials and private answers out of tracked source: the Git export is an exact copy.
 
 ## Events, accounting and audit
 
 - **Events** (`harness/events.py`): every line of `events.jsonl` has a UTC `timestamp` and a
   `type`. Lifecycle pairs (`planning_*`, `worker_*`, `generation_*`, `scoring_*`, `review_*`,
   `delivery_*`, …) carry `status` and error type. Every host message is stored with its request
-  line and the role's system prompt. Any model request can therefore be rebuilt from
-  the event, the request file and the role trajectory. Event writing is best-effort and never
-  changes a run's outcome.
+  line and the role's system prompt. These records and the role trajectory show the context
+  for each role turn. Event writing is best-effort and never changes a run's outcome.
 - **Accounting**: each completed model request logs Pi's usage (input, output, cache read and
   write, reasoning), cost and the runtime's price table. `harness audit` sums them per role,
   experiment and model, using the responding model and its prices when a fallback is
@@ -334,8 +339,8 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   continuation accounting. Bash status 1 from `diff`, `cmp`, `grep`, `rg`, `test` or `[`
   is listed separately from errors, including after a leading `cd ... &&`, environment
   assignments or `timeout N`. Task plugins add domain statistics; `examples/vec/vec_audit.py`
-  adds paired-seed gains, parent lineage, source diffs and checks on whether reviewers ran
-  the candidate.
+  adds paired-seed gains, parent lineage, source diffs and static evidence of attempted reviewer
+  invocations. A command match does not establish successful execution.
 - **Evidence export** (`evidence.py`, `examples/vec/evidence.py`): secret scanning and redaction
   for archived files. Known secrets come from the environment, provider credential files and
   Pi logins, plus token-shaped patterns. The VEC packager additionally replaces home
@@ -345,15 +350,18 @@ material. The task layer carries progress forward between runs. In the VEC bundl
 ## Dashboard
 
 `python -m researchrelay.dashboard` serves a read-only page on `127.0.0.1` for live and
-finished runs: score and timeline per experiment, sessions with the system prompt as actually
-sent, model usage and cost, events and the effective mounts of every role
-(`src/researchrelay/dashboard/`). Role settings and limits come from the run directory’s
-`runtime-config.json`. For a resumed run, experiment results, timing, and GPU jobs follow
-the latest segment and its ancestors; the segment logs and model-usage totals still cover all
-branches. A baseline delivery repair does not use an experiment slot. GPU durations without
+finished runs: score and timeline per experiment, sessions, model usage and cost, events and
+the effective mounts of every role (`src/researchrelay/dashboard/`). The prompt view reconstructs
+one prompt per role instance from saved session records and available extension source; it is not
+a capture of an individual provider request. Role settings and limits come from the run directory's
+`runtime-config.json`, with the wrapper's `runtime.json` as a fallback for finished older runs.
+For a resumed run, experiment results, timing, and GPU jobs follow the latest segment and its
+ancestors; the segment logs and model-usage totals still cover all branches. A baseline delivery repair does not use an experiment slot. GPU durations without
 a confirmed end on a closed run are partial, measured through the last recorded observation.
-`--snapshot DIR` writes a single self-contained HTML file with host paths removed, which is
-how the screenshots in the README were made.
+Loopback is shared with other users on a multi-user host. The live dashboard requires HTTP Basic
+sign-in as `relay`; it stores a fresh password in a private file and prints only its location.
+Keep remote access inside an SSH tunnel. `--snapshot DIR` writes a single self-contained HTML
+file and shortens many host paths by default. Review the file for sensitive content before sharing.
 
 ## Files of a run
 
