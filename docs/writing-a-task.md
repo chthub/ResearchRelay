@@ -158,8 +158,8 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 | `gpu` | optional worker GPU jobs; omit for a CPU-only run |
 
 ```bash
-researchrelay harness prepare --task /tmp/toy/task.json --runtime runtime.json   # prints the plan
-researchrelay harness run --task /tmp/toy/task.json --runtime runtime.json \
+researchrelay harness prepare --task /tmp/toy/task.json --runtime outputs/setup/runtime.json
+researchrelay harness run --task /tmp/toy/task.json --runtime outputs/setup/runtime.json \
   --out runs/toy-1 --approve
 researchrelay harness status --run runs/toy-1
 researchrelay harness audit --run runs/toy-1
@@ -291,7 +291,7 @@ The built-in providers show the range:
   Role sandboxes get a placeholder key.
 - [`claude.py`](../src/researchrelay/providers/claude.py): Anthropic's Messages API. Use
   `provider: "anthropic"` and generate the snapshot with
-  `researchrelay model-snapshot --provider anthropic --out models.json`.
+  `researchrelay model-snapshot --provider anthropic --out outputs/setup/models.json`.
   The default is `claude-haiku-5-5`; use `--model` with any Anthropic chat model ID in your
   installed Pi catalog. To use Claude only for the planner, set `roles.planner.provider`,
   `roles.planner.model`, `roles.planner.snapshot` and `roles.planner.thinking`; the other roles

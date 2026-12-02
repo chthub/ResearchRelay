@@ -21,15 +21,17 @@ answers. No answers exist for the delivery set.
 
 ## Run it
 
+Use the [quick start](../../README.md#run-a-task-on-your-machine) to set up your runtime.
+
 ```bash
 python examples/toy/prepare.py --out /tmp/toy
 researchrelay harness check --task /tmp/toy/task.json
-researchrelay harness prepare --task /tmp/toy/task.json --runtime runtime.json
-researchrelay harness run --task /tmp/toy/task.json --runtime runtime.json \
+researchrelay harness prepare --task /tmp/toy/task.json --runtime outputs/setup/runtime.json
+researchrelay harness run --task /tmp/toy/task.json --runtime outputs/setup/runtime.json \
   --out runs/toy-1 --approve
 ```
 
-`runtime.json` names your model and resources; see
+`outputs/setup/runtime.json` names your model and resources; see
 [`config/harness-runtime.example.json`](../../config/harness-runtime.example.json).
 
 ## Without a model
