@@ -264,14 +264,16 @@ installation and global configuration untouched.
   a file lock.
 - **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): an
   interrupted run can continue in a *new* directory without modifying the source if it wrote
-  a closed `result.json` at a supported checkpoint before selection and its host-only
-  `evaluation-contract.json` matches the current task. Ctrl-C, SIGTERM, and reaching the
-  time budget can close a run; a host killed outright by SIGKILL or a node failure cannot
-  be resumed from `state.json`. Interrupted repairs are unsupported. Sessions, request history,
-  evaluations and budgets are carried over. Recorded candidate fingerprints are checked
-  before reuse. Resumed roles get a fixed interruption message
-  before their normal pending notification. A rolling run keeps queued work and acknowledged
-  experiment IDs. Time extensions are recorded cumulatively in `state.json`.
+  a closed, current-format `result.json` at a supported checkpoint before selection.
+  Resume requires the saved `runtime-config.json` and a matching `evaluation-contract.json`.
+  Ctrl-C, SIGTERM, and reaching the time budget can close a run; a host killed outright by
+  SIGKILL or a node failure cannot be resumed from `state.json`. Interrupted repairs and
+  runs interrupted after selection are unsupported. Sessions, request history, evaluations
+  and budgets are carried over. A candidate without a matching evaluation fingerprint
+  cannot be selected. Resumed roles get a fixed interruption message before their normal
+  pending notification. Batch mode uses the saved planner notification count; rolling mode
+  keeps queued work and acknowledged experiment IDs. Time extensions are recorded
+  cumulatively in `state.json`.
 
 ## Relay across runs
 

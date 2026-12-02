@@ -106,9 +106,10 @@ What the combination adds:
 - **Development and hidden-test scores are reported side by side** for every official
   submission, including the ones that transferred badly.
 - **It runs on consumer subscriptions**, rotating accounts on quota limits. You can resume
-  an interrupted run that closed before selection after Ctrl-C, SIGTERM, or reaching its
-  time budget (use `--extra-seconds` to extend that budget). A host killed outright by
-  SIGKILL or a node failure leaves no closed checkpoint to resume.
+  an interrupted run with a current-format checkpoint saved before selection. Ctrl-C,
+  SIGTERM, and reaching the time budget can close a run (use `--extra-seconds` to extend
+  the budget). A host killed outright by SIGKILL or a node failure leaves no closed
+  checkpoint to resume.
 
 ## Quick start
 

@@ -411,7 +411,7 @@ class Harness:
                 "parent": parent,
                 "parent_output_directory": (
                     None
-                    if parent is None  # Legacy resumed record; the instruction names the parent.
+                    if parent is None  # The baseline itself has no parent.
                     else "/materials/baseline"
                     if parent == 0
                     else f"/work/worker_reviewer{parent}/output"
@@ -523,11 +523,11 @@ class Harness:
                 continue
             candidate = Path(record["candidate"])
             try:
-                check_outputs(candidate, self.task.outputs)
                 fingerprint = record.get("evaluation_fingerprint")
-                if fingerprint is not None and fingerprint != self._evaluation_fingerprint(
-                    candidate
-                ):
+                if fingerprint is None:
+                    raise RelayError("Evaluation has no fingerprint")
+                check_outputs(candidate, self.task.outputs)
+                if fingerprint != self._evaluation_fingerprint(candidate):
                     raise RelayError("Candidate files changed since the recorded evaluation")
             except (OSError, RelayError) as error:
                 record["accepted"] = False
@@ -917,7 +917,7 @@ class Harness:
             job = self._prepare_worker(
                 self.selection["number"],
                 self.selection["instruction"],
-                parent=self.selection.get("parent"),
+                parent=None if self.selection["number"] == 0 else self.selection["parent"],
                 repair=review,
                 previous=self.selection,
             )
@@ -952,8 +952,8 @@ class Harness:
                 self.pending = list(resume.pending)
                 self.saved_workers = dict(resume.saved_workers)
                 self.started -= resume.elapsed
-                self._previous_quota = resume.state.get("provider_quota", {})
-                self.state["time_extensions"] = list(resume.state.get("time_extensions", []))
+                self._previous_quota = resume.state["provider_quota"]
+                self.state["time_extensions"] = list(resume.state["time_extensions"])
                 self.state["effective_seconds"] = resume.effective_seconds(self.limits)
                 if resume.extra_seconds:
                     emit(

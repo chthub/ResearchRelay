@@ -6,13 +6,11 @@ import time
 from pathlib import Path
 
 import pytest
-from test_harness_engine import EXAMPLE, DeliveryEvaluator, FakeEvaluator, ScriptedAgents
+from test_harness_engine import EXAMPLE, FakeEvaluator, ScriptedAgents
 
 from researchrelay.common import RelayError
 from researchrelay.harness import cli
 from researchrelay.harness.engine import Harness, Limits
-from researchrelay.harness.evaluator import _ExecutionFailure
-from researchrelay.harness.events import span
 from researchrelay.harness.freeze import relocate
 from researchrelay.harness.requests import append_request, request_records
 from researchrelay.harness.resume import load_resume
@@ -39,6 +37,8 @@ def source_run(tmp_path, task=None):
         "delivered": False,
         "model_calls": 3,
         "elapsed_seconds": 5,
+        "time_extensions": [],
+        "provider_quota": {"switches": 0, "waits": 0, "wait_seconds": 0.0},
         "history": [],
         "baseline": None,
         "admitted": 1,
@@ -130,71 +130,6 @@ def test_resume_accepts_rebound_frozen_evaluator(frozen_evaluation):
     shutil.rmtree(package)
     resume = load_resume(source, Task.load(new_task), config, limits)
     assert resume.saved_workers == {1: {"summary": "Already implemented"}}
-
-
-@pytest.mark.parametrize("delivery_attempt", [0, 1])
-def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
-    tmp_path, delivery_attempt
-):
-    class OldFatalHarness(Harness):
-        def _finish(self):
-            assert self.selection is not None
-            with span(
-                self.directory,
-                "delivery",
-                experiment=self.selection["number"],
-                attempt=delivery_attempt,
-            ):
-                raise _ExecutionFailure("old candidate delivery failure")
-
-    task = Task.load(EXAMPLE)
-    config = {"seconds": 100, "model_calls": 50, "candidates": 2}
-    limits = Limits(**config)
-    source = tmp_path / "source"
-    first = OldFatalHarness(
-        task,
-        source,
-        agents=ScriptedAgents(answers=(40, 41)),
-        evaluator=FakeEvaluator(),
-        limits=limits,
-        deadline=time.monotonic() + 30,
-    ).run()
-    assert first["status"] == "interrupted" and first["selection"]["number"] == 2
-    for name, value in (
-        ("task-view.json", task.public_view()),
-        ("evaluation-contract.json", task.evaluation_contract()),
-        ("runtime-config.json", config),
-    ):
-        (source / name).write_text(json.dumps(value))
-    original = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
-    if delivery_attempt:
-        with pytest.raises(RelayError, match="initial candidate delivery"):
-            load_resume(source, task, config, limits)
-        return
-    resume = load_resume(source, task, config, limits)
-    agents = ScriptedAgents(answers=(42,))
-    agents.model_calls = resume.model_calls
-    evaluator = DeliveryEvaluator()
-    output = tmp_path / "continued"
-    result = Harness(
-        task,
-        output,
-        agents=agents,
-        evaluator=evaluator,
-        limits=limits,
-        deadline=time.monotonic() + 30,
-    ).run(resume=resume)
-    assert result["status"] == "completed" and result["shutdown_confirmed"]
-    assert len(evaluator.restored) == 2 and len(evaluator.evaluated) == 1
-    assert result["admitted"] == len(result["history"]) == 2
-    assert len(agents.calls["planner"]) == len(agents.calls["worker"]) == 1
-    assert agents.calls["planner"][0]["request"]["remaining_candidates"] == 0
-    assert agents.calls["worker"][0]["request"]["number"] == 2
-    assert result["selection"]["attempt"] == 1
-    assert (output / "delivery/answer.txt").read_text() == "42"
-    assert original == {
-        p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()
-    }
 
 
 def test_saved_worker_assessed_then_next_experiment_and_delivery(tmp_path):
@@ -417,6 +352,8 @@ def test_resume_retains_reused_evaluation_fingerprint_without_stale_marker(tmp_p
     record = {
         "number": 1,
         "attempt": 1,
+        "parent": 0,
+        "parent_output_directory": "/materials/baseline",
         "candidate": str(source / "work/worker_reviewer1/output"),
         "evaluation": {"valid": True, "score": 0, "passed": True, "metrics": {}, "feedback": ""},
         "evaluation_fingerprint": {"answer.txt": "previously-recorded-sha256"},
@@ -434,19 +371,8 @@ def test_resume_retains_reused_evaluation_fingerprint_without_stale_marker(tmp_p
     assert copied == {
         **record,
         "candidate": str(destination / "work/worker_reviewer1/output"),
-        "parent": None,  # Record predates the parent field.
-        "parent_output_directory": None,
     }
     assert "evaluation_stale" not in copied
-
-
-def test_legacy_request_run_is_not_resumable(tmp_path):
-    source, task, config, limits = source_run(tmp_path)
-    request = source / "agents/worker_2/host/request.json"
-    request.parent.mkdir(parents=True)
-    request.write_text('{"number":1,"attempt":0}')
-    with pytest.raises(RelayError, match="legacy request.json"):
-        load_resume(source, task, config, limits)
 
 
 def test_resume_reads_lf_delimited_worker_requests(tmp_path):
@@ -479,42 +405,8 @@ def test_resume_copies_jsonl_context_for_continued_roles(tmp_path):
     assert (out / "agents/planner/host/request.jsonl").read_bytes() == request.read_bytes()
 
 
-@pytest.mark.parametrize("status,expected", [("error", 0), ("ok", 2)])
-def test_legacy_notification_count_only_rolls_back_unanswered_planning(tmp_path, status, expected):
-    source, task, config, limits = source_run(tmp_path)
-    state = json.loads((source / "result.json").read_text())
-    state.update(
-        admitted=2,
-        planner_notified=2,
-        pending_experiments=[],
-        history=[{"number": 1}, {"number": 2}],
-    )
-    (source / "result.json").write_text(json.dumps(state))
-    request = source / "agents/planner/host/request.jsonl"
-    request.parent.mkdir(parents=True)
-    request.write_text(
-        json.dumps(
-            {
-                "mode": "plan",
-                "remaining_candidates": 18,
-                "completed_experiments": [{"number": 1}, {"number": 2}],
-            }
-        )
-        + "\n"
-    )
-    (source / "events.jsonl").write_text(
-        json.dumps({"type": "planning_end", "status": status}) + "\n"
-    )
-    assert load_resume(source, task, config, limits).notified == expected
-
-
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "legacy_notified", [False, True], ids=["success-only-ack", "legacy-early-ack"]
-)
-def test_cli_resume_unanswered_planner_replays_completed_notifications(
-    tmp_path, monkeypatch, legacy_notified
-):
+def test_cli_resume_unanswered_planner_replays_completed_notifications(tmp_path, monkeypatch):
     from test_harness_flow import prepare
 
     prepare_request = Harness._prepare
@@ -542,10 +434,6 @@ def test_cli_resume_unanswered_planner_replays_completed_notifications(
     assert first["status"] == "interrupted" and first["planner_notified"] == 0
     assert [item["number"] for item in first["history"]] == [1, 2]
     assert first["pending_experiments"] == []
-    if legacy_notified:
-        # Reproduce the counter stored by 8331539, without changing any real run.
-        first["planner_notified"] = 2
-        (source / "result.json").write_text(json.dumps(first))
     original = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
     prior = request_records(source / "agents/planner/host/request.jsonl")[-1]
     assert [item["number"] for item in prior["completed_experiments"]] == [1, 2]
@@ -596,7 +484,7 @@ def test_cli_resume_unanswered_planner_replays_completed_notifications(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("selection", [2, 0], ids=["old-experiment", "fixed-baseline"])
-@pytest.mark.parametrize("fingerprint", ["recorded", "legacy", "changed"])
+@pytest.mark.parametrize("fingerprint", ["recorded", "missing", "changed"])
 def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
     tmp_path, monkeypatch, selection, fingerprint
 ):
@@ -633,9 +521,8 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
     assert all(item["accepted"] for item in first["history"])
     assert first["baseline"]["accepted"] and first["baseline"]["evaluation_fingerprint"]
     chosen = first["baseline"] if selection == 0 else first["history"][1]
-    if fingerprint == "legacy":
-        for record in [*first["history"], first["baseline"]]:
-            record.pop("evaluation_fingerprint")
+    if fingerprint == "missing":
+        chosen.pop("evaluation_fingerprint")
         (source / "result.json").write_text(json.dumps(first))
     elif fingerprint == "changed":
         (Path(chosen["candidate"]) / "answer.txt").write_text("999\n")
@@ -665,12 +552,19 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
         else (args.out / "work/worker_reviewer2/output")
     )
     corrections = [event for event in trail if event["type"] == "format_correction"]
-    if fingerprint == "changed":
+    if fingerprint != "recorded":
         assert candidate not in registered and len(registered) == 2
         assert result["status"] == "interrupted" and not result["delivered"]
         assert result["selection"] is None
+        rejected = result["baseline"] if selection == 0 else result["history"][1]
+        reason = (
+            "Evaluation has no fingerprint"
+            if fingerprint == "missing"
+            else "Candidate files changed since the recorded evaluation"
+        )
+        assert not rejected["accepted"] and rejected["delivery_error"] == reason
         assert len(corrections) == 1
-        assert "Candidate files changed since the recorded evaluation" in corrections[0]["issue"]
+        assert reason in corrections[0]["issue"]
         assert "not deliverable" in corrections[0]["issue"]
     else:
         assert candidate in registered and len(registered) == 3
@@ -734,24 +628,3 @@ def test_cli_resume_real_namespace_from_worker_response(tmp_path, monkeypatch):
         for p in source.rglob("*")
         if p.is_file() and not p.is_symlink()
     }
-
-
-def test_resume_of_run_frozen_before_parent_field_keeps_parent_unknown(tmp_path):
-    source, task, config, limits = source_run(tmp_path)
-    state = json.loads((source / "result.json").read_text())
-    del state["pending_experiments"][0]["parent"]
-    (source / "result.json").write_text(json.dumps(state))
-    resume = load_resume(source, task, config, limits)
-    agents = ScriptedAgents(answers=(42,))
-    agents.model_calls = resume.model_calls
-    result = Harness(
-        task,
-        tmp_path / "continued",
-        agents=agents,
-        evaluator=FakeEvaluator(),
-        limits=limits,
-        deadline=time.monotonic() + 30,
-    ).run(resume=resume)
-    assert result["status"] == "completed", result
-    legacy = result["history"][0]
-    assert legacy["parent"] is None and legacy["parent_output_directory"] is None

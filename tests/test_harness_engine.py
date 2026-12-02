@@ -728,6 +728,7 @@ def test_baseline_final_repair_seeds_worker_zero_without_changing_baseline(tmp_p
             if role == "worker":
                 pair = kwargs["workspace"]
                 assert request["number"] == 0
+                assert request["parent"] is None and request["parent_output_directory"] is None
                 assert request["current_candidate"] == "/work/worker_reviewer0/output"
                 assert (pair / "output/answer.txt").read_text() == "41"
                 assert not (pair / "output/undeclared.txt").exists()
