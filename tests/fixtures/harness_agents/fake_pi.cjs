@@ -26,6 +26,8 @@ let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
     : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
 let used = 0, prompts = 0, pendingQuestion;
 const pendingGpu = new Map();
+const pendingCalls = new Map();
+let callSequence = 0;
 fs.writeFileSync(path.join(sessionId === 'reviewer' ? '/pi' : process.cwd(), 'fake.pid'), String(process.pid));
 readline.createInterface({input:process.stdin}).on('line', async line => {
   const command = JSON.parse(line);
@@ -48,6 +50,13 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     const control = JSON.parse(command.message.slice('/__harness_ready '.length));
     config = control.config || config; budget = control.budget;
     entry('harness_ready', {}); reply({disposition:'handled'}); return;
+  }
+  if (command.message?.startsWith('/__harness_call_reply ')) {
+    const {id, granted} = JSON.parse(command.message.slice('/__harness_call_reply '.length));
+    reply({disposition:'handled'});
+    pendingCalls.get(id)(granted);
+    pendingCalls.delete(id);
+    return;
   }
   if (command.message?.startsWith('/__harness_gpu_reply ')) {
     const answer = JSON.parse(command.message.slice('/__harness_gpu_reply '.length));
@@ -94,7 +103,14 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   const cpus = fs.readFileSync('/proc/self/status','utf8').match(/^Cpus_allowed_list:\s*(.*)$/m)[1];
   if (request.fake === 'hang') return;
   for (let i=0; i<(request.attempts || 1); ++i) {
-    if (used >= budget.max_calls || Date.now() >= budget.deadline_ms) {
+    let granted = true;
+    if (budget.shared) {
+      const id = String(++callSequence);
+      const permission = new Promise(resolve => pendingCalls.set(id, resolve));
+      entry('harness_call_request', {id});
+      granted = await permission;
+    }
+    if (!granted || used >= budget.max_calls || Date.now() >= budget.deadline_ms) {
       entry('harness_budget_exhausted', {}); out({type:'agent_settled'}); return;
     }
     const call_id = 'call_' + (++used);

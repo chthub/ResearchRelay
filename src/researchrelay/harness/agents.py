@@ -119,6 +119,7 @@ class _Session:
     closing: threading.Lock = field(default_factory=threading.Lock)
     disposed: bool = False
     calls: set[str] = field(default_factory=set)
+    grants: int = 0
     current_call_id: str | None = None
     usage_calls: set[str] = field(default_factory=set)
     ready: bool = False
@@ -291,7 +292,7 @@ class PiAgents:
             )
 
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None:
-        """Partition CPUs for assumptions; rolling slots claim model calls on dispatch."""
+        """Partition CPUs for assumptions; rolling roles claim each model call on demand."""
         maximum = self.config.get("max_workers", 1)
         if (
             type(count) is not int
@@ -326,9 +327,9 @@ class PiAgents:
                     )
 
     @contextmanager
-    def assumption(self, *, pending_workers: int | None = None):
+    def assumption(self):
         """Keep one resource slot through worker, evaluation, review and repairs."""
-        reservation = self._claim("worker", self.deadline, pending_workers=pending_workers)
+        reservation = self._claim("worker", self.deadline)
         original_affinity = os.sched_getaffinity(0)
         self._local.reservation = reservation
         try:
@@ -351,28 +352,17 @@ class PiAgents:
                 self._reservations.remove(reservation)
             self._condition.notify_all()
 
-    def _unclaimed_worker_slots(self, pending: int) -> int:
-        active = sum(r.role == "worker" and r.active for r in self._reservations)
-        return max(0, min(self._batch_count, pending) - active)
-
-    def _claim(
-        self, role: str, deadline: float, *, pending_workers: int | None = None
-    ) -> _Reservation:
+    def _claim(self, role: str, deadline: float) -> _Reservation:
         with self._condition:
             if self._closed or role not in REQUIRED:
                 raise AgentError("Closed runner or unknown role")
             current = getattr(self._local, "reservation", None)
             if current is not None:
-                if current.remaining < 1:
+                if not self._rolling and current.remaining < 1:
                     raise AgentError("Assumption model-call budget exhausted")
                 return current
             if self._rolling and role == "planner":
-                available = self.available_model_calls
-                if available < 1:
-                    raise AgentError("Model-call budget exhausted for planner")
-                idle = self._unclaimed_worker_slots(pending_workers or 0)
-                quota = max(1, available // (idle + 1))
-                reservation = _Reservation(role, self._cpu_set[:1], quota)
+                reservation = _Reservation(role, self._cpu_set[:1], 0)
                 self._reservations.append(reservation)
             elif role == "worker" and (self._batch_count > 1 or self._rolling):
                 while True:
@@ -385,17 +375,12 @@ class PiAgents:
                         next((r for r in self._reservations if not r.active), None),
                     )
                     if reservation is not None:
+                        if self._rolling:
+                            break
                         if reservation.remaining == 0:
                             available = self.available_model_calls
                             if available > 0:
-                                if self._rolling:
-                                    idle = self._unclaimed_worker_slots(
-                                        pending_workers or self._batch_count
-                                    )
-                                    # Leave a share unreserved for the next planning turn.
-                                    shares = max(1, idle) + 1
-                                else:
-                                    shares = sum(not r.active for r in self._reservations)
+                                shares = sum(not r.active for r in self._reservations)
                                 reservation.remaining = max(1, available // shares)
                         if reservation.remaining > 0:
                             break
@@ -465,9 +450,15 @@ class PiAgents:
         return tuple(result)
 
     def _budget(self, session: _Session, deadline: float, *, idle: bool = False) -> None:
+        shared = self._rolling and not idle
         budget = {
-            "max_calls": len(session.calls) + (0 if idle else session.reservation.remaining),
+            "max_calls": (
+                self.max_model_calls
+                if shared
+                else len(session.calls) + (0 if idle else session.reservation.remaining)
+            ),
             "deadline_ms": (time.time() + deadline - time.monotonic()) * 1000,
+            **({"shared": True} if shared else {}),
         }
         _json(session.host / "budget.json", budget)  # Host-only audit record.
         if session.ready:
@@ -487,6 +478,23 @@ class PiAgents:
         if (reply or {}).get("data", {}).get("disposition") != "handled":
             raise AgentError("Pi accounting extension did not handle host control")
 
+    def _grant_call(self, session: _Session, call_id: str) -> None:
+        # Keep one call for finish review, and during an experiment one for selection.
+        # Delivery generation itself spends evaluator time, not model calls.
+        reserve = 2 if session.reservation.role == "worker" else 1
+        with self._lock:
+            granted = self.available_model_calls > reserve
+            if granted:
+                session.reservation.remaining += 1
+                session.grants += 1
+        session.handle.send(
+            {
+                "type": "prompt",
+                "message": "/__harness_call_reply "
+                + json.dumps({"id": call_id, "granted": granted}),
+            }
+        )
+
     def _poll(self, session: _Session):
         self._memory_events()
         result = session.handle.poll()
@@ -501,6 +509,17 @@ class PiAgents:
             or self.model_calls > self.max_model_calls
         ):
             raise AgentError("Model-call budget or provider deadline exhausted")
+        if self._rolling and result.running:
+            for event in result.events:
+                if event.get("type") != "entry_appended":
+                    continue
+                entry = event.get("entry", {})
+                data = entry.get("data", {})
+                if (
+                    entry.get("customType") == "harness_call_request"
+                    and data.get("instance_id") == session.handle.context.principal.instance_id
+                ):
+                    self._grant_call(session, data["id"])
         return result
 
     def _events(self, session: _Session, events: list[dict]) -> None:
@@ -576,6 +595,10 @@ class PiAgents:
                 if identifier not in session.calls:
                     with self._lock:
                         if identifier not in session.calls:
+                            if self._rolling:
+                                if session.grants < 1:
+                                    raise AgentError("Provider attempt lacks a budget grant")
+                                session.grants -= 1
                             session.calls.add(identifier)
                             session.reservation.remaining -= 1
                             self._model_calls += 1
@@ -648,7 +671,7 @@ class PiAgents:
                 del self._local.reservation
             else:
                 self._local.reservation = previous
-        # Planner consultation spends the asking assumption's existing allowance.
+        # In batch mode consultation spends the asking assumption's allowance.
         # Refresh the worker's native pre-entry cap before unblocking its tool.
         self._budget(session, deadline)
         reply = self._command(
@@ -1187,6 +1210,8 @@ class PiAgents:
                 if session.handle.receipt is not None:
                     with self._condition:
                         session.disposed = True
+                        session.reservation.remaining -= session.grants
+                        session.grants = 0
                         if session.handle.process is not None:
                             self._guard_roots = tuple(
                                 pid
@@ -1219,7 +1244,7 @@ class PiAgents:
         )
         experiment = request.get("number") if role == "worker" else None
         worker_submitted = False
-        reservation = self._claim(role, effective, pending_workers=pending_workers or None)
+        reservation = self._claim(role, effective)
         try:
             workspace = workspace.absolute()
             workspace.mkdir(parents=True, exist_ok=True)

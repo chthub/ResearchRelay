@@ -1,3 +1,4 @@
+import { lazyStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installAccounting } from "../research-tools/accounting.ts";
 import { installGpu } from "./gpu.ts";
@@ -5,12 +6,11 @@ import { installQuestions } from "./questions.ts";
 
 export const RESEARCH_AGENT_PREAMBLE = "You are a research agent working in an isolated workspace. You carry out your assigned role by reading files, running commands, editing code and writing files.";
 
-type Budget = { max_calls: number; deadline_ms: number };
+type Budget = { max_calls: number; deadline_ms: number; shared?: boolean };
 
-/** Native provider accounting with a synchronous, pre-entry cumulative limit.
- * Each concurrent worker has a private, non-overlapping quota pushed by the
- * host over RPC. The host returns unused quota after process closure,
- * and never resets `used` in a live planner.
+/** Native provider accounting with a pre-entry limit.
+ * Batch workers use private quotas; rolling roles ask the host before each
+ * attempt. The host never resets `used` in a live planner.
  * Idle planners have no allowance. Worker questions use native entries and commands.
  */
 export function install(
@@ -21,7 +21,22 @@ export function install(
   readBudget: () => Budget,
   delegate?: Parameters<typeof installAccounting>[2],
 ) {
-  let used = 0;
+  let used = 0, sequence = 0;
+  const pending = new Map<string, (granted: boolean) => void>();
+  pi.registerCommand("__harness_call_reply", {
+    description: "Host-only reply to a provider attempt allowance request.",
+    handler: async (args) => {
+      const {id, granted} = JSON.parse(args);
+      const resolve = pending.get(id);
+      if (!resolve) throw Error("No matching harness call request");
+      pending.delete(id);
+      resolve(granted === true);
+    },
+  });
+  function exhausted(): never {
+    pi.appendEntry("harness_budget_exhausted", { instance_id: config.instance_id });
+    throw Error("Harness provider budget or deadline exhausted");
+  }
   const api = new Proxy(pi, {
     get(target, key) {
       if (key !== "registerProvider") return Reflect.get(target, key);
@@ -33,9 +48,17 @@ export function install(
             throw Error("Unapproved harness model");
           if (!Number.isSafeInteger(budget.max_calls) || budget.max_calls < 0 ||
               !Number.isFinite(budget.deadline_ms) || Date.now() >= budget.deadline_ms ||
-              used >= budget.max_calls) {
-            pi.appendEntry("harness_budget_exhausted", { instance_id: config.instance_id });
-            throw Error("Harness provider budget or deadline exhausted");
+              used >= budget.max_calls) exhausted();
+          if (budget.shared) {
+            return lazyStream(model, async () => {
+              const id = String(++sequence);
+              const granted = new Promise<boolean>(resolve => pending.set(id, resolve));
+              pi.appendEntry("harness_call_request", { instance_id: config.instance_id, id });
+              if (!(await granted) || Date.now() >= budget.deadline_ms) exhausted();
+              if (options?.signal?.aborted) throw Error("Provider attempt aborted");
+              ++used;
+              return definition.streamSimple(model, context, options);
+            });
           }
           ++used;
           return definition.streamSimple(model, context, options);

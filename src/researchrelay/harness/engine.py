@@ -41,7 +41,7 @@ class Agents(Protocol):
 
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None: ...
 
-    def assumption(self, *, pending_workers: int | None = None) -> AbstractContextManager[None]: ...
+    def assumption(self) -> AbstractContextManager[None]: ...
 
     def act(
         self,
@@ -620,12 +620,7 @@ class Harness:
             experiment=job.number,
             attempt=job.attempt,
         )
-        resources = (
-            self.agents.assumption(pending_workers=len(self.pending))
-            if self.rolling
-            else self.agents.assumption()
-        )
-        with resources, span(self.directory, "assumption", experiment=job.number):
+        with self.agents.assumption(), span(self.directory, "assumption", experiment=job.number):
             for repair_round in range(max_retries + 1):
                 result = self._assess(
                     job,

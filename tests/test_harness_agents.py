@@ -1743,16 +1743,41 @@ def test_native_pi_prompt_projection_without_model(tmp_path):
     assert "You can inspect PI_*" not in (tmp_path / "native/rules.txt").read_text()
 
 
-def test_real_pi_rpc_initializes_private_controls_without_model(setup, tmp_path):
+@pytest.mark.parametrize("rolling", [False, True], ids=["batch", "rolling"])
+def test_real_pi_rpc_initializes_private_controls_without_model(setup, tmp_path, rolling):
     make, _ = setup
-    runner = make()
+    runner = make(budget=3)
     runner.node_modules = PROJECT / "node_modules"
+    if rolling:
+        # Use native Pi and the production extension, with a local synthetic provider stream.
+        extension = tmp_path / "project/pi-extensions/harness-accounting/index.ts"
+        extension.write_text(
+            'import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";\n'
+            + extension.read_text().replace(
+                "installControl(pi);",
+                """installControl(pi, (model) => {
+                  const stream = createAssistantMessageEventStream();
+                  const message = {
+                    role: "assistant", content: [{type: "text", text: "offline"}],
+                    api: model.api, provider: model.provider, model: model.id,
+                    timestamp: Date.now(), stopReason: "stop",
+                    usage: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+                      cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}},
+                  };
+                  stream.push({type: "done", reason: "stop", message});
+                  stream.end();
+                  return stream;
+                });""",
+            )
+        )
+        runner.begin_worker_batch(1, rolling=True)
     runner.config["model"] = "native-no-model"
     runner.config["snapshot"] = {
         "providers": {
             "openai-codex": {
                 "baseUrl": "https://example.invalid",
                 "api": "openai-codex-responses",
+                **({"apiKey": "synthetic-placeholder"} if rolling else {}),
                 "models": [
                     {
                         "id": "native-no-model",
@@ -1792,6 +1817,14 @@ def test_real_pi_rpc_initializes_private_controls_without_model(setup, tmp_path)
         assert runner.model_calls == 0
         assert not session.exhausted
         assert not (workspace / "worker-response.json").exists()
+        if rolling:
+            runner._budget(session, runner.deadline)
+            prompt = {"type": "prompt", "message": "Synthetic attempt"}
+            runner._command(session, prompt, runner.deadline, settle=True)
+            assert runner.model_calls == 1 and not session.exhausted
+            with pytest.raises(AgentError, match="budget"):
+                runner._command(session, prompt, runner.deadline, settle=True)
+            assert runner.model_calls == 1
     finally:
         if session is not None:
             runner._shutdown(session)
@@ -2282,16 +2315,17 @@ def test_worker_question_borrows_its_assumption_for_the_planner(setup, tmp_path)
     assert runner.model_calls == 2 and len(released) == 2 and not runner._sessions
 
 
+@pytest.mark.parametrize("rolling", [False, True], ids=["batch", "rolling"])
 def test_concurrent_worker_quotas_count_failures_without_total_overshoot(
-    setup, tmp_path, monkeypatch
+    setup, tmp_path, monkeypatch, rolling
 ):
     make, released = setup
-    runner = make(budget=4, cpus=2, max_workers=2)
+    runner = make(budget=6 if rolling else 4, cpus=2, max_workers=2)
     handles = _capture_handles(monkeypatch)
-    runner.begin_worker_batch(2)
+    runner.begin_worker_batch(2, rolling=rolling)
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [
-            pool.submit(act, runner, tmp_path / "shared" / f"worker-{i}", attempts=3)
+            pool.submit(act, runner, tmp_path / "shared" / f"worker-{i}", attempts=5)
             for i in range(2)
         ]
         for future in futures:
@@ -2334,7 +2368,26 @@ def test_worker_batch_slots_refill_and_return_unused_quota(setup, tmp_path):
     assert runner.model_calls == 6
 
 
-def test_rolling_worker_and_planner_reservations_share_the_run_budget(setup, tmp_path):
+def test_rolling_worker_can_spend_unreserved_calls_on_recheck(setup, tmp_path):
+    make, _ = setup
+    runner = make(budget=8)
+    runner.begin_worker_batch(1, rolling=True)
+    planner = tmp_path / "shared/planner"
+    workspace = tmp_path / "shared/worker_reviewer1"
+    act(runner, planner, "planner")
+    with runner.assumption():
+        act(runner, workspace)
+        act(runner, workspace, "experiment_reviewer")
+        act(runner, workspace, attempts=2)
+        act(runner, workspace, "experiment_reviewer")
+    assert runner.model_calls == 6
+    act(runner, planner, "planner", response={"stop": True, "experiments": [], "selection": 1})
+    runner.begin_worker_batch(1)
+    act(runner, tmp_path / "shared/finish_reviewer", "finish_reviewer")
+    assert runner.model_calls == 8
+
+
+def test_rolling_workers_and_planner_share_the_run_budget(setup, tmp_path):
     make, _ = setup
     runner = make(budget=12, cpus=3, max_workers=3)
     runner.begin_worker_batch(3, rolling=True)
@@ -2356,7 +2409,7 @@ def test_rolling_worker_and_planner_reservations_share_the_run_budget(setup, tmp
                 assert event.wait(5)
             assert runner.model_calls == 3
             available = runner.available_model_calls
-            assert 0 < available < 12 - runner.model_calls
+            assert available == 12 - runner.model_calls
             pending = [{"number": 1, "parent": 0, "instruction": "Still running"}]
             turn = act(
                 runner,
@@ -2380,7 +2433,7 @@ def test_rolling_worker_and_planner_reservations_share_the_run_budget(setup, tmp
             before_release = runner.available_model_calls
             release[0].set()
             workers[0].result(timeout=5)
-            assert runner.available_model_calls > before_release
+            assert runner.available_model_calls == before_release
             act(runner, tmp_path / "shared/worker-refill")
             release[1].set()
             workers[1].result(timeout=5)
@@ -2388,10 +2441,13 @@ def test_rolling_worker_and_planner_reservations_share_the_run_budget(setup, tmp
         for event in release:
             event.set()
 
-    act(runner, planner, "planner", running_experiments=[], attempts=12 - runner.model_calls)
-    assert runner.model_calls == 12 and runner.available_model_calls == 0
+    act(runner, planner, "planner", running_experiments=[], attempts=11 - runner.model_calls)
+    assert runner.model_calls == 11 and runner.available_model_calls == 1
     with pytest.raises(AgentError, match="budget"):
         act(runner, planner, "planner")
+    runner.begin_worker_batch(1)
+    act(runner, tmp_path / "shared/finish_reviewer", "finish_reviewer")
+    assert runner.model_calls == 12 and runner.available_model_calls == 0
 
 
 def test_close_interrupts_concurrent_workers_and_joins_acts(setup, tmp_path, monkeypatch):

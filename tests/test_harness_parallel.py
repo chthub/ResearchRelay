@@ -66,7 +66,7 @@ class GatedAgents:
         self.fail: set[str] = set()
         self.batch_sizes: list[int] = []
 
-    def assumption(self, *, pending_workers: int | None = None):
+    def assumption(self):
         return nullcontext()
 
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None:
@@ -669,8 +669,8 @@ class NativeWorkers(GatedAgents):
         self.backend, self.native_fail = backend, fail
         self.native_inputs: dict[str, Path] = {}
 
-    def assumption(self, *, pending_workers: int | None = None):
-        return self.backend.assumption(pending_workers=pending_workers)
+    def assumption(self):
+        return self.backend.assumption()
 
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None:
         super().begin_worker_batch(count, rolling=rolling)

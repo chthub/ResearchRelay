@@ -55,7 +55,8 @@ flowchart LR
      arrive while the planner is busy are grouped in the next notification. The request
      includes `completed_experiments`, `running_experiments`, `queued_experiments`,
      `free_worker_slots`, `remaining_candidates`, `remaining_wall_seconds`,
-     `remaining_model_calls`, and `available_model_calls` (unreserved calls). The planner
+     `remaining_model_calls`, and `available_model_calls` (calls not yet granted, including
+     those kept for selection and finish review). The planner
      can submit new experiments into free slots or return an empty list while work is pending.
 3. **Review.** The experiment reviewer must return `verdict`, `feedback` and `implementation`
    (`as_planned | deviated | incomplete | error`; `task.RESPONSE_FIELDS`,
@@ -78,13 +79,15 @@ flowchart LR
    with an atomic directory rename to `delivery/`.
 
 The budgets are run-wide: wall-clock seconds, experiment count (`candidates`; repairs and
-clarifications reuse the experiment's slot) and model calls. Concurrent assumptions *reserve*
-non-overlapping slices of the model-call budget and return unused calls when they finish
-(`agents.PiAgents._claim` / `_release`). CPUs are split into disjoint subsets, one per
-assumption. A worker's evaluations run on that worker's own CPUs. In rolling mode, each
-assumption claims its share when it starts, and overlapping planning turns draw only from
-unreserved model calls. A planning process uses one of the run's CPUs and does not occupy
-a worker slot.
+clarifications reuse the experiment's slot) and model calls. In batch mode, concurrent
+assumptions reserve non-overlapping slices and return unused calls when they finish
+(`agents.PiAgents._claim` / `_release`). In rolling mode, all roles draw from the same
+budget one call at a time (`agents.PiAgents._grant_call` and the `harness-accounting`
+extension). During experiments, one call is kept for the planner to select a candidate
+and one for finish review; planning turns leave one call for finish review. Delivery
+generation does not spend model calls. CPUs are split into disjoint subsets, one per
+assumption, and evaluations run on their worker's CPUs. Planning uses one CPU and does
+not occupy a worker slot.
 
 ### Worker ↔ planner questions
 
