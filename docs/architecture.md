@@ -122,10 +122,15 @@ NVIDIA control/UVM nodes, a read-only `/sys` (CUDA needs it to initialize) and a
 `CUDA_VISIBLE_DEVICES` selection. It has no Pi profile, provider socket, network or
 evaluator-only inputs.
 
-Worker submission, experiment shutdown and run shutdown cancel unfinished jobs. On
-resume, the manager reattaches to jobs by saved handle and marks absent jobs lost.
-A shutdown with GPU cancellation still pending can be continued once the role and
-scoring sandboxes are closed. Reattached jobs retain their original mounts. The continued worker can read results
+Worker submission, experiment shutdown and run shutdown request cancellation of
+unfinished jobs and wait for the backend to report a terminal state. Scoring waits
+for this confirmation. A failed status query leaves the jobs active for the next
+poll. If cancellation is acknowledged but still unconfirmed after 90 seconds, the
+manager reports an error and retains the active record and handle.
+A run shutdown with GPU cancellation still pending can be continued once the role
+and scoring sandboxes are closed. On resume, the manager reattaches to active jobs
+by saved handle and marks absent jobs lost. Reattached jobs retain their original
+mounts. The continued worker can read results
 under the read-only `previous_workspace` path returned by `gpu_status` and copy any
 needed artifacts into the new experiment directory. Finished-job logs are copied to
 the new experiment directory.

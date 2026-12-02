@@ -246,8 +246,10 @@ to deliver predictions or trained artifacts.
 
 Scripts read the same public paths and run in the worker's writable experiment directory.
 Keep the script and its dependencies in place while a job is queued or running. Logs and a
-job summary appear in `gpu-jobs/<job-id>/` in the experiment directory. Jobs still queued or
-running when the worker submits its result are cancelled.
+job summary appear in `gpu-jobs/<job-id>/` in the experiment directory. When a worker
+submits its result or the run shuts down, the host requests cancellation of unfinished
+jobs and waits for a terminal status. Scoring can proceed only after confirmation;
+if the backend does not confirm shutdown, the run reports GPU shutdown pending.
 
 ## Adding a model provider
 
