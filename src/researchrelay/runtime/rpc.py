@@ -1,8 +1,7 @@
 """Pi 1.7.0 JSONL transport: bytes, correlation and bounded nonblocking pipe I/O.
 
-LF is the only delimiter. Raw stdout (including invalid records and EOF tails) is
-archived before parsing by default. Compact archival is an explicit opt-in;
-invalid frames are still retained. Invalid frames are never delivered as events.
+LF is the only delimiter. The trajectory keeps completed content and control events,
+including invalid records and EOF tails. Invalid records are never delivered as events.
 The owner decides whether a protocol error should stop its workflow.
 """
 
@@ -17,16 +16,10 @@ from typing import IO
 
 from ..common import RelayError
 
-# Pi's native events can contain full tool output/messages, unlike research-tool
-# frames. Do not apply the proposed 64 KiB research socket limit to Pi stdout.
-MAX_FRAME_BYTES = 64 * 1024 * 1024
-MAX_QUEUED_BYTES = 16 * 1024 * 1024
-
 
 @dataclass
 class Command:
     id: str
-    type: str
     response: dict | None = None
     error: str | None = None
 
@@ -56,11 +49,8 @@ def compact_record(record: dict) -> dict | None:
 class RpcTransport:
     """One instance's transport; poll() never waits for a command response.
 
-    Supply stdout for nonblocking subprocess I/O. With stdout=None, feed() and a
-    synchronous in-memory stdin support deterministic event replay. The caller
-    owns the streams, and must close the process before close() when draining
-    shutdown output is required. Command tickets retain responses; the transport
-    retains only outstanding commands, not an unbounded response history.
+    The caller owns the process streams. Command tickets retain responses;
+    the transport retains only outstanding commands.
     """
 
     def __init__(
@@ -69,31 +59,22 @@ class RpcTransport:
         raw: IO[bytes],
         on_event: Callable[[dict], None],
         *,
-        stdout: IO[bytes] | None = None,
+        stdout: IO[bytes],
         on_error: Callable[[str], None] | None = None,
-        max_frame_bytes: int = MAX_FRAME_BYTES,
-        max_queued_bytes: int = MAX_QUEUED_BYTES,
-        compact_log: bool = False,
     ):
-        self.stdin, self.stdout, self.raw = stdin, stdout, raw
-        self.compact_log = compact_log
-        if compact_log:
-            self.raw.write(b'{"type":"trajectory_policy","mode":"completed_content"}\n')
+        self.stdin, self.raw = stdin, raw
+        self.raw.write(b'{"type":"trajectory_policy","mode":"completed_content"}\n')
         self.on_event, self.on_error = on_event, on_error
-        self.max_frame_bytes, self.max_queued_bytes = max_frame_bytes, max_queued_bytes
         self.partial = bytearray()
         self.pending: dict[str, Command] = {}
         self.protocol_errors = 0
         self.eof = self.closed = self.closing_input = False
-        self._discarding = False
         self._sequence = 0
-        self._used_ids: set[str] = set()
         self._outgoing = bytearray()
         self._selector = selectors.DefaultSelector()
-        if stdout is not None:
-            os.set_blocking(stdout.fileno(), False)
-            os.set_blocking(stdin.fileno(), False)
-            self._selector.register(stdout, selectors.EVENT_READ)
+        os.set_blocking(stdout.fileno(), False)
+        os.set_blocking(stdin.fileno(), False)
+        self._selector.register(stdout, selectors.EVENT_READ)
 
     def _error(self, reason: str) -> None:
         self.protocol_errors += 1
@@ -103,22 +84,12 @@ class RpcTransport:
     def feed(self, chunk: bytes) -> None:
         if self.eof or self.closed:
             raise RelayError("RPC stdout is closed")
-        if not self.compact_log:
-            self.raw.write(chunk)
         # Byte-oriented scanning avoids splitting UTF-8 and U+2028/U+2029.
         pieces = chunk.split(b"\n")
         for index, piece in enumerate(pieces):
             terminated = index < len(pieces) - 1
-            if not self._discarding:
-                self.partial.extend(piece)
-                if len(self.partial) > self.max_frame_bytes:
-                    self.partial.clear()
-                    self._discarding = True
-                    self._error("RPC frame exceeds max_frame_bytes")
+            self.partial.extend(piece)
             if not terminated:
-                continue
-            if self._discarding:
-                self._discarding = False
                 continue
             line = bytes(self.partial).removesuffix(b"\r")
             self.partial.clear()
@@ -127,27 +98,21 @@ class RpcTransport:
                 if not isinstance(record, dict) or not isinstance(record.get("type"), str):
                     raise ValueError("record must be an object with a type")
             except (ValueError, UnicodeError):
-                if self.compact_log:
-                    self.raw.write(line + b"\n")
+                self.raw.write(line + b"\n")
                 self._error("Invalid RPC JSONL record")
                 continue
-            if self.compact_log:
-                archived = compact_record(record)
-                if archived is not None:
-                    self.raw.write(
-                        (json.dumps(archived, ensure_ascii=False) + "\n").encode(
-                            "utf-8", errors="replace"
-                        )
+            archived = compact_record(record)
+            if archived is not None:
+                self.raw.write(
+                    (json.dumps(archived, ensure_ascii=False) + "\n").encode(
+                        "utf-8", errors="replace"
                     )
+                )
             if record["type"] == "response":
                 identifier = record.get("id")
                 ticket = self.pending.get(identifier) if isinstance(identifier, str) else None
                 if ticket is None:
                     self._error("RPC response has no outstanding command ID")
-                elif (
-                    record.get("command") != ticket.type or type(record.get("success")) is not bool
-                ):
-                    self._error("RPC response does not match its command")
                 else:
                     ticket.response = record
                     del self.pending[ticket.id]
@@ -164,32 +129,16 @@ class RpcTransport:
         if not ui_response and identifier is None:
             self._sequence += 1
             identifier = f"rpc-{self._sequence}"
-            while identifier in self._used_ids:
-                self._sequence += 1
-                identifier = f"rpc-{self._sequence}"
             record["id"] = identifier
         if not isinstance(identifier, str) or not isinstance(record.get("type"), str):
             raise RelayError("RPC command needs a string type and ID")
-        if not ui_response and identifier in self._used_ids:
-            raise RelayError("RPC command ID already used")
         encoded = (json.dumps(record, allow_nan=False) + "\n").encode("utf-8")
-        if len(self._outgoing) + len(encoded) > self.max_queued_bytes:
-            raise RelayError("RPC stdin queue exceeds max_queued_bytes")
-        ticket = None if ui_response else Command(identifier, record["type"])
+        ticket = None if ui_response else Command(identifier)
         if ticket:
-            self._used_ids.add(identifier)
             self.pending[identifier] = ticket
-        if self.stdout is None:
-            try:
-                self.stdin.write(encoded)
-                self.stdin.flush()
-            except OSError:
-                self._fail_pending("RPC stdin write failed")
-                raise
-        else:
-            self._outgoing.extend(encoded)
-            if self.stdin not in self._selector.get_map():
-                self._selector.register(self.stdin, selectors.EVENT_WRITE)
+        self._outgoing.extend(encoded)
+        if self.stdin not in self._selector.get_map():
+            self._selector.register(self.stdin, selectors.EVENT_WRITE)
         return ticket
 
     def poll(self, timeout: float = 0.0) -> None:
@@ -242,9 +191,8 @@ class RpcTransport:
         if self.eof:
             return
         self.eof = True
-        if self.partial or self._discarding:
-            if self.compact_log:
-                self.raw.write(self.partial)
+        if self.partial:
+            self.raw.write(self.partial)
             self._error("RPC EOF with unterminated frame")
         self.partial.clear()
         self._fail_pending("RPC stdout EOF before response")

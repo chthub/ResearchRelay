@@ -61,7 +61,6 @@ class RuntimeContext:
     cpus: int = 1
     startup_seconds: float = NAMESPACE_STARTUP_SECONDS
     output_limit: int = 16 * 1024 * 1024
-    compact_log: bool = False
     append_logs: bool = False
     model_socket: Path | None = None
     proxy_socket: Path | None = None
@@ -239,7 +238,6 @@ class ManagedHandle:
                     self._event,
                     stdout=self.process.stdout,
                     on_error=lambda _: None,
-                    compact_log=c.compact_log,
                 )
             else:
                 self.process.stdin.close()

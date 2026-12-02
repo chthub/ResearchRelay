@@ -892,7 +892,6 @@ class PiAgents:
                     RestrictedMount(host / "request.jsonl", "/materials/host/request.jsonl"),
                 ),
                 pi_home=home,
-                compact_log=True,
                 append_logs=True,
                 output_limit=128 * 1024 * 1024,
                 node=Path(shutil.which("node") or "/missing"),
