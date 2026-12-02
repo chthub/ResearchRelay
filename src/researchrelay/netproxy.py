@@ -119,10 +119,17 @@ class Handler(socketserver.BaseRequestHandler):
                 if parts.query:
                     path += f"?{parts.query}"
                 kept = [
-                    h for h in headers if h.split(b":", 1)[0].strip().lower() not in HOP_HEADERS
+                    h for h in headers
+                    if h.split(b":", 1)[0].strip().lower() not in HOP_HEADERS | {b"host"}
                 ]
+                upstream_host = authority if port == 80 else f"{authority}:{port}"
                 request = b"\r\n".join(
-                    [f"{method} {path} {version}".encode("latin-1"), *kept, b"Connection: close"]
+                    [
+                        f"{method} {path} {version}".encode("latin-1"),
+                        f"Host: {upstream_host}".encode("latin-1"),
+                        *kept,
+                        b"Connection: close",
+                    ]
                 )
                 request += b"\r\n\r\n" + rest
             if not host_allowed(host, self.server.allowlist):

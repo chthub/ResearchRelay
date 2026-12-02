@@ -400,6 +400,26 @@ def test_claude_spend_prices_each_model_in_shared_ledger(claude_relay, tmp_path,
     assert not default_path.exists()
 
 
+@pytest.mark.parametrize("kind", ["stream", "interrupted"])
+def test_claude_spend_keeps_terminal_sse_usage_after_disconnect(tmp_path, claude_relay, kind):
+    _, _, responses, _ = claude_relay
+    ledger = tmp_path / "observer.jsonl"
+    spend = claude_spend.ClaudeSpend(
+        Decimal("1"), ledger, claude.MODEL,
+        {"cost": {"input": 1, "output": 1, "cacheRead": 1, "cacheWrite": 1}},
+    )
+    usage = spend.observe()
+    content_type, payload = responses[kind]
+    usage.start(200, content_type, "")
+    usage.feed(payload)
+    usage.finish(complete=False)
+    row = json.loads(ledger.read_text())
+    if kind == "stream":
+        assert row["usd"] > 0 and row["output_tokens"] == 6
+    else:
+        assert row["usd"] is None and row["reason"] == "response interrupted"
+
+
 def test_claude_spend_records_unreadable_usage(claude_relay):
     launch, ledger, responses, _ = claude_relay
     with launch("role") as socket_path:

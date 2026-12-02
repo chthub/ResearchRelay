@@ -223,7 +223,7 @@ class ResponseUsage:
     def finish(self, *, complete: bool) -> bool:
         usd = None
         if self.reason is None:
-            if not complete or (self.stream and not self.stopped):
+            if (self.stream and not self.stopped) or (not self.stream and not complete):
                 self.reason = "response interrupted"
             else:
                 try:
