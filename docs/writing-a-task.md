@@ -225,7 +225,8 @@ to deliver predictions or trained artifacts.
     count × requested time. At completion, the harness charges its observed execution
     time and releases the unused reservation. Queue time counts only against the run
     wall clock. If a job is lost or its execution time cannot be checked, its
-    reservation is retained.
+    reservation is retained. Only jobs known never to have started are charged zero
+    when no start time is available.
 - The backend's `cpus_per_gpu` and `memory_per_gpu` set defaults and ceilings. A worker
   may request fewer CPUs or less RAM. Memory accepts an integer in MiB or a string
   with an `M`, `G` or `T` suffix.

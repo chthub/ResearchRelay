@@ -187,6 +187,7 @@ class GPUJobs:
             job["started"] = now
         if status.state not in ACTIVE:
             job["ended"] = status.ended if status.ended is not None else now
+            job["never_started"] = status.never_started
         job.update(state=status.state, exit_code=status.exit_code, message=status.message)
         if status.state != previous:
             job["transitions"].append({"state": status.state, "timestamp": now})
@@ -205,10 +206,10 @@ class GPUJobs:
 
     def _budget_seconds(self, job: dict) -> float:
         gpus, limit = job["gpus"], job["minutes"] * 60
-        if job["state"] in ACTIVE or job["state"] == "lost" or job.get("unknown_usage"):
+        if job["state"] in ACTIVE or job["state"] == "lost":
             return gpus * limit
         if job["started"] is None:
-            return 0
+            return 0 if job["never_started"] else gpus * limit
         return gpus * min(limit, max(0, job["ended"] - job["started"]))
 
     def submit(
@@ -330,12 +331,17 @@ class GPUJobs:
     def _view(self, job: dict) -> dict:
         now = time.time()
         started, ended = job["started"], job["ended"]
+        elapsed = None
+        if started is not None:
+            elapsed = max(0, (ended or now) - started)
+        elif job["state"] == "queued" or job.get("never_started"):
+            elapsed = 0
         directory = f"/work/{job['workspace_name']}/gpu-jobs/{job['job_id']}"
         result = {
             "job_id": job["job_id"],
             "state": job["state"],
             "queued_seconds": max(0, (started or ended or now) - job["submitted"]),
-            "elapsed_seconds": max(0, (ended or now) - started) if started else 0,
+            "elapsed_seconds": elapsed,
             "exit_code": job["exit_code"],
             "message": job.get("worker_message", job["message"]),
             "stdout": directory + "/stdout.log",
@@ -580,7 +586,7 @@ class GPUJobs:
         except Exception as error:
             with self.changed:
                 job["worker_message"] = "The GPU job could not be started."
-                self._update(job, JobStatus("failed", message=str(error)))
+                self._update(job, JobStatus("failed", message=str(error), never_started=True))
             return
         with self.changed:
             self._save_handle(job, handle)
@@ -646,7 +652,7 @@ class GPUJobs:
             status = (
                 self.backend.cancel(job["backend_handle"])
                 if job["backend_handle"]
-                else JobStatus("cancelled", message=job["cancel_reason"])
+                else JobStatus("cancelled", message=job["cancel_reason"], never_started=True)
             )
         except Exception as error:
             with self.changed:

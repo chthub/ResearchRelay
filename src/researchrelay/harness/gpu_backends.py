@@ -45,6 +45,7 @@ class JobStatus:
     started: float | None = None
     ended: float | None = None
     message: str | None = None
+    never_started: bool = False
 
 
 class GPUBackend(Protocol):
@@ -231,6 +232,7 @@ class SlurmBackend:
                     if sig.isdecimal() and int(sig)
                     else (int(status) if status.isdecimal() else None)
                 )
+                # An absent Slurm start time alone does not prove the job never ran.
                 statuses[job] = JobStatus(
                     translated,
                     exit_code if translated not in ACTIVE else None,
@@ -350,7 +352,7 @@ class LocalBackend:
                             log.write(message + "\n")
                     except OSError as log_error:
                         message += f"\nCould not write GPU stderr log: {log_error}"
-                    statuses[handle] = JobStatus("failed", message=message)
+                    statuses[handle] = JobStatus("failed", message=message, never_started=True)
                 return statuses
         for handle in queued:
             spec = json.loads((Path(handle) / "launch.json").read_text())
@@ -358,14 +360,18 @@ class LocalBackend:
             count = spec["gpus"]
             if count > len(self._devices or ()):
                 self._queue.discard(handle)
-                statuses[handle] = JobStatus("failed", message="Not enough local GPUs for request")
+                statuses[handle] = JobStatus(
+                    "failed", message="Not enough local GPUs for request", never_started=True
+                )
             elif count <= len(available):
                 self._queue.discard(handle)
                 try:
                     statuses[handle] = self._start(Path(handle), spec, available[:count])
                     used.update(available[:count])
                 except OSError as error:
-                    statuses[handle] = JobStatus("failed", message=str(error))
+                    statuses[handle] = JobStatus(
+                        "failed", message=str(error), never_started=handle not in self._children
+                    )
         return statuses
 
     def cancel(self, handle: str) -> JobStatus:
@@ -374,7 +380,7 @@ class LocalBackend:
         directory = Path(handle)
         launch = directory / "local-state.json"
         if not launch.is_file():
-            return JobStatus("cancelled" if queued else "lost")
+            return JobStatus("cancelled" if queued else "lost", never_started=queued)
         data = json.loads(launch.read_text())
         result = directory / "local-result.json"
         if result.is_file():

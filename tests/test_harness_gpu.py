@@ -593,6 +593,40 @@ def test_slurm_resume_reconciles_queued_job_without_handle(managed, tmp_path, fa
         manager.close()
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("rejected", [False, True])
+def test_slurm_gpu_budget_distinguishes_unknown_runtime_from_rejection(
+    tmp_path, fake_slurm, rejected
+):
+    state, _ = fake_slurm
+    workspace = workspace_at(tmp_path)
+    state.write_text(
+        json.dumps(
+            {
+                "sbatch": [1, "invalid account"] if rejected else [0, "41\n"],
+                "sacct": [0, "41|COMPLETED|0:0|Unknown|2026-01-01T12:00:15\n"],
+            }
+        )
+    )
+    backend = SlurmBackend(SLURM)
+    backend.poll_seconds = 0.02
+    manager = GPUJobs(tmp_path, GPU, Path(sys.prefix), backend=backend)
+    request = {"interpreter": "python", "script": "script.py", "minutes": 3}
+    try:
+        identifier = manager.submit(1, workspace, (), request)["job_id"]
+        status = await_state(manager, 1, identifier, "failed" if rejected else "succeeded")
+        second = workspace_at(tmp_path, 2)
+        if rejected:
+            assert manager.submit(2, second, (), request)["state"] == "queued"
+            assert status["elapsed_seconds"] == 0
+        else:
+            with pytest.raises(RelayError, match="max_gpu_hours"):
+                manager.submit(2, second, (), request)
+            assert status["elapsed_seconds"] is None
+    finally:
+        manager.close()
+
+
 ASSIGNED_UUID = "GPU-f3fb233b-8bbf-e4f0-4b0b-bc8510c8ebd7"
 
 
@@ -741,7 +775,8 @@ def test_discovery_failure_writes_nvidia_smi_stderr(tmp_path, monkeypatch, fake_
 
     backend = LocalBackend()
     handle = backend.submit(spec)
-    assert backend.poll([handle])[handle].state == "failed"
+    status = backend.poll([handle])[handle]
+    assert status.state == "failed" and status.never_started
     assert diagnostic in spec.stderr.read_text()
 
 
@@ -779,6 +814,8 @@ def test_local_queue_assigns_each_gpu_once_and_releases_on_cancel(tmp_path, monk
     one, two = backend.submit(first), backend.submit(second)
     assert set(backend.poll([one, two])) == {one}
     assert set(backend.poll([one, two])) == {one}
+    assert backend.cancel(two) == JobStatus("cancelled", never_started=True)
+    two = backend.submit(second)
     backend.cancel(one)
     assert set(backend.poll([two])) == {two}
     assert starts == [[ASSIGNED_UUID], [ASSIGNED_UUID]] and signals == [1]
