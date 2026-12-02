@@ -9,8 +9,19 @@ permissions:
 
 jobs:
   test:
+    name: Tests (${{ matrix.suite }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: core
+            install_args: ""
+            lint_args: src examples tests --exclude='examples/vec,tests/vec,tests/test_harness_t[123].py'
+          - suite: vec
+            install_args: --extra scoring
+            lint_args: examples/vec tests/vec tests/test_harness_t[123].py
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       OMP_NUM_THREADS: "1"
@@ -38,16 +49,17 @@ jobs:
           node-version: "22"
 
       - name: Python environment
-        run: uv sync --locked --extra scoring --python 3.12
+        run: uv sync --locked --python 3.12 ${{ matrix.install_args }}
 
       - name: Node packages
         run: npm ci --ignore-scripts
 
       - name: Lint
-        run: uvx ruff@0.16.8 check src examples tests
+        run: uvx ruff@0.16.8 check ${{ matrix.lint_args }}
 
       - name: Type check
+        if: matrix.suite == 'core'
         run: uvx basedpyright@1.40.1 --level error src
 
       - name: Tests
-        run: PYTHONPATH=src:tests .venv/bin/python -m pytest -p no:cacheprovider --full-suite -rs
+        run: make test-${{ matrix.suite }} PYTEST_ARGS="-p no:cacheprovider -rs"
