@@ -561,6 +561,7 @@ class Harness:
             with span(
                 self.directory, "scoring", experiment=job.number, attempt=job.attempt, reused=True
             ):
+                self.evaluator.restore_evaluation(candidate, Evaluation.parse(evaluation))
                 self._record("evaluation_reused", experiment=job.number, attempt=job.attempt)
         else:
             self._record("evaluating", candidate=str(candidate.relative_to(self.directory)))
@@ -945,7 +946,7 @@ class Harness:
                     restore_gpu(resume.source)
                 self.history = restored["history"]
                 baseline = restored.get("baseline")
-                self.baseline = dict(baseline) if baseline is not None else None
+                self.baseline = {"attempt": 0, **baseline} if baseline is not None else None
                 self._restore_evaluations()
                 self.admitted, self.notified = resume.admitted, resume.notified
                 if self.rolling:
@@ -993,6 +994,7 @@ class Harness:
                 )
                 self.baseline = {
                     "number": 0,
+                    "attempt": 0,
                     "instruction": "Preserve the supplied baseline method.",
                     "candidate": str(self.task.baseline),
                     "summary": "Supplied baseline",

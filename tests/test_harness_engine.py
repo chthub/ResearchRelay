@@ -1005,6 +1005,34 @@ def test_delivery_execution_failure_uses_existing_final_repair(tmp_path, failure
         assert not (root / "delivery").exists()
 
 
+@pytest.mark.parametrize("finalizer_fails", [False, True])
+def test_selected_baseline_can_be_repaired_for_delivery(tmp_path, finalizer_fails):
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "answer.txt").write_text("41")
+    evaluator = DeliveryEvaluator(failures=int(finalizer_fails))
+    result, agents, _, root = run(
+        tmp_path,
+        task=replace(Task.load(EXAMPLE), baseline=baseline),
+        answers=(42 if finalizer_fails else 41,),
+        reviews=() if finalizer_fails else ("revise", "approve", "approve"),
+        evaluator=evaluator,
+        candidates=0,
+        selection=0,
+    )
+    assert result["status"] == "completed", result
+    assert result["baseline"]["attempt"] == 0
+    assert len(agents.calls["worker"]) == 1
+    repaired = root / "work/worker_reviewer0/output"
+    assert evaluator.deliveries == [baseline, repaired]
+    assert evaluator.evaluated == ([baseline, repaired] if finalizer_fails else [baseline])
+    assert evaluator.restored == ([] if finalizer_fails else [repaired])
+    failures = [event for event in events(root) if event["type"] == "delivery_generation_failed"]
+    assert [(event["experiment"], event["attempt"]) for event in failures] == (
+        [(0, 0)] if finalizer_fails else []
+    )
+
+
 def test_delivery_infrastructure_failure_still_interrupts(tmp_path):
     result, agents, evaluator, root = run(
         tmp_path, evaluator=DeliveryEvaluator(infrastructure=True)

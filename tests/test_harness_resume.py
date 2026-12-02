@@ -614,6 +614,7 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
     if fingerprint == "legacy":
         for record in [*first["history"], first["baseline"]]:
             record.pop("evaluation_fingerprint")
+        first["baseline"].pop("attempt", None)
         (source / "result.json").write_text(json.dumps(first))
     elif fingerprint == "changed":
         (Path(chosen["candidate"]) / "answer.txt").write_text("999\n")
@@ -659,6 +660,7 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
         assert (args.out / "delivery/answer.txt").read_text().strip() == "42"
         assert not corrections
     assert not [event for event in trail if event["type"] == "scoring_start"]
+    assert result["baseline"]["attempt"] == 0
     assert baseline_file.read_bytes() == baseline_before
     assert original == {
         p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()
