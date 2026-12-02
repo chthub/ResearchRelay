@@ -29,10 +29,10 @@ def fake_proc(root, pid, ppid, rss_mb, argv, children=""):
     (folder / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
 
 
-def role_tree(proc, leader, python_mb):
+def role_tree(proc, leader, python_mb, *, pi_mb=600):
     fake_proc(proc, leader, 1, 2, ["/usr/bin/bwrap"], f"{leader + 1}")
     fake_proc(proc, leader + 1, leader, 1, ["/usr/bin/bwrap"], f"{leader + 2}")
-    fake_proc(proc, leader + 2, leader + 1, 600, PI, f"{leader + 3} {leader + 4}")
+    fake_proc(proc, leader + 2, leader + 1, pi_mb, PI, f"{leader + 3} {leader + 4}")
     fake_proc(
         proc,
         leader + 3,
@@ -57,7 +57,7 @@ def test_largest_killable_across_roles_and_evaluator(
     proc = tmp_path / "proc"
     proc.mkdir()
     role_tree(proc, 100, 3000)
-    role_tree(proc, 200, 5000)
+    role_tree(proc, 200, 5000, pi_mb=7000)
     fake_proc(proc, 300, 1, 2, ["bwrap"], "301")
     fake_proc(proc, 301, 300, 1, ["bwrap"], "302")
     fake_proc(proc, 302, 301, evaluation_mb, ["python", "score.py"], "303")
@@ -80,8 +80,11 @@ def test_largest_killable_across_roles_and_evaluator(
 
 
 def test_only_infrastructure_is_never_killed(tmp_path, monkeypatch):
-    role_tree(tmp_path, 100, 100)
-    role_tree(tmp_path, 200, 100)
+    for root in (100, 200):
+        role_tree(tmp_path, root, 100)
+        (tmp_path / str(root + 2) / "task" / str(root + 2) / "children").write_text(
+            str(root + 3)
+        )
     monkeypatch.setattr(memguard, "tightest", lambda _: (95, 100))
     killed = []
     guard = memguard.MemoryGuard(
@@ -90,6 +93,28 @@ def test_only_infrastructure_is_never_killed(tmp_path, monkeypatch):
     event = guard.check()
     assert event is not None and not event["killed"]
     assert "infrastructure" in event["reason"] and killed == []
+
+
+@pytest.mark.parametrize(
+    "argv,label",
+    [
+        (
+            ["/opt/venv/bin/python3.12", "-u", "/hidden/score.py", "--value", "secret"],
+            "python3.12 score.py",
+        ),
+        (["/opt/venv/bin/python", "-c", "secret", "/hidden/data.py"], "python"),
+        (["/opt/bin/scorer", "/hidden/data.py", "secret"], "scorer"),
+    ],
+)
+def test_memory_guard_event_only_names_executable_and_script(tmp_path, monkeypatch, argv, label):
+    fake_proc(tmp_path, 100, 1, 2, ["bwrap"], "101")
+    fake_proc(tmp_path, 101, 100, 800, argv)
+    monkeypatch.setattr(memguard, "tightest", lambda _: (95, 100))
+    guard = memguard.MemoryGuard(100, [], proc_root=tmp_path, kill=lambda pid, sig: None)
+    record = guard.check()
+    assert record is not None and record["killed"]
+    assert record["command"] == label and f"({label})" in memguard.message(record)
+    assert "/hidden/" not in json.dumps(record) and "secret" not in json.dumps(record)
 
 
 def event(root, *, killed=True):
@@ -315,10 +340,11 @@ def test_memory_guard_kills_largest_agent_process_with_descendants(sandbox_procs
     decision = memguard.choose(procs, 100)
     assert decision.victim is not None and decision.victim.pid == 111
     assert decision.kill == [111, 112, 113]
-    # Pi itself being the largest consumer: record, kill nothing.
+    # The agent process is still eligible when Pi itself uses the most memory.
     big_pi = {**procs, 102: dataclasses.replace(procs[102], rss=10**11)}
     decision = memguard.choose(big_pi, 100)
-    assert decision.victim is not None and decision.victim.pid == 102 and decision.kill == []
+    assert decision.victim is not None and decision.victim.pid == 111
+    assert decision.kill == [111, 112, 113]
     # The largest agent process is too small to matter: kill nothing.
     small = {pid: p for pid, p in procs.items() if pid not in {111, 112, 113}}
     small[120] = dataclasses.replace(small[120], rss=400 * 1024**2)

@@ -68,6 +68,40 @@ def calls(auth):
     return path.read_text().splitlines() if path.exists() else []
 
 
+@pytest.mark.parametrize("incomplete", ["empty", "partial", "missing_field"])
+def test_codex_auth_rereads_incomplete_pi_write(fake_pi, monkeypatch, incomplete):
+    auth, _, original = fake_pi
+    entry = {**original, "expires": (time.time() + 86400) * 1000}
+    missing_expiry = {k: v for k, v in entry.items() if k != "expires"}
+    contents = {
+        "empty": "",
+        "partial": '{"openai-codex":',
+        "missing_field": json.dumps({PROVIDER: missing_expiry}),
+    }
+    auth.write_text(contents[incomplete])
+    waits = []
+
+    def finish_write(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            auth.write_text(json.dumps({PROVIDER: entry}))
+
+    monkeypatch.setattr(codex.time, "sleep", finish_write)
+    result = codex.codex_auth(10, str(auth))
+    assert result[PROVIDER] == {**entry, "refresh": ""}
+    assert len(waits) == 2 and calls(auth) == []
+
+
+def test_codex_auth_stops_retrying_incomplete_pi_write(fake_pi, monkeypatch):
+    auth, _, _ = fake_pi
+    auth.write_text("{}")
+    waits = []
+    monkeypatch.setattr(codex.time, "sleep", waits.append)
+    with pytest.raises(RelayError, match="No openai-codex OAuth login"):
+        codex.codex_auth(10, str(auth))
+    assert len(waits) > 1 and sum(waits) == pytest.approx(1)
+
+
 @pytest.mark.parametrize("mode", ["ok", "quota"])
 def test_expired_token_refreshes_once_even_when_model_quota_fails(fake_pi, mode, caplog):
     auth, config, _ = fake_pi

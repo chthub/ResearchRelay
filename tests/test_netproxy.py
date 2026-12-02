@@ -38,22 +38,27 @@ def test_allowlist_blocks_before_dns_and_logs(tmp_path, monkeypatch):
     with netproxy.LoggedProxy(sock, log, ["allowed.org"]):
         for request in (
             b"CONNECT forbidden.org:443 HTTP/1.1\r\n\r\n",
-            b"GET http://forbidden.org/a HTTP/1.1\r\n\r\n",
+            b"GET http://user:password@forbidden.org/a?token=synthetic HTTP/1.1\r\n\r\n",
         ):
             with socket.socket(socket.AF_UNIX) as client:
                 client.settimeout(3)
                 client.connect(str(sock))
                 client.sendall(request)
                 assert b"403 Forbidden" in client.recv(4096)
+                while client.recv(4096):
+                    pass
     records = [json.loads(line) for line in log.read_text().splitlines()]
     assert len(records) == 2 and all(r["status"] == "blocked" for r in records)
+    assert [r["url"] for r in records] == ["https://forbidden.org:443", "http://forbidden.org:80/a"]
     assert calls == []
 
 
 def test_allowed_http_reaches_local_fake_upstream(tmp_path, monkeypatch):
+    requests = []
+
     class Upstream(socketserver.BaseRequestHandler):
         def handle(self):
-            self.request.recv(4096)
+            requests.append(self.request.recv(4096).split(b"\r\n", 1)[0])
             self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
 
     with socketserver.TCPServer(("127.0.0.1", 0), Upstream) as upstream:
@@ -66,11 +71,21 @@ def test_allowed_http_reaches_local_fake_upstream(tmp_path, monkeypatch):
             with socket.socket(socket.AF_UNIX) as client:
                 client.settimeout(3)
                 client.connect(str(sock))
-                client.sendall(b"GET http://allowed.org/a HTTP/1.1\r\nHost: allowed.org\r\n\r\n")
+                client.sendall(
+                    b"GET http://user:password@allowed.org:8080/a?token=synthetic#fragment"
+                    b" HTTP/1.1\r\nHost: allowed.org:8080\r\n\r\n"
+                )
                 client.shutdown(socket.SHUT_WR)
                 chunks = []
                 while block := client.recv(4096):
                     chunks.append(block)
                 assert b"200 OK" in b"".join(chunks)
         upstream.shutdown()
-    assert json.loads(log.read_text())["status"] == "ok"
+    assert requests == [b"GET /a?token=synthetic HTTP/1.1"]
+    record = json.loads(log.read_text())
+    assert record["status"] == "ok"
+    assert (record["host"], record["port"], record["url"]) == (
+        "allowed.org",
+        8080,
+        "http://allowed.org:8080/a",
+    )

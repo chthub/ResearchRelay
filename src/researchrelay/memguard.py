@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -55,7 +56,22 @@ class Proc:
 
     @property
     def command(self) -> str:
-        return " ".join(" ".join(self.argv).split())[:COMMAND_CHARS]
+        if not self.argv:
+            return ""
+        executable = os.path.basename(self.argv[0])
+        script = ""
+        if re.fullmatch(r"python(?:\d+(?:\.\d+)?)?|bash|sh|node|Rscript", executable):
+            for arg in self.argv[1:]:
+                # Skip only switches that take no value; never scan past inline code,
+                # a module name, or an option whose argument might look like a script.
+                if executable.startswith("python") and arg in {
+                    "-B", "-E", "-I", "-O", "-OO", "-s", "-S", "-u",
+                }:
+                    continue
+                if not arg.startswith("-") and (executable, arg) != ("node", "inspect"):
+                    script = os.path.basename(arg)
+                break
+        return " ".join(f"{executable} {script}".split())[:COMMAND_CHARS]
 
 
 def memory_cgroups(
@@ -176,19 +192,20 @@ def protected(procs: dict[int, Proc], root: int) -> set[int]:
 
 @dataclass(frozen=True)
 class Decision:
-    victim: Proc | None  # largest process below the root, killed or not
+    victim: Proc | None  # largest unprotected process below the root, killed or not
     kill: list[int]  # victim first, then its descendants; empty when nothing is killed
     reason: str
 
 
 def choose(procs: dict[int, Proc], root: int, min_bytes: int = MIN_VICTIM_BYTES) -> Decision:
-    """The largest process the agent started, with its descendants, unless it is Pi's own."""
-    tree = [procs[pid] for pid in descendants(procs, root)]
+    """The largest unprotected process below the sandbox root, with its descendants."""
+    tree = descendants(procs, root)
     if not tree:
         return Decision(None, [], "no processes below the sandbox root")
-    victim = max(tree, key=lambda proc: proc.rss)
-    if victim.pid in protected(procs, root):
-        return Decision(victim, [], "largest process is sandbox infrastructure")
+    keep = protected(procs, root)
+    victim = max((procs[pid] for pid in tree if pid not in keep), key=lambda p: p.rss, default=None)
+    if victim is None:
+        return Decision(None, [], "only sandbox infrastructure below the root")
     group = [victim.pid, *descendants(procs, victim.pid)]
     if sum(procs[pid].rss for pid in group) < min_bytes:
         return Decision(victim, [], "largest process is too small to be the cause")

@@ -7,7 +7,7 @@ from contextlib import closing, contextmanager
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, current_thread
 
 import pytest
 
@@ -418,6 +418,60 @@ def test_claude_without_cap_does_not_open_ledger(claude_relay, monkeypatch):
         assert _claude_request(socket_path, "stream") == (200, responses["stream"][1])
     assert not ledger.exists()
     assert [encoding for _, encoding in received] == [["gzip"]]
+
+
+@pytest.mark.parametrize("stream_started", [False, True])
+def test_relay_closes_stalled_upstream_on_exit(tmp_path, stream_started):
+    requested, disconnected = Event(), Event()
+    handlers = []
+
+    class StalledUpstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if stream_started:
+                # HTTPConnection drops its own socket reference for this response.
+                self.send_response(200)
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", "10")
+                self.end_headers()
+                self.wfile.write(b"first")
+            requested.set()
+            self.connection.settimeout(3)
+            try:
+                if self.rfile.read(1) == b"":
+                    disconnected.set()
+            except TimeoutError:
+                pass
+
+        def log_message(self, format, *args):
+            pass
+
+    def credential():
+        handlers.append(current_thread())
+        return "synthetic-credential"
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), StalledUpstream) as upstream:
+        worker = Thread(target=upstream.serve_forever)
+        worker.start()
+        try:
+            path, log = tmp_path / "model.sock", tmp_path / "network.jsonl"
+            with (
+                closing(UnixHTTPConnection(path)) as client,
+                ModelRelay(
+                    path, log, "127.0.0.1", "/model", credential, http_port=upstream.server_port
+                ),
+            ):
+                client.request("POST", "/model", body=b"")
+                assert requested.wait(3)
+                if stream_started:
+                    with client.getresponse() as response:
+                        assert response.read(5) == b"first"
+                assert len(handlers) == 1 and handlers[0].is_alive()
+            assert not handlers[0].is_alive()
+            assert disconnected.wait(3)
+            assert json.loads(log.read_text())["status"] == "error"
+        finally:
+            upstream.shutdown()
+            worker.join()
 
 
 def test_relay_keeps_waiting_after_upstream_connect(tmp_path, monkeypatch):

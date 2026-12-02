@@ -238,8 +238,10 @@ installation and global configuration untouched.
   reach public hosts through a separate proxy when `network: "logged_proxy"` (the default)
   is enabled.
   `network_allowlist` restricts the proxy's destinations. The proxy and credential relay
-  share the role's `logs/network.jsonl`. Model relay records include upstream host, time
-  and body byte counts, without headers or payloads.
+  share the role's `logs/network.jsonl`. Plain HTTP proxy URLs contain only the scheme,
+  host, port and path. Model relay records include upstream host, time and body byte
+  counts, without headers or payloads. Role teardown shuts down active model connections
+  and waits for relay request threads to exit; streams have no separate idle timeout.
 - **Credentials**: All built-in providers keep credentials on the host. Pi gets placeholders
   in its private `/pi` config, outside the shared `/work` tree. The relay inserts the real
   credential when forwarding each request: `Authorization` with a Bearer token for Codex,
@@ -247,8 +249,9 @@ installation and global configuration untouched.
 - **Memory** (`memguard.py`): roles and evaluations share the job's memory limit. When
   anonymous and shared memory reach 90% of it, the guard stops the largest killable process
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a
-  fixed steering message; a stopped evaluation returns invalid with the reason. The guard
-  can be turned off with `memory_guard: false`.
+  fixed steering message; a stopped evaluation returns invalid with the reason. Guard
+  events and feedback name the executable and, when identifiable, the script, using only
+  their base names and no other arguments. The guard can be turned off with `memory_guard: false`.
 
 ## Long unattended runs
 
