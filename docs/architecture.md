@@ -205,8 +205,9 @@ A task that wants a stricter definition of improvement implements it in its scor
 and generation seeds × 10 scoring subsamples. It averages within generation seed and reports
 a 95% t interval of the seed-level gain. `effective_improvement` is true only when the lower
 bound is above zero, and below that the reported score is clamped to the baseline's. The VEC
-T2/T3 scorers report per-board, per-seed rows instead, and the reviewers and offline audit
-compare those rows by board and seed.
+T2/T3 board scorer reports a row per forecast case and seed. Prepared tasks use one forecast
+per board so reviewers and the offline audit can compare rows by board and seed. Duplicate
+keys are unavailable for those paired comparisons.
 
 ## Roles and sessions
 
