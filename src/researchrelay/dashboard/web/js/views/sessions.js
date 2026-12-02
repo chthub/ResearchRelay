@@ -14,7 +14,7 @@ function SessionsShell(list, st) {
   return html`<div class="sess"><nav class="inst-list" aria-label="Role instances">${sessionGroups(list).map(g => html`<div class="inst-group">${g.name}</div>${g.items.map(i => html`<button class="inst ${i.id === st.inst ? "on" : ""}" data-key="i${i.id}" data-pick="${i.id}"><span class="sw" style="background:${unsafe(roleColor(i.role))}"></span>${T.roles[i.role] || i.role}${i.attempt ? ` · attempt ${i.attempt + 1}` : ""}<span class="tail">${i.active ? "in progress" : `${i.calls} replies`}</span></button>`)}`)}</nav>
     <div class="viewer">
       <div class="vhead"><h2>${pick ? `${T.roles[pick.role] || pick.role}${pick.experiment ? ` · experiment ${pick.experiment}` : ""}` : "Choose a role on the left"}</h2><div class="seg">${[["log", "Session"], ["prompt", "System prompt"], ["tools", "Tool definitions"]].map(([k, v]) => html`<button class="btn ${st.pane === k ? "on" : ""}" data-pane="${k}">${v}</button>`)}</div></div>
-      <div class="vtools" style="${st.pane === "log" ? "" : "display:none"}"><label><input type="checkbox" data-opt="think" ${unsafe(st.think ? "checked" : "")}>Thinking</label><label><input type="checkbox" data-opt="meta" ${unsafe(st.meta ? "checked" : "")}>Metadata</label><label><input type="checkbox" data-opt="outs" ${unsafe(st.outs ? "checked" : "")}>Expand outputs</label><label><input type="checkbox" data-opt="follow" ${unsafe(st.follow ? "checked" : "")}>Follow latest</label><span data-keep id="vStats"></span></div>
+      <div class="vtools" style="${st.pane === "log" ? "" : "display:none"}"><label><input type="checkbox" data-opt="think" ${unsafe(st.think ? "checked" : "")}>Thinking</label><label><input type="checkbox" data-opt="meta" ${unsafe(st.meta ? "checked" : "")}>Metadata</label><label><input type="checkbox" data-opt="outs" ${unsafe(st.outs ? "checked" : "")}>Expand outputs</label><label><input type="checkbox" data-opt="follow" ${unsafe(st.follow ? "checked" : "")}>Follow latest</label><span data-keep id="vStats"></span><span data-keep id="vSessionError" class="error" role="status"></span></div>
       <div class="log ${st.think ? "" : "hide-think"} ${st.meta ? "" : "hide-meta"}" id="log" data-keep style="${st.pane === "log" ? "" : "display:none"}"></div>
       <div id="doc" data-keep style="${st.pane === "log" ? "display:none" : ""}"></div>
     </div></div>`;
@@ -68,7 +68,7 @@ function setOutputs(log, open) {
 }
 function attachResult(log, e, open) {
   const box = log.querySelector(`[data-call="${CSS.escape(e.call || "")}"] > .res`);
-  if (box) box.outerHTML = resultHtml(e, open);
+  if (box) box.outerHTML = resultHtml(e, box.open ?? open);
   else log.insertAdjacentHTML("beforeend", html`<div class="${callClass(e.name)}"><div class="h">${e.name}</div>${resultHtml(e, open)}</div>`);
 }
 function rewriteNote(w) {

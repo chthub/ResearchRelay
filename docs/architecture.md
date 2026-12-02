@@ -336,8 +336,12 @@ material. The task layer carries progress forward between runs. In the VEC bundl
 finished runs: score and timeline per experiment, sessions with the system prompt as actually
 sent, model usage and cost, events and the effective mounts of every role
 (`src/researchrelay/dashboard/`). Role settings and limits come from the run directory’s
-`runtime-config.json`. `--snapshot DIR` writes a single self-contained HTML file
-with host paths removed, which is how the screenshots in the README were made.
+`runtime-config.json`. For a resumed run, experiment results, timing, and GPU jobs follow
+the latest segment and its ancestors; the segment logs and model-usage totals still cover all
+branches. A baseline delivery repair does not use an experiment slot. GPU durations without
+a confirmed end on a closed run are partial, measured through the last recorded observation.
+`--snapshot DIR` writes a single self-contained HTML file with host paths removed, which is
+how the screenshots in the README were made.
 
 ## Files of a run
 

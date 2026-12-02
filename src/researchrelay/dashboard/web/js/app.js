@@ -64,38 +64,61 @@ function draw() {
   morph(view, tabMarkup(s));
   drawScorePanel();
 }
-async function loadTab(force) {
-  const {run, tab} = A.route, s = A.summary;
-  const q = {run};
+let tabRequest = 0, pathsRequest = 0;
+async function loadPaths() {
+  const route = A.route, request = ++pathsRequest;
   try {
-    if (tab === "timeline" || tab === "overview") A.tabData = await api(query("/api/run/timeline", q));
-    else if (tab === "usage") { if (force || !A.tabData || !s?.ended) A.tabData = await api(query("/api/run/usage", q)); }
-    else if (tab === "config") {
-      A.tabData = await api(query("/api/run/config", q));
-      if (force || !A.cfg.paths) A.cfg.paths = await api(query("/api/run/paths", {...q, ...A.cfg.picks}));
-    }
+    const data = await api(query("/api/run/paths", {run: route.run, ...A.cfg.picks}));
+    if (route === A.route && request === pathsRequest) A.cfg.paths = data;
+  } catch (err) {
+    if (route === A.route && request === pathsRequest) A.error = err.message;
+  }
+}
+async function loadTab(force) {
+  const route = A.route, {run, tab} = route, s = A.summary, request = ++tabRequest;
+  const q = {run}, current = () => route === A.route && request === tabRequest;
+  let data;
+  try {
+    if (tab === "timeline" || tab === "overview") data = await api(query("/api/run/timeline", q));
+    else if (tab === "usage") { if (force || !A.tabData || !s?.ended) data = await api(query("/api/run/usage", q)); }
+    else if (tab === "config") data = await api(query("/api/run/config", q));
     else if (tab === "events") {
       const p = {...q, hide: A.ev.showModel ? "" : "model_request,phase_snapshot"};
       if (A.ev.before) p.before = A.ev.before;
-      A.tabData = await api(query("/api/events", p));
-    } else if (tab === "sessions") {
-      A.tabData = await api(query("/api/run/instances", q));
-      A.se.list = A.tabData.instances;
+      data = await api(query("/api/events", p));
+    } else if (tab === "sessions") data = await api(query("/api/run/instances", q));
+    if (!current() || !data) return;
+    A.tabData = data;
+    A.error = null;
+    if (tab === "config" && (force || !A.cfg.paths)) await loadPaths();
+    else if (tab === "sessions") {
+      A.se.list = data.instances;
       if (!A.se.inst && A.se.list.length) A.se.inst = (A.se.list.find(i => i.active) || A.se.list[0]).id;
     }
-  } catch (err) { A.tabData = {error: err.message}; }
+  } catch (err) {
+    if (!current()) return;
+    A.error = err.message;
+    if (!A.tabData) A.tabData = {error: err.message};
+  }
 }
 const log = () => root.querySelector("#log");
+let sessionRequest = 0;
 async function loadSession(reset) {
-  const se = A.se, box = log();
+  const se = A.se, box = log(), error = root.querySelector("#vSessionError");
   if (!se.inst || !box) return;
-  if (reset) { se.next = 0; se.file = null; box.innerHTML = ""; }
-  const run = A.route.run, inst = se.inst;
+  if (reset) { se.next = 0; se.file = null; box.innerHTML = ""; if (error) error.textContent = ""; }
+  const route = A.route, {inst, file, next} = se, request = ++sessionRequest;
+  const current = () => route === A.route && inst === se.inst && file === se.file && next === se.next && request === sessionRequest && box === log();
   let r;
-  try { r = await api(query("/api/session", {run, inst, from: se.next, ...(se.file ? {file: se.file} : {})})); }
-  catch (err) { box.innerHTML = html`<div class="error">${err.message}</div>`; return; }
-  if (run !== A.route.run || inst !== se.inst) return;
-  if (!r.files.length) { box.innerHTML = html`<div class="meta">This instance has no session file yet</div>`; return; }
+  try { r = await api(query("/api/session", {run: route.run, inst, from: next, ...(file ? {file} : {})})); }
+  catch (err) { if (current() && error) error.textContent = err.message; return; }
+  if (!current()) return;
+  if (error) error.textContent = "";
+  if (!r.files.length || (file && r.file !== file)) {
+    if (!file) box.innerHTML = html`<div class="meta">This instance has no session file yet</div>`;
+    return;
+  }
+  if (!file) box.innerHTML = "";
   se.file = r.file;
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const results = [], parts = [];
@@ -108,27 +131,44 @@ async function loadSession(reset) {
   if ((reset || atEnd) && se.follow && r.entries.length) box.scrollTop = box.scrollHeight;
 }
 async function loadDoc() {
-  const se = A.se, doc = root.querySelector("#doc");
-  if (!doc || !se.inst || se.pane === "log") return;
-  const key = `${se.inst}:${se.pane}`;
+  const se = A.se, doc = root.querySelector("#doc"), route = A.route, {inst, pane} = se;
+  if (!doc || !inst || pane === "log") return;
+  const key = `${inst}:${pane}`;
   if (se.docFor === key) return;
+  const current = () => route === A.route && inst === se.inst && pane === se.pane;
   doc.innerHTML = '<div class="empty">Loading…</div>';
-  const r = await api(query("/api/prompt", {run: A.route.run, inst: se.inst}));
-  doc.innerHTML = DocPane(r, se.pane); se.docFor = key;
-}
-async function refresh(force) {
   try {
-    if (!A.route.run) A.cards = await api("/api/runs");
-    else {
-      const s = await api(query("/api/run/summary", {run: A.route.run}));
-      if (s.name !== A.route.run) return;
-      A.summary = s;
-      await loadTab(force);
+    const r = await api(query("/api/prompt", {run: route.run, inst}));
+    if (current()) { doc.innerHTML = DocPane(r, pane); se.docFor = key; }
+  } catch (err) { if (current()) doc.innerHTML = Empty("Could not load", err.message); }
+}
+let refreshing = null;
+async function refresh(force) {
+  const route = A.route, session = sessionRequest;
+  if (refreshing === route) return;
+  refreshing = route;
+  try {
+    try {
+      if (!route.run) {
+        const cards = await api("/api/runs");
+        if (route !== A.route) return;
+        A.cards = cards;
+        A.error = null;
+      } else {
+        const s = await api(query("/api/run/summary", {run: route.run}));
+        if (route !== A.route || s.name !== route.run) return;
+        A.summary = s;
+        A.error = null;
+        await loadTab(force);
+      }
+    } catch (err) { if (route === A.route) A.error = err.message; }
+    if (route !== A.route) return;
+    draw();
+    if (route.tab === "sessions") {
+      await loadSession(force && session === sessionRequest);
+      if (force && route === A.route) await loadDoc();
     }
-    A.error = null;
-  } catch (err) { A.error = err.message; }
-  draw();
-  if (A.route.tab === "sessions" && A.route.run) { if (force) { await loadSession(true); await loadDoc(); } else await loadSession(false); }
+  } finally { if (refreshing === route) refreshing = null; }
 }
 async function route() {
   const before = A.route;
@@ -141,12 +181,12 @@ async function route() {
   await Promise.all([refresh(true), openDrawer()]);
 }
 async function openDrawer() {
-  const n = A.route.exp;
-  if (!n || !A.route.run) { drawer.innerHTML = ""; return; }
+  const route = A.route, {exp: n, run} = route;
+  if (!n || !run) { drawer.innerHTML = ""; return; }
   try {
-    const d = await api(query("/api/run/experiment", {run: A.route.run, n}));
-    drawer.innerHTML = ExperimentDrawer(d, A.summary?.experiments.find(e => String(e.n) === n));
-  } catch (err) { drawer.innerHTML = html`<div class="scrim" data-close></div><aside class="sheet">${Empty("Could not load", err.message)}</aside>`; }
+    const d = await api(query("/api/run/experiment", {run, n}));
+    if (route === A.route) drawer.innerHTML = ExperimentDrawer(d, A.summary?.experiments.find(e => String(e.n) === n));
+  } catch (err) { if (route === A.route) drawer.innerHTML = html`<div class="scrim" data-close></div><aside class="sheet">${Empty("Could not load", err.message)}</aside>`; }
 }
 document.addEventListener("click", async e => {
   const t = e.target;
@@ -184,6 +224,7 @@ document.addEventListener("click", async e => {
     more.textContent = "Loading…";
     try {
       const r = await api(query("/api/full", {run: A.route.run, inst: A.se.inst, file: A.se.file, i: more.dataset.full, block: more.dataset.block}));
+      if (!more.isConnected) return;
       const host = more.parentElement, keep = [...host.querySelectorAll(":scope > .ts, :scope > .hd")].map(n => n.outerHTML).join("");
       host.innerHTML = keep + esc(r.text);
     } catch (err) { more.textContent = "Could not load: " + err.message; }
@@ -199,7 +240,7 @@ document.addEventListener("change", async e => {
   if (e.target.matches("[data-path-role]")) {
     A.cfg.picks[e.target.dataset.pathRole] = e.target.value;
     if (SNAP) return;
-    A.cfg.paths = await api(query("/api/run/paths", {run: A.route.run, ...A.cfg.picks}));
+    await loadPaths();
     draw();
   }
 });

@@ -1,4 +1,4 @@
-const EXP_FILTERS = [["all", "All", () => true], ["active", "In progress", e => e.state === "active" || e.state === "waiting"], ["up", "Above baseline", e => e.gain >= .005], ["down", "Below baseline", e => e.gain <= -.005], ["unfinished", "Unfinished", e => e.state === "unfinished"]];
+const EXP_FILTERS = [["all", "All", () => true], ["active", "In progress", e => e.state === "active" || e.state === "waiting"], ["up", "Above baseline", e => e.baseline_relation === 1], ["down", "Below baseline", e => e.baseline_relation === -1], ["unfinished", "Unfinished", e => e.state === "unfinished"]];
 function ExperimentsView(s, filter) {
   const rule = EXP_FILTERS.find(f => f[0] === filter) || EXP_FILTERS[0];
   const notes = s.profile.notes.filter(n => n.where === "experiments");
@@ -9,7 +9,7 @@ function ExperimentsView(s, filter) {
 function GpuJobTable(jobs) {
   const ask = j => [j.gpus != null ? plural(j.gpus, "GPU") : "", j.minutes != null ? `${j.minutes} min` : ""].filter(Boolean).join(" · ") || "—";
   return html`<div class="tablewrap" style="margin-top:0"><table><thead><tr><th>Job</th><th>Submitted</th><th>State</th><th class="r">Queued</th><th class="r">Ran</th><th>Requested</th><th class="r">Exit code</th></tr></thead>
-    <tbody>${jobs.map(j => { const [label, tone] = T.gpu_state[j.state] || [j.state, "idle"]; return html`<tr data-key="${j.id}"><td class="mono" title="${j.id}">${j.id.slice(0, 8)}</td><td class="nowrap num">${fmtClock(j.submitted)}</td><td><span class="badge sm t-${tone}" title="${j.message || ""}">${label}</span></td><td class="r">${fmtSpan(j.queued_s)}</td><td class="r">${fmtSpan(j.run_s)}</td><td class="nowrap">${ask(j)}</td><td class="r">${j.exit_code ?? "—"}</td></tr>`; })}</tbody></table></div>`;
+    <tbody>${jobs.map(j => { const [label, tone] = T.gpu_state[j.state] || [j.state, "idle"]; return html`<tr data-key="${j.id}"><td class="mono" title="${j.id}">${j.id.slice(0, 8)}</td><td class="nowrap num">${fmtClock(j.submitted)}</td><td><span class="badge sm t-${tone}" title="${j.message || ""}">${label}</span></td><td class="r" title="${j.partial_until !== undefined ? "Partial duration" : ""}">${fmtSpan(j.queued_s)}</td><td class="r" title="${j.partial_until !== undefined ? "Partial duration" : ""}">${fmtSpan(j.run_s)}</td><td class="nowrap">${ask(j)}</td><td class="r">${j.exit_code ?? "—"}</td></tr>`; })}</tbody></table></div>`;
 }
 function ExperimentDrawer(d, row) {
   const ev = d.evaluation || {}, rv = d.review || {};

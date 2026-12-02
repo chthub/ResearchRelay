@@ -32,9 +32,11 @@ def _number(value) -> float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def collect(paths: list[Path], trail: list[dict]) -> list[dict]:
+def collect(paths: list[Path], trail: list[dict], *, closed: bool = False) -> list[dict]:
     """One row per job, oldest first. Only fields that are safe to show: no host paths."""
     jobs: dict[str, dict] = {}
+    observed: dict[str, float] = {}
+    cancel_errors: dict[str, str] = {}
 
     def row(identifier: str) -> dict:
         return jobs.setdefault(
@@ -64,8 +66,14 @@ def collect(paths: list[Path], trail: list[dict]) -> list[dict]:
             job["experiment"] = event.get("experiment")
         if job["submitted"] is None:
             job["submitted"] = at
+        if state == "cancel_requested":
+            cancel_errors.pop(identifier, None)
+        if state == "cancel_failed" and isinstance(event.get("message"), str):
+            cancel_errors[identifier] = event["message"]
         if state not in STATES:
             continue  # submitted, reattached, cancel_failed: the state is unchanged
+        if closed and at is not None:
+            observed[identifier] = at
         job.update(state=state, exit_code=event.get("exit_code"), message=event.get("message"))
         if state == "running":
             job["started"] = job["started"] or at
@@ -86,20 +94,36 @@ def collect(paths: list[Path], trail: list[dict]) -> list[dict]:
                 value = _number(record.get(key))
                 if value is not None or key != "submitted":
                     job[key] = value
-    for job in jobs.values():
+            if closed and record["state"] in ACTIVE:
+                cancel_error = record.get("cancel_error")
+                if isinstance(cancel_error, str):
+                    cancel_errors[identifier] = cancel_error
+                for transition in record.get("transitions") or []:
+                    at = _number(transition.get("timestamp"))
+                    if at is not None and transition.get("state") in ACTIVE:
+                        observed[identifier] = max(at, observed.get(identifier, at))
+    for identifier, job in jobs.items():
         if job["state"] in ACTIVE:
             job["ended"] = None
+            if closed:
+                job["state"] = "unknown"
+                job["partial_until"] = max(
+                    (at for at in (observed.get(identifier), job["started"], job["submitted"])
+                     if at is not None),
+                    default=None,
+                )
+                job["message"] = cancel_errors.get(identifier) or job["message"]
         if isinstance(job["message"], str):
             job["message"] = job["message"][:300]
     return sorted(jobs.values(), key=lambda job: (job["submitted"] or 0, job["id"]))
 
 
 def view(jobs: list[dict], now: float) -> list[dict]:
-    """Add how long each job waited and ran; a job still active is measured up to now."""
+    """Measure an active job up to now, or its last observation if the run closed."""
     rows = []
     for job in jobs:
         submitted, started = job["submitted"], job["started"]
-        end = job["ended"] if job["state"] not in ACTIVE else now
+        end = job["ended"] if job["state"] not in ACTIVE else job.get("partial_until", now)
         queued = run = None
         if submitted is not None:
             until = started if started is not None else end
@@ -122,5 +146,7 @@ def totals(rows: list[dict]) -> dict | None:
         "failed": sum(r["state"] in FAILED for r in rows),
         "cancelled": sum(r["state"] == "cancelled" for r in rows),
         "running": sum(r["state"] == "running" for r in rows),
-        "queued": sum(r["state"] in {"queued", "unknown"} for r in rows),
+        "queued": sum(
+            r["state"] in {"queued", "unknown"} and "partial_until" not in r for r in rows
+        ),
     }

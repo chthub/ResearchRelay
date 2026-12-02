@@ -414,6 +414,11 @@ def event_number(event: dict) -> int | None:
     return candidate_number(str(event.get("candidate", "")))
 
 
+def lineage_roles(roles: list[dict], paths: set[Path]) -> list[dict]:
+    names = {str(path) for path in paths}
+    return [r for r in roles if r["origin"] is None or r["origin"]["run"] in names]
+
+
 def collect(run) -> dict:
     """Everything the views need. Internal: may hold host paths and role requests."""
     state = read_json(run.path / "state.json") or read_json(run.path / "result.json")
@@ -436,11 +441,18 @@ def collect(run) -> dict:
         else None
     )
     task = read_json(run.path / "task-view.json")
-    trail = run.trail()
+    lineage = {run.path, *lineage_runs(run.path)} if run.segments else {run.path}
+    parts = tuple(part for part in run.segments if part.path in lineage)
+    trail = run.trail(parts)
     runtime = runtime_config(run)
     config = configuration(plan_markdown(run), runtime)
     ended = (run.path / "result.json").exists() or state.get("status") in ENDED_STATUS
     roles = role_rows(run, ended)
+    experiment_roles = [
+        role
+        for role in lineage_roles(roles, lineage)
+        if role["role"] in {"worker", "experiment_reviewer"}
+    ]
     attempts: dict[int, dict[int | str, dict]] = defaultdict(dict)
     current: dict[int, dict] = {}
     pending_experiments = {item["number"]: item for item in state.get("pending_experiments", [])}
@@ -449,7 +461,7 @@ def collect(run) -> dict:
     by_experiment: dict[int, list[dict]] = defaultdict(list)
     candidates = []
     latest_events = []
-    legacy_design_review = any(r["scope"] == "design" for r in roles)
+    legacy_design_review = any(r["scope"] == "design" for r in experiment_roles)
     for event in trail:
         number = event_number(event)
         if number is not None:
@@ -476,17 +488,21 @@ def collect(run) -> dict:
         attempts[n][key] = {**attempts[n].get(key, {}), **item}
         current[n] = item
     # Requests associate concurrent role instances with their assumption, without polling processes.
-    for role in roles:
+    for role in experiment_roles:
         req = role["request"]
         n = req.get("number") or candidate_number(str(req.get("evaluation_path", "")))
         if n and req.get("instruction"):
             by_instruction[req["instruction"]] = n
             numbers.add(n)
+    numbers.discard(0)  # A delivery repair of the baseline is not planner-admitted work.
     linked_roles: dict[int, list[dict]] = defaultdict(list)
-    for role in sorted(roles, key=lambda r: r["request_time"]):
+    for role in sorted(experiment_roles, key=lambda r: r["request_time"]):
         req = role["request"]
-        rn = req.get("number") or candidate_number(str(req.get("evaluation_path", "")))
-        rn = rn or by_instruction.get(req.get("instruction", ""))
+        rn = req.get("number")
+        if rn is None:
+            rn = candidate_number(str(req.get("evaluation_path", "")))
+        if rn is None:
+            rn = by_instruction.get(req.get("instruction", ""))
         if rn is None and role["role"] == "worker":
             suffix = re.escape(role["id"].rsplit("_", 1)[-1])
             pattern = re.compile(rf"-0*{suffix}-worker$")
@@ -723,7 +739,7 @@ def collect(run) -> dict:
         "baseline": baseline,
         "timing": timing(trail, run.timing_cache),
         "pauses": timeline_pauses(run),
-        "gpu_jobs": gpu.collect([part.path for part in run.segments] or [run.path], trail),
+        "gpu_jobs": gpu.collect([part.path for part in parts] or [run.path], trail, closed=ended),
     }
 
 

@@ -25,8 +25,8 @@ function runDetail(s) {
     if (left != null) bits.push(left > 0 ? `${fmtDur(left)} left` : "past the time limit");
     if (s.job.state) bits.push(`job ${s.job.id} ${s.job.state}`);
   } else {
-    const above = s.experiments.filter(e => e.gain != null && e.gain >= .005).length;
-    bits.push(`${plural(s.experiments.length, "experiment")} completed, ${above} above baseline`);
+    const above = s.attention.find(a => a.code === "above_baseline")?.value;
+    bits.push(`${plural(s.experiments.length, "experiment")} completed${above == null ? "" : `, ${above} above baseline`}`);
     if (r.goal_met != null) bits.push(`finish review: goal ${r.goal_met ? "met" : "not met"}`);
   }
   const text = bits.join("; ");
@@ -49,7 +49,7 @@ function attentionItem(a, s) {
 }
 function recentItem(e, now) {
   const name = T.events[e.kind] || e.kind;
-  return {tone: "idle", title: e.n != null ? `Experiment ${e.n} · ${name}` : name, sub: e.at ? fmtAgo(now - e.at) : ""};
+  return {tone: "idle", title: e.n != null && e.n !== 0 ? `Experiment ${e.n} · ${name}` : name, sub: e.at ? fmtAgo(now - e.at) : ""};
 }
 function gpuStat(u) {
   const bits = [plural(u.jobs, "job"), u.running ? `${u.running} running` : "", u.queued ? `${u.queued} waiting` : "", `${fmtSpan(u.queued_s)} queued`];

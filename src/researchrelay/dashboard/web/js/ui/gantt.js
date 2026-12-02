@@ -64,14 +64,15 @@ const gpuAsk = j => [j.gpus != null ? plural(j.gpus, "GPU") : "", j.minutes != n
 function gpuParts(jobs, g, ended, x) {
   const clamp = v => Math.min(g.hi, Math.max(g.lo, v)), free = [];
   const marks = jobs.filter(j => j.submitted != null).map(j => {
-    const active = ["queued", "running", "unknown"].includes(j.state);
-    const a = clamp(j.submitted), b = clamp(Math.max(j.submitted, active ? (ended ? g.hi : g.now) : j.ended ?? j.started ?? j.submitted));
+    const partial = j.partial_until !== undefined, active = ["queued", "running", "unknown"].includes(j.state);
+    const end = partial ? j.partial_until : active ? (ended ? g.hi : g.now) : j.ended;
+    const a = clamp(j.submitted), b = clamp(Math.max(j.submitted, end ?? j.started ?? j.submitted));
     const r = j.started != null && j.state !== "queued" ? Math.min(b, clamp(Math.max(j.submitted, j.started))) : null;
     let line = free.findIndex(end => end <= a);
     if (line < 0) line = free.length < GPU_LINES ? free.length : free.indexOf(Math.min(...free));
     free[line] = b;
-    const [label] = T.gpu_state[j.state] || [j.state], tone = gpuTone(j.state), live = active && !ended;
-    const tip = `GPU job ${j.id.slice(0, 8)} · experiment ${j.experiment} · ${label}${j.exit_code ? ` (exit code ${j.exit_code})` : ""}\nQueued ${fmtClock(j.submitted)} → ${r != null ? fmtClock(r) : live ? "still waiting" : fmtClock(b)} (${fmtSpan(j.queued_s)})${r != null ? `\nRan ${fmtClock(r)} → ${live ? "in progress" : fmtClock(b)} (${fmtSpan(j.run_s)})` : ""}\n${gpuAsk(j)}; click for the experiment's jobs`;
+    const [label] = T.gpu_state[j.state] || [j.state], tone = gpuTone(j.state), live = active && !ended && !partial;
+    const tip = `GPU job ${j.id.slice(0, 8)} · experiment ${j.experiment} · ${label}${partial ? " (partial duration)" : ""}${j.exit_code ? ` (exit code ${j.exit_code})` : ""}\nQueued ${fmtClock(j.submitted)} → ${r != null ? fmtClock(r) : live ? "still waiting" : fmtClock(b)} (${fmtSpan(j.queued_s)})${r != null ? `\nRan ${fmtClock(r)} → ${live ? "in progress" : fmtClock(b)} (${fmtSpan(j.run_s)})` : ""}\n${gpuAsk(j)}; click for the experiment's jobs`;
     const at = `--l:${line};left:${x(a)}`, attrs = unsafe(`data-exp="${Number(j.experiment)}"`);
     return html`<div class="g-gpu q" ${attrs} title="${tip}" style="${unsafe(at)};width:calc(${x(r ?? b)} - ${x(a)})"></div>${r != null ? html`<div class="g-gpu r ${tone ? `t-${tone}` : ""} ${live ? "live" : ""}" ${attrs} title="${tip}" style="--l:${line};left:${x(r)};width:calc(${x(b)} - ${x(r)})"></div>` : ""}${tone ? html`<i class="g-gpu x t-${tone}" ${attrs} title="${tip}" style="--l:${line};left:${x(b)}"></i>` : ""}`;
   });
