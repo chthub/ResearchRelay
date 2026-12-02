@@ -23,11 +23,12 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Condition
 from urllib.parse import urlsplit
 
 from ..common import RelayError, load_json, write_json
 from ..modelrelay import ModelRelay, route_model
-from .base import MODEL_FIELDS, Provider, ProviderQuota, ProviderResources
+from .base import MODEL_FIELDS, Provider, ProviderResources, ProviderRun, RecoveryError, Restart
 
 NAME = "openai-codex"
 MODEL = "gpt-6.1-sol"
@@ -38,6 +39,30 @@ BASE_PATH = "/backend-api"
 RESPONSES_PATH = BASE_PATH + "/codex/responses"
 AUTH_REFRESH_WAIT_SECONDS = 60
 _LOG = logging.getLogger(__name__)
+
+
+QUOTA_RETRY_SECONDS = 900
+
+QUOTA_RESTART_NOTE = (
+    "The provider account reached its usage limit, so the run switched billing accounts and "
+    "restarted your process in the same session. Your previous turn may have been cut off, and "
+    "all background commands running at the time were terminated; their results will not "
+    "arrive. Check the existing files in your working directory for completeness, then continue "
+    "the current assignment.\n\n"
+)
+
+
+AUTH_RESTART_NOTE = (
+    "The provider credential expired and was reloaded, so your process was restarted in the same "
+    "session. Your previous turn may have been cut off, and all background commands running at "
+    "the time were terminated; their results will not arrive. Check the existing files in your "
+    "working directory for completeness, then continue the current assignment.\n\n"
+)
+
+
+@dataclass(frozen=True)
+class ProviderQuota:
+    reset_seconds: float | None = None
 
 
 class _CodexTokenExpiry(RelayError):
@@ -271,6 +296,213 @@ class _CodexAuthRefresh:
         return False
 
 
+class _CodexRun(ProviderRun):
+    def __init__(
+        self, config: dict, runtime_env: Path, node_modules: Path,
+        condition: Condition, closed: Callable[[], bool], record: Callable[..., None],
+    ):
+        self._config = config
+        self._runtime_env = runtime_env
+        self._node_modules = node_modules
+        self._condition, self._closed, self._record = condition, closed, record
+        self._active_auth: Path | None = None
+        self._quota_accounts: list[Path] = []
+        self._quota_until: dict[Path, float] = {}
+        self._quota_switches = 0
+        self._quota_waits = 0
+        self._quota_wait_seconds = 0.0
+        self._quota_waiting: dict[str, float] = {}
+
+    def configure(self, config: dict) -> None:
+        if self._active_auth is not None:
+            config["auth_file"] = str(self._active_auth)
+
+    def restart_note(self, resources: ProviderResources) -> str | None:
+        recovery = resources.recovery
+        if (
+            isinstance(recovery, _CodexAuthRefresh)
+            and self._active_auth is not None
+            and recovery.auth_file != str(self._active_auth)
+        ):
+            return QUOTA_RESTART_NOTE
+        return None
+
+    def after_prompt(
+        self,
+        resources: ProviderResources,
+        error: str | None,
+        deadline: float,
+        fields: dict,
+        retries: set[str],
+    ) -> Restart | None:
+        refresh = resources.recovery
+        if not isinstance(refresh, _CodexAuthRefresh):
+            return None
+        account = Path(refresh.auth_file) if refresh.auth_file else None
+        if error and (quota := codex_quota(error)) is not None:
+            if account is None:
+                raise RecoveryError("Provider quota recovery requires an account file")
+            retries.add("quota")
+            self._quota_recover(account, quota, deadline, fields)
+            return Restart(QUOTA_RESTART_NOTE)
+        if "quota" in retries and not error:
+            self._record(
+                "provider_quota", **fields, action="resume", account=account.parent.name
+                if account else "",
+            )
+            retries.remove("quota")
+        if not error or not refresh.matches(error):
+            return None
+        if "auth" in retries:
+            self._record("provider_auth_refresh", **fields, result="retry_exhausted")
+            raise RecoveryError(refresh.failure_message)
+        try:
+            changed = refresh.reload(deadline)
+        except RelayError as cause:
+            self._record("provider_auth_refresh", **fields, result="reload_failed")
+            raise RecoveryError(refresh.failure_message) from cause
+        if not changed:
+            self._record("provider_auth_refresh", **fields, result="unchanged")
+            raise RecoveryError(refresh.failure_message)
+
+        def finished(instance_id: str | None) -> None:
+            if instance_id is None:
+                self._record("provider_auth_refresh", **fields, result="relaunch_failed")
+            else:
+                self._record(
+                    "provider_auth_refresh", **fields, result="restarted",
+                    new_instance_id=instance_id,
+                )
+                retries.add("auth")
+
+        return Restart(AUTH_RESTART_NOTE, finished)
+
+    def quota_stats(self) -> dict:
+        with self._condition:
+            waiting = sum(time.monotonic() - start for start in self._quota_waiting.values())
+            return {
+                "switches": self._quota_switches,
+                "waits": self._quota_waits,
+                "wait_seconds": round(self._quota_wait_seconds + waiting, 3),
+            }
+
+    def token_refreshed(self, account: str, success: bool) -> None:
+        self._record(
+            "provider_token_refresh",
+            account=account,
+            result="success" if success else "failed",
+        )
+
+    def _quota_recover(
+        self, account: Path, quota: ProviderQuota, deadline: float, fields: dict,
+    ) -> None:
+        """Share exhausted-account cooldowns and the selected billing account run-wide."""
+        with self._condition:
+            if not self._quota_accounts:
+                fallbacks = [
+                    Path(p).expanduser().resolve() for p in self._config.get("auth_fallbacks", [])
+                ]
+                self._quota_accounts = list(dict.fromkeys([account, *fallbacks]))
+            delay = (
+                QUOTA_RETRY_SECONDS if quota.reset_seconds is None else max(1, quota.reset_seconds)
+            )
+            self._quota_until[account] = time.monotonic() + delay
+            self._condition.notify_all()
+            while True:
+                if self._closed():
+                    raise RecoveryError("Role runner closed")
+                now = time.monotonic()
+                if now >= deadline:
+                    raise RecoveryError(
+                        "Run time budget exhausted while waiting for provider quota"
+                    )
+                preferred = self._active_auth or account
+                accounts = list(dict.fromkeys([preferred, *self._quota_accounts]))
+                # Accounts whose access token cannot cover the remaining run are retried later.
+                # Recovered accounts that still cannot cover the run get a fresh cooldown, so the
+                # wait below never computes a non-positive timeout and spins.
+                ready = []
+                for candidate in accounts:
+                    if self._quota_until.get(candidate, 0) > now:
+                        continue
+                    # Host auth may block on I/O. Let other roles keep accounting
+                    # and running while this role checks a fallback.
+                    self._condition.release()
+                    try:
+                        eligible = account_covers(
+                            candidate,
+                            deadline,
+                            self._config
+                            | {
+                                "runtime_env": str(self._runtime_env),
+                                "node_modules": str(self._node_modules),
+                            },
+                            self.token_refreshed,
+                        )
+                    finally:
+                        self._condition.acquire()
+                    if self._closed():
+                        raise RecoveryError("Role runner closed")
+                    checked = time.monotonic()
+                    if self._quota_until.get(candidate, 0) > checked:
+                        continue  # Another role hit quota while the lock was released.
+                    if eligible:
+                        ready.append(candidate)
+                    else:
+                        self._quota_until[candidate] = checked + QUOTA_RETRY_SECONDS
+                now = time.monotonic()
+                if now >= deadline:
+                    raise RecoveryError(
+                        "Run time budget exhausted while waiting for provider quota"
+                    )
+                # Later probes can release the lock after an earlier account was checked.
+                ready = [p for p in ready if self._quota_until.get(p, 0) <= now]
+                # Try unused fallbacks in order before cycling recovered accounts.
+                available = next((p for p in ready if p not in self._quota_until), None)
+                if available is None:
+                    available = next(iter(ready), None)
+                if available is not None:
+                    previous = self._active_auth or account
+                    self._active_auth = available
+                    if previous != available:
+                        self._quota_switches += 1
+                        self._record(
+                            "provider_quota",
+                            **fields,
+                            action="switch",
+                            account=available.parent.name,
+                        )
+                    self._condition.notify_all()
+                    return
+                first_ready = min(self._quota_until.get(p, 0) for p in accounts)
+                seconds = min(deadline, first_ready) - now
+                if seconds <= 0:
+                    # A cooldown expired during another account's bounded Pi refresh.
+                    continue
+                self._quota_waits += 1
+                key = fields["instance_id"]
+                self._quota_waiting[key] = now
+                self._record(
+                    "provider_quota",
+                    **fields,
+                    action="wait",
+                    account=account.parent.name,
+                    retry_seconds=round(seconds, 3),
+                )
+                try:
+                    self._condition.wait_for(
+                        lambda: (
+                            self._closed()
+                            or any(
+                                self._quota_until.get(p, 0) <= time.monotonic() for p in accounts
+                            )
+                        ),
+                        timeout=seconds,
+                    )
+                finally:
+                    self._quota_wait_seconds += time.monotonic() - self._quota_waiting.pop(key)
+
+
 def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
     """Copy one model descriptor from a Pi profile and scan it for known secrets."""
     store = load_json(profile / "models-store.json")
@@ -314,7 +546,37 @@ def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
 
 class CodexProvider(Provider):
     name = NAME
-    accounts = True
+
+    def start_run(
+        self,
+        config: dict,
+        runtime_env: Path,
+        node_modules: Path,
+        condition: Condition,
+        closed: Callable[[], bool],
+        record: Callable[..., None],
+    ) -> ProviderRun:
+        return _CodexRun(config, runtime_env, node_modules, condition, closed, record)
+
+    def normalize_role_paths(self, config: dict, absolute: Callable[[str], Path]) -> None:
+        # Legacy path handling also applies when the default model uses another provider.
+        for override in config.get("roles", {}).values():
+            if isinstance(override.get("auth_file"), str):
+                override["auth_file"] = str(absolute(override["auth_file"]))
+        if "auth_file" in config:
+            config["auth_file"] = str(absolute(config["auth_file"]))
+        self.validate_role("default", config)
+        if "auth_fallbacks" in config:
+            config["auth_fallbacks"] = [str(absolute(p)) for p in config["auth_fallbacks"]]
+
+    def validate_role(self, role: str, config: dict) -> None:
+        # Fallbacks are run-wide; the legacy algorithm does not read role overrides.
+        if role == "default":
+            fallbacks = config.get("auth_fallbacks", [])
+            if not isinstance(fallbacks, list) or any(
+                not isinstance(p, str) or not p for p in fallbacks
+            ):
+                raise RelayError("auth_fallbacks must be a list of auth file paths")
 
     def secret_files(self, config: dict | None = None) -> Mapping[str, str]:
         config = config or {}
@@ -344,15 +606,12 @@ class CodexProvider(Provider):
     ) -> None:
         auth = run / "pi-home/auth.json"
         auth_file = Path(config.get("auth_file") or default_auth_file()).expanduser().resolve()
-        resources.auth_file = auth_file
-        resources.quota = codex_quota
-        resources.covers = account_covers
         run_deadline = time.monotonic() + config["run_seconds"]
         entry = codex_auth_with_refresh(
             config["run_seconds"], str(auth_file), config=config,
             deadline=run_deadline, on_refresh=on_refresh,
         )
-        resources.refresh = _CodexAuthRefresh(
+        resources.recovery = _CodexAuthRefresh(
             entry, str(auth_file), run_deadline, AUTH_REFRESH_WAIT_SECONDS, config, on_refresh
         )
         # Register cleanup before writing: partial write failures also clear auth.

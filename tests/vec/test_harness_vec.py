@@ -134,14 +134,14 @@ def test_synthetic_vec_through_generic_evaluator(tmp_path: Path, task_name: str)
         task, tmp_path / "evaluation", runtime_env=RUNTIME, cpus=1, deadline=time.monotonic() + 40
     )
     try:
-        result = instance.evaluate(candidate)
+        result = instance.evaluate(candidate, experiment=0)
         assert result.valid and result.score is not None and np.isfinite(result.score)
         assert not result.passed  # No scientific goal was selected.
         rows = result.metrics["rows"]
         assert len(rows) == 2 * len(task.evaluator.parameters["cases"])
         assert len({row["board"] for row in rows}) == (2 if task_name == "T2" else 1)
         assert result.metrics["loaded_h5ad_files"] == 2 + len(task.delivery_outputs)
-        instance.deliver(candidate, tmp_path / "delivery")
+        instance.deliver(candidate, tmp_path / "delivery", experiment=0)
         for filename in task.delivery_outputs:
             delivered = ad.read_h5ad(tmp_path / "delivery" / filename)
             assert tuple(delivered.var_names) == tuple(f"gene_{i}" for i in range(40))
@@ -234,7 +234,7 @@ def test_parallel_scoring_equals_serial_row_for_row(tmp_path: Path, task_name: s
             deadline=time.monotonic() + 90,
         )
         try:
-            result = runner.evaluate(candidate)
+            result = runner.evaluate(candidate, experiment=0)
             assert result.valid
             assert result.metrics.pop("scoring_workers") == workers
             results.append(result)

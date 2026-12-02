@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import time
 from collections.abc import Callable
@@ -13,12 +14,16 @@ from threading import RLock
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from ..memguard import MemoryGuard
+    from .gpu import GPUJobs
     from .resume import Resume
+    from .task import Limits
 
 from ..common import RelayError
 from .evaluator import (
     _DeliveryOutputFailure,
     _ExecutionFailure,
+    check_outputs,
     evaluation_fingerprint,
     extract_python_traceback,
     verify_evaluation,
@@ -42,6 +47,15 @@ class Agents(Protocol):
     @property
     def model_calls(self) -> int: ...
 
+    @property
+    def available_model_calls(self) -> int: ...
+
+    @property
+    def provider_quota(self) -> dict: ...
+
+    @property
+    def gpu_shutdown_pending(self) -> bool: ...
+
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None: ...
 
     def assumption(self) -> AbstractContextManager[None]: ...
@@ -55,26 +69,246 @@ class Agents(Protocol):
         materials: dict[str, Path],
         workspace: Path,
         deadline: float,
+        experiment: int | None,
+        message: Callable[[bool, bool, str, bool], str],
+        required: list[str],
+        validate: Callable[[dict], None],
+        correction: Callable[[Exception, list[str]], str],
         on_question: Callable[[str], str] | None = None,
     ) -> dict: ...
 
     def close(self) -> None: ...
 
 
+def run_role(
+    agents: Agents,
+    role: str,
+    request: dict,
+    *,
+    inputs: dict[str, Path],
+    materials: dict[str, Path],
+    workspace: Path,
+    deadline: float,
+    experiment: int | None,
+    on_question: Callable[[str], str] | None = None,
+    validate_plan: Callable[[dict], None] | None = None,
+) -> dict:
+    """Supply the runner with the task's prompt and response rules for one role turn."""
+    required = request.get("response_required", RESPONSE_FIELDS[role])
+
+    def message(
+        interrupted: bool, resume_worker: bool, worker_resources: str, gpu_enabled: bool,
+    ) -> str:
+        opening = (
+            ""
+            if interrupted
+            else f"You are the {role}. Perform only this role, not the other roles "
+            "described in the task. "
+        )
+        writable = request["response_path"].rsplit("/", 1)[0]
+        readonly = "All" if role == "experiment_reviewer" else "Other"
+        message = (
+            opening + "Apply field updates from /materials/host/request.jsonl in order. "
+            "Follow task.instructions and task.role_instruction for your role. "
+            f"Your writable directory is {writable}. "
+            f"{readonly} /work directories are read-only. "
+            f"Write the final JSON object to {request['response_path']}. "
+            "Required response fields: " + json.dumps(required)
+        )
+        if role == "worker":
+            message += (
+                " Reviewers inspect your saved check outputs and source without "
+                "executing candidate code. Keep check scripts self-contained: do not read "
+                "/materials/host/request.jsonl or your other private paths, which hold "
+                "different content or do not exist in other sandboxes; copy the values "
+                "they need into files in your writable directory."
+                " Put check scripts and results in checks/ under your writable directory, "
+                "outside output/. Keep task deliverables under output/."
+            )
+        if role == "planner" and request.get("mode") == "answer_question":
+            message = (
+                f"Experiment {request['experiment']}'s worker has asked one question. "
+                "Read /materials/host/request.jsonl for its assignment and question. "
+                "Answer only this current question; your complete answer will be returned "
+                "to that specific worker as its ask_planner tool result. "
+                'Do not submit experiments. Write {"answer": "your full reply"} '
+                f"to {request['response_path']}. "
+            )
+        elif role == "planner":
+            completed = request.get("completed_experiments", [])
+            if completed:
+                lines = []
+                for item in completed:
+                    number = item["number"]
+                    lines.append(
+                        f"Experiment {number} has finished execution, evaluation and "
+                        f"review. Evaluation: {item['evaluation_path']}. "
+                        f"Implementation: {item.get('implementation') or 'missing'}."
+                    )
+                    if item.get("retries_exhausted"):
+                        lines.append("Its review still has unresolved repair findings.")
+                lines.append(
+                    "Read /materials/host/request.jsonl for the reviews "
+                    "and results in completed_experiments, "
+                    f"then write your decision to {request['response_path']}."
+                )
+                message = "\n".join(lines)
+        if role == "experiment_reviewer":
+            message = (
+                "RESULT REVIEW ONLY, after worker execution and evaluation. "
+                "Inspect request.current_candidate in the read-only experiment directory. "
+                + message
+            )
+            if request.get("incremental"):
+                message += (
+                    " This is an incremental review of the same assumption. "
+                    "Check prior_findings, the repaired files in the same folder and the "
+                    "new evaluation. Keep earlier approvals for unaffected parts; "
+                    "report unresolved findings or new defects caused by these changes."
+                )
+        if role == "finish_reviewer":
+            if request.get("repair_round", 0):
+                message = (
+                    "A new delivery is ready after the previous implementation repair. "
+                    "Recheck prior_findings against request.selection.candidate and "
+                    "/materials/delivery using /materials/host/request.jsonl "
+                    "with field updates applied in order. "
+                    "Keep conclusions for unaffected parts. "
+                )
+            else:
+                message = (
+                    "The selected candidate's delivery is ready for final review. "
+                    "Read /materials/host/request.jsonl, "
+                    "request.selection.candidate and "
+                    "/materials/delivery. "
+                )
+            message += (
+                "Use the host's delivery_execution facts and generation materials when "
+                f"checking the delivery phase. Write {request['response_path']} "
+                "with verdict, "
+                "feedback and a separate boolean goal_met."
+            )
+        if role == "worker":
+            message += (
+                ". Implement request.instruction and create every task.outputs file under "
+                "request.output_directory before responding; "
+                "do not submit planner experiments."
+            )
+        if role == "worker" and request.get("repair") and resume_worker:
+            message = (
+                f"Address the review findings in {request['workspace']}/review.json: "
+                f"{request['repair'].get('feedback', '')}\n"
+                f"The evaluation is at {request['evaluation_path']}; "
+                "read request.evaluation from "
+                "/materials/host/request.jsonl for the previous result. "
+                f"Fix the implementation in the same {request['output_directory']} "
+                "without changing the hypothesis. "
+                f"When finished, write {request['response_path']} in the original "
+                'response format: {"summary":"changed files, checks actually performed, '
+                'unresolved assumptions"}.'
+            )
+        if interrupted:
+            if gpu_enabled and role == "worker":
+                message = (
+                    "The run was interrupted. Background shell commands were terminated. "
+                    "Use gpu_status to check any GPU jobs from this experiment. Check your "
+                    "files for completeness before continuing the assignment.\n\n" + message
+                )
+            else:
+                message = (
+                    "The job was interrupted, and all background commands running at "
+                    "the time were terminated; their results will not arrive. Check the "
+                    "existing files in your working directory for completeness, then "
+                    "continue the current "
+                    "assignment.\n\n" + message
+                )
+        # A repair that reopens the worker's original session already has these facts.
+        if worker_resources and not (request.get("repair") and resume_worker):
+            message += "\n\n" + worker_resources
+        return message
+
+    def correction(error: Exception, required: list[str]) -> str:
+        assignment = (
+            f"planner answer to experiment {request['experiment']}'s worker"
+            if request.get("mode") == "answer_question"
+            else role
+        )
+        planning = role == "planner" and request.get("mode") != "answer_question"
+        outputs = (
+            ". "
+            if planning or role == "experiment_reviewer"
+            else " and complete any missing task outputs. "
+        )
+        boundary = (
+            "You may submit experiments in your corrected planning response."
+            if planning
+            else "Do not start a new experiment or repeat the full review."
+        )
+        return (
+            "FORMAT/OUTPUT CORRECTION ONLY for your current "
+            f"{assignment} assignment. "
+            f"Issue: {error}. Write or update {request['response_path']} "
+            "with required "
+            f"fields {json.dumps(required)}{outputs}"
+            "Preserve existing valid conclusions and completed work; fix only this "
+            f"reported issue. {boundary}"
+        )
+
+    def validate(value: dict) -> None:
+        if role == "worker":
+            outputs = request.get("task", {}).get("outputs", [])
+            if outputs:
+                check_outputs(workspace / "output", tuple(outputs))
+        missing = [key for key in required if key not in value]
+        if missing:
+            raise ValueError("Response is missing required fields: " + ", ".join(missing))
+        if role == "planner":
+            if request.get("mode") == "answer_question":
+                if not isinstance(value.get("answer"), str) or not value["answer"].strip():
+                    raise ValueError("Planner must write a nonempty answer")
+            elif validate_plan is not None:
+                validate_plan(value)
+            else:
+                pending = bool(
+                    request.get("running_experiments") or request.get("queued_experiments")
+                )
+                _parse_plan(
+                    value, request.get("remaining_candidates"), request.get("history", []),
+                    request.get("baseline"), pending=pending, select="history" in request,
+                )
+        elif role == "worker":
+            validate_worker_response(value)
+        else:
+            validate_review(value, finish=role == "finish_reviewer")
+
+    return agents.act(
+        role, request, inputs=inputs, materials=materials, workspace=workspace,
+        deadline=deadline, on_question=on_question, experiment=experiment,
+        message=message, required=required, validate=validate, correction=correction,
+    )
+
+
+def _parse_plan(
+    proposal: dict, remaining: int | None, history: list[dict], baseline: dict | None,
+    *, pending: bool, select: bool = True,
+) -> tuple[list[dict], dict | None]:
+    experiments = parse_experiments(
+        proposal, remaining, submitted={item["number"] for item in history}, allow_empty=pending,
+    )
+    selection = (
+        selected_result(proposal, baseline, history)
+        if select and proposal["stop"] and not pending
+        else None
+    )
+    return experiments, selection
+
+
 class Evaluations(Protocol):
-    def evaluate(self, candidate: Path) -> Evaluation: ...
-    def deliver(self, candidate: Path, destination: Path) -> dict[str, Path]: ...
+    def evaluate(self, candidate: Path, *, experiment: int) -> Evaluation: ...
+    def deliver(
+        self, candidate: Path, destination: Path, *, experiment: int
+    ) -> dict[str, Path]: ...
     def close(self) -> None: ...
-
-
-@dataclass(frozen=True)
-class Limits:
-    seconds: float = 3600
-    candidates: int = 10
-    model_calls: int = 200
-    max_workers: int = 1
-    max_worker_retries: int = 1
-    planner_mode: str = "batch"
 
 
 @dataclass(frozen=True)
@@ -99,9 +333,12 @@ class Harness:
         evaluator: Evaluations,
         limits: Limits,
         deadline: float,
+        guard: MemoryGuard | None = None,
+        gpu: GPUJobs | None = None,
     ):
         self.task, self.directory = task, directory
         self.agents, self.evaluator, self.limits = agents, evaluator, limits
+        self.guard, self.gpu = guard, gpu
         self.deadline = deadline
         self.history: list[dict] = []
         self.baseline: dict | None = None
@@ -145,7 +382,7 @@ class Harness:
                     planner_notified_experiments=sorted(self.notified_experiments),
                     planner_deferred_stop=self.deferred_stop,
                 )
-            quota = getattr(self.agents, "provider_quota", {})
+            quota = self.agents.provider_quota
             self.state["provider_quota"] = {
                 key: self._previous_quota.get(key, 0) + quota.get(key, 0)
                 for key in ("switches", "waits", "wait_seconds")
@@ -153,6 +390,62 @@ class Harness:
             self.state["elapsed_seconds"] = round(time.monotonic() - self.started, 3)
             write_json(self.directory / "state.json", self.state)
             emit(self.directory, "phase_snapshot", phase=phase, **fields)
+
+    def _restore(self, resume: Resume) -> None:
+        resume.copy_to(self.directory)
+        restored = resume.state
+        # Rebase only host candidate paths; leave the source checkpoint untouched.
+        history = []
+        for item in restored["history"]:
+            record = dict(item)
+            candidate = Path(record["candidate"])
+            if candidate.is_relative_to(resume.source):
+                record["candidate"] = str(self.directory / candidate.relative_to(resume.source))
+            history.append(record)
+        if self.gpu is not None:
+            self.gpu.restore(resume.source)
+        self.history = history
+        baseline = restored.get("baseline")
+        self.baseline = dict(baseline) if baseline is not None else None
+        self._verify_resume_evaluations()
+        if restored.get("selection") is not None:
+            self.selection = selected_result(
+                {"selection": restored["selection"]["number"]}, self.baseline, self.history
+            )
+        self.admitted, self.notified = resume.admitted, resume.notified
+        if self.rolling:
+            self.notified_experiments = set(restored["planner_notified_experiments"])
+            self.deferred_stop = restored["planner_deferred_stop"]
+        self.pending = list(resume.pending)
+        self.saved_workers = dict(resume.saved_workers)
+        self.started -= resume.elapsed
+        self._previous_quota = restored["provider_quota"]
+        self.state["time_extensions"] = list(restored["time_extensions"])
+        self.state["effective_seconds"] = resume.effective_seconds(self.limits)
+        if resume.extra_seconds:
+            emit(
+                self.directory,
+                "time_budget_extended",
+                **self.state["time_extensions"][-1],
+                effective_seconds=self.state["effective_seconds"],
+            )
+        self._attempts = {item["number"]: item["attempt"] + 1 for item in self.history}
+        self.state["continuation"] = {
+            "source": str(resume.source),
+            "previous_elapsed_seconds": resume.elapsed,
+            "previous_model_calls": resume.model_calls,
+            "reused_worker_responses": sorted(self.saved_workers),
+        }
+        emit(
+            self.directory,
+            "run_resume",
+            source=str(resume.source),
+            pending_experiments=[item["number"] for item in self.pending],
+        )
+        self._record(
+            "resumed", history=self.history, baseline=self.baseline,
+            selection=self.selection, delivery_round=restored.get("delivery_round"),
+        )
 
     @staticmethod
     def _compact(value, details: str | None = None):
@@ -247,34 +540,29 @@ class Harness:
         *,
         materials: dict[str, Path] | None = None,
         workspace: Path | None = None,
+        experiment: int | None = None,
+        validate_plan: Callable[[dict], None] | None = None,
     ) -> dict:
         request, workspace = self._prepare(role, request, workspace=workspace)
+
+        def call() -> dict:
+            return run_role(
+                self.agents, role, request, inputs=self.task.inputs,
+                materials=materials or {}, workspace=workspace, deadline=self.deadline,
+                experiment=experiment, validate_plan=validate_plan,
+            )
+
         stage = {"experiment_reviewer": "review", "finish_reviewer": "final_review"}.get(role)
         if stage is None:
-            return self.agents.act(
-                role,
-                request,
-                inputs=self.task.inputs,
-                materials=materials or {},
-                workspace=workspace,
-                deadline=self.deadline,
-            )
+            return call()
         with span(
             self.directory,
             stage,
-            experiment=request.get("number", request.get("selection", {}).get("number")),
+            experiment=experiment,
             attempt=request.get("attempt", request.get("repair_round", 0)),
             role=role,
         ) as end:
-            result = self.agents.act(
-                role,
-                request,
-                inputs=self.task.inputs,
-                materials=materials or {},
-                workspace=workspace,
-                deadline=self.deadline,
-            )
-            validate_review(result, finish=role == "finish_reviewer")
+            result = call()
             end["verdict"] = result.get("verdict")
             if role == "experiment_reviewer":
                 end["implementation"] = result.get("implementation")
@@ -286,11 +574,13 @@ class Harness:
         request: dict,
         materials: dict[str, Path],
         *,
+        experiment: int,
         workspace: Path | None = None,
     ) -> dict:
         role = "finish_reviewer" if scope == "finish" else "experiment_reviewer"
         result = self._act(
-            role, {"scope": scope, **request}, materials=materials, workspace=workspace
+            role, {"scope": scope, **request}, materials=materials, workspace=workspace,
+            experiment=experiment,
         )
         workspace = workspace or self.directory / "work" / role
         write_json(workspace / ("review.json" if scope == "result" else "response.json"), result)
@@ -395,18 +685,19 @@ class Harness:
 
     def _work(self, job: _Worker) -> dict:
         if job.number in self.saved_workers:
-            cancel_gpu = getattr(self.agents, "cancel_gpu_experiment", None)
-            if cancel_gpu is not None:
-                cancel_gpu(job.number, "worker result already submitted")
+            if self.gpu is not None:
+                self.gpu.cancel_experiment(job.number, "worker result already submitted")
             self._record("worker_response_reused", experiment=job.number)
             return self.saved_workers.pop(job.number)
         with span(self.directory, "worker", experiment=job.number, attempt=job.attempt):
-            response = self.agents.act(
+            response = run_role(
+                self.agents,
                 "worker",
                 job.request,
                 inputs=self.task.inputs,
                 materials=job.materials,
                 workspace=job.workspace,
+                experiment=job.number,
                 deadline=self.deadline,
                 on_question=lambda text: self._answer_worker(job, text),
             )
@@ -437,10 +728,9 @@ class Harness:
                     "reply_path": self._shared_path(reply),
                 },
                 materials=self._materials(),
+                experiment=job.number,
             )
-        answer = response.get("answer")
-        if not isinstance(answer, str) or not answer.strip():
-            raise RelayError("Planner must return a nonempty text answer to the worker question")
+        answer = response["answer"]
         write_text(reply, answer + "\n")
         self._record("worker_answer", experiment=job.number, answer=answer)
         return answer
@@ -465,7 +755,6 @@ class Harness:
         repair_round: int,
         prior_findings: dict | None,
     ) -> dict:
-        validate_worker_response(response)
         candidate = job.workspace / "output"
         try:
             candidate.mkdir(exist_ok=True)
@@ -490,7 +779,7 @@ class Harness:
                     self._record("evaluation_reused", experiment=job.number, attempt=job.attempt)
             else:
                 self._record("evaluating", candidate=str(candidate.relative_to(self.directory)))
-                evaluation = self.evaluator.evaluate(candidate).to_dict()
+                evaluation = self.evaluator.evaluate(candidate, experiment=job.number).to_dict()
         evaluation_file = job.workspace / "evaluation.json"
         evaluation_path = self._shared_path(evaluation_file)
         write_json(evaluation_file, evaluation)
@@ -516,6 +805,7 @@ class Harness:
                 "current_candidate": self._shared_path(candidate),
             },
             job.materials,
+            experiment=job.number,
             workspace=job.workspace,
         )
         return {
@@ -592,7 +882,11 @@ class Harness:
             try:
                 self.evaluator.close()
             finally:
-                self.agents.close()
+                try:
+                    self.agents.close()
+                finally:
+                    if self.guard is not None:
+                        self.guard.close()
             raise
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -645,7 +939,7 @@ class Harness:
                         "remaining_model_calls": remaining_calls,
                         "available_model_calls": min(
                             remaining_calls,
-                            getattr(self.agents, "available_model_calls", remaining_calls),
+                            self.agents.available_model_calls,
                         ),
                     }
                     if self.rolling
@@ -666,6 +960,16 @@ class Harness:
                 }
                 for result in self._completed(history)
             ]
+            experiments: list[dict] = []
+            selection: dict | None = None
+            remaining = self.limits.candidates - self.admitted
+
+            def validate_plan(proposal: dict) -> None:
+                nonlocal experiments, selection
+                experiments, selection = _parse_plan(
+                    proposal, remaining, history, self.baseline, pending=self.rolling and pending,
+                )
+
             with span(self.directory, "planning", next_experiment=self.admitted + 1) as end:
                 proposal = self._act(
                     "planner",
@@ -678,12 +982,7 @@ class Harness:
                         **scheduling,
                     },
                     materials=self._materials(),
-                )
-                experiments = parse_experiments(
-                    proposal,
-                    self.limits.candidates - self.admitted,
-                    submitted={item["number"] for item in history},
-                    allow_empty=self.rolling and pending,
+                    validate_plan=validate_plan,
                 )
                 end["experiments"] = list(
                     range(self.admitted + 1, self.admitted + len(experiments) + 1)
@@ -694,7 +993,7 @@ class Harness:
                     self.notified_experiments.update(item["number"] for item in completed)
                 self.deferred_stop = proposal["stop"] and pending
                 if proposal["stop"] and not pending:
-                    self.selection = selected_result(proposal, self.baseline, history)
+                    self.selection = selection
                     self._record("selected", selection=self.selection, delivery_round=0)
                     return True
                 for experiment in experiments:
@@ -768,7 +1067,9 @@ class Harness:
                     experiment=self.selection["number"],
                     attempt=round_number,
                 ):
-                    generation_materials = self.evaluator.deliver(candidate, staged)
+                    generation_materials = self.evaluator.deliver(
+                        candidate, staged, experiment=self.selection["number"]
+                    )
             except _ExecutionFailure as error:
                 diagnostic = (
                     str(error)
@@ -824,6 +1125,7 @@ class Harness:
                         "delivery": staged,
                         **generation_materials,
                     },
+                    experiment=self.selection["number"],
                 )
             if review["verdict"] == "approve":
                 self.state["goal_met"] = review.get(
@@ -858,52 +1160,7 @@ class Harness:
         delivered = False
         try:
             if resume is not None:
-                restored = resume.copy_to(self.directory)
-                restore_gpu = getattr(self.agents, "restore_gpu", None)
-                if restore_gpu is not None:
-                    restore_gpu(resume.source)
-                self.history = restored["history"]
-                baseline = restored.get("baseline")
-                self.baseline = dict(baseline) if baseline is not None else None
-                self._verify_resume_evaluations()
-                if restored.get("selection") is not None:
-                    self.selection = selected_result(
-                        {"selection": restored["selection"]["number"]}, self.baseline, self.history
-                    )
-                self.admitted, self.notified = resume.admitted, resume.notified
-                if self.rolling:
-                    self.notified_experiments = set(restored["planner_notified_experiments"])
-                    self.deferred_stop = restored["planner_deferred_stop"]
-                self.pending = list(resume.pending)
-                self.saved_workers = dict(resume.saved_workers)
-                self.started -= resume.elapsed
-                self._previous_quota = resume.state["provider_quota"]
-                self.state["time_extensions"] = list(resume.state["time_extensions"])
-                self.state["effective_seconds"] = resume.effective_seconds(self.limits)
-                if resume.extra_seconds:
-                    emit(
-                        self.directory,
-                        "time_budget_extended",
-                        **self.state["time_extensions"][-1],
-                        effective_seconds=self.state["effective_seconds"],
-                    )
-                self._attempts = {item["number"]: item["attempt"] + 1 for item in self.history}
-                self.state["continuation"] = {
-                    "source": str(resume.source),
-                    "previous_elapsed_seconds": resume.elapsed,
-                    "previous_model_calls": resume.model_calls,
-                    "reused_worker_responses": sorted(self.saved_workers),
-                }
-                emit(
-                    self.directory,
-                    "run_resume",
-                    source=str(resume.source),
-                    pending_experiments=[item["number"] for item in self.pending],
-                )
-                self._record(
-                    "resumed", history=self.history, baseline=self.baseline,
-                    selection=self.selection, delivery_round=restored.get("delivery_round"),
-                )
+                self._restore(resume)
                 if not self.rolling:
                     self._run_pending()
             else:
@@ -911,7 +1168,7 @@ class Harness:
                 self._record("starting")
             if self.task.baseline is not None and resume is None:
                 self._record("evaluating_baseline")
-                evaluation = self.evaluator.evaluate(self.task.baseline)
+                evaluation = self.evaluator.evaluate(self.task.baseline, experiment=0)
                 if not evaluation.valid:
                     raise RelayError("Configured baseline is not a valid candidate")
                 write_json(
@@ -948,16 +1205,16 @@ class Harness:
             emit(self.directory, "run_interrupt", error=self.state["error"])
         finally:
             close_errors = []
-            for resource in (self.agents, self.evaluator):
+            for resource in (self.agents, self.guard, self.evaluator):
+                if resource is None:
+                    continue
                 try:
                     resource.close()
                 except BaseException as failure:
                     close_errors.append(resource)
                     error = error or failure
                     self.state.update(status="interrupted", close_error=type(failure).__name__)
-            if close_errors == [self.agents] and getattr(
-                self.agents, "gpu_shutdown_pending", False
-            ):
+            if close_errors == [self.agents] and self.agents.gpu_shutdown_pending:
                 self.state["gpu_shutdown_pending"] = True
             self.state.update(
                 shutdown_confirmed=not close_errors,

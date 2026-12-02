@@ -18,7 +18,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -241,15 +241,15 @@ def _gb(value: int) -> float:
 class MemoryGuard:
     """Polls the job cgroup; kills and queues events, never writes to Pi itself.
 
-    root is one sandbox leader pid, or a callable returning the current leaders (the harness
-    role and evaluator sandboxes); the largest killable process over all their trees is chosen.
+    Runners watch their sandbox leaders. The largest killable process over all watched
+    trees is chosen, and its callback is dispatched by a polling runner.
     """
 
     def __init__(
         self,
-        root: int | Callable[[], Iterable[int]],
         cgroups: list[tuple[Path, int]],
         *,
+        on_unowned: Callable[[dict], None] | None = None,
         proc_root: Path = Path("/proc"),
         poll: float = POLL_SECONDS,
         headroom: float = HEADROOM,
@@ -258,39 +258,58 @@ class MemoryGuard:
         clock: Callable[[], float] = time.monotonic,
         kill: Callable[[int, int], None] = os.kill,
     ):
-        self.root, self.cgroups, self.proc_root = root, cgroups, proc_root
-        self.poll, self.headroom, self.debounce = poll, headroom, debounce
+        self.cgroups, self.proc_root = cgroups, proc_root
+        self.interval, self.headroom, self.debounce = poll, headroom, debounce
         self.min_victim, self.clock, self._kill = min_victim, clock, kill
-        self.events: queue.SimpleQueue[dict] = queue.SimpleQueue()
+        self._on_unowned = on_unowned
+        self._watches: dict[int, tuple[int, Callable[[dict], None]]] = {}
+        self._watch_lock = threading.Lock()
+        self._dispatch_lock = threading.RLock()
+        self._events: queue.SimpleQueue[tuple[dict, Callable[[dict], None] | None]] = (
+            queue.SimpleQueue()
+        )
         self.last_event: float | None = None  # this episode above the threshold
         self.quiet = False  # a no-kill event was already queued this episode
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="memory-guard", daemon=True)
 
     @classmethod
-    def start_for(cls, root: int | Callable[[], Iterable[int]], **options) -> MemoryGuard | None:
-        """A running guard for the process tree under root, or None (one stderr note)."""
+    def start(cls, **options) -> MemoryGuard | None:
+        """Start a run's guard, or return None with a stderr note."""
         try:
             cgroups = memory_cgroups()
         except GuardUnavailable as error:
             print(f"memory guard off: {error}", file=sys.stderr)
             return None
-        guard = cls(root, cgroups, **options)
+        guard = cls(cgroups, **options)
         guard._thread.start()
         return guard
 
-    def stop(self) -> None:
+    def watch(self, pid: int, on_kill: Callable[[dict], None], *, priority: int = 0) -> None:
+        """Register a leader and callback (also notified if the guard kills nothing)."""
+        with self._watch_lock:
+            self._watches[pid] = (priority, on_kill)
+
+    def unwatch(self, pid: int) -> None:
+        with self._watch_lock:
+            self._watches.pop(pid, None)
+
+    def close(self) -> None:
         self._stop.set()
         if self._thread.is_alive() and self._thread is not threading.current_thread():
             self._thread.join(timeout=SHUTDOWN_SECONDS)
+        self.dispatch()
 
-    def drain(self) -> list[dict]:
-        events = []
-        while True:
-            try:
-                events.append(self.events.get_nowait())
-            except queue.Empty:
-                return events
+    def dispatch(self) -> None:
+        """Deliver queued events once, in order, outside the memory thread."""
+        with self._dispatch_lock:
+            while True:
+                try:
+                    event, callback = self._events.get_nowait()
+                except queue.Empty:
+                    return
+                if callback is not None:
+                    callback(event)
 
     def check(self) -> dict | None:
         """One poll: kill if over the threshold and not debounced; queue and return the event."""
@@ -301,7 +320,10 @@ class MemoryGuard:
             return None
         if self.last_event is not None and now - self.last_event < self.debounce:
             return None
-        roots = [self.root] if isinstance(self.root, int) else list(self.root())
+        with self._watch_lock:
+            watches = self._watches.copy()
+        # Preserve the registration order within each priority for victim selection ties.
+        roots = sorted(watches, key=lambda pid: watches[pid][0])
         trees = {root: snapshot(self.proc_root, root) for root in roots}
         root, decision = choose_among(trees, self.min_victim)
         self.last_event = now
@@ -326,11 +348,13 @@ class MemoryGuard:
             "root": root,
         }
         self.quiet = not decision.kill
-        self.events.put(event)
+        # Retain attribution if the leader exits before the event is delivered.
+        callback = self._on_unowned if root is None else watches[root][1]
+        self._events.put((event, callback))
         return event
 
     def _loop(self) -> None:
-        while not self._stop.wait(self.poll):
+        while not self._stop.wait(self.interval):
             try:
                 self.check()
             except Exception as error:  # Never take the run down with the guard.

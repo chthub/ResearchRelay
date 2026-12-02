@@ -14,11 +14,9 @@ from pathlib import Path
 from .. import providers
 from ..common import RelayError
 from ..netproxy import LoggedProxy
-from ..providers import ProviderQuota, ProviderRefresh, ProviderResources
+from ..providers import ProviderResources
 
 __all__ = [
-    "ProviderQuota",
-    "ProviderRefresh",
     "ProviderResources",
     "provider_runtime",
 ]
@@ -48,4 +46,4 @@ def provider_runtime(
             provider.acquire(stack, run, private, config, resources, on_refresh)
             yield resources
     finally:
-        resources.refresh = None
+        resources.recovery = None

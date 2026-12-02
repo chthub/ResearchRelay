@@ -1,9 +1,8 @@
 """Small synchronous Pi role runner over the existing sandbox and provider runtime.
 
 ``root`` owns private role profiles/logs; it is never mounted wholesale. Config uses
-the provider/model/thinking, snapshot (object or path),
-auth_file, default_tools, extensions and skills. ``roles`` optionally overrides
-those fields. Network defaults to logged_proxy; there is no model/account fallback.
+the provider/model/thinking, snapshot (object or path), default_tools, extensions
+and skills. ``roles`` optionally overrides those fields. Network defaults to logged_proxy.
 Only the caller's public inputs and materials belong in act(); evaluator-private
 inputs must remain with the evaluator. Deadlines are absolute time.monotonic().
 """
@@ -21,14 +20,15 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from .. import memguard, providers
 from ..agentbox import MODEL_PORT, PI_CLI, RestrictedMount, validate_role_mount_name
 from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
-from ..runtime.providers import ProviderQuota, ProviderResources, provider_runtime
-from .evaluator import EvaluatorRunner, check_outputs
+from ..providers.base import ProviderRun, RecoveryError
+from ..runtime.providers import ProviderResources, provider_runtime
 from .events import emit
 from .gpu import GPUJobs
 from .gpu_config import TOOLS as GPU_TOOLS
@@ -44,8 +44,6 @@ from .pi_launch import (
 )
 from .requests import HOST_FIELDS, append_request, read_response, response_path
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
-from .task import RESPONSE_FIELDS as REQUIRED
-from .task import parse_experiments, selected_result, validate_review, validate_worker_response
 from .worker_resources import worker_resource_message
 
 
@@ -116,6 +114,8 @@ class _Session:
     resources: ExitStack
     reservation: _Reservation
     provider: ProviderResources
+    provider_run: ProviderRun
+    experiment: int | None
     interrupted: bool = False
     closing: threading.Lock = field(default_factory=threading.Lock)
     disposed: bool = False
@@ -137,33 +137,6 @@ class _Session:
     worker_resources: str = ""
 
 
-QUOTA_RETRY_SECONDS = 900
-
-QUOTA_RESTART_NOTE = (
-    "The provider account reached its usage limit, so the run switched billing accounts and "
-    "restarted your process in the same session. Your previous turn may have been cut off, and "
-    "all background commands running at the time were terminated; their results will not "
-    "arrive. Check the existing files in your working directory for completeness, then continue "
-    "the current assignment.\n\n"
-)
-
-
-AUTH_RESTART_NOTE = (
-    "The provider credential expired and was reloaded, so your process was restarted in the same "
-    "session. Your previous turn may have been cut off, and all background commands running at "
-    "the time were terminated; their results will not arrive. Check the existing files in your "
-    "working directory for completeness, then continue the current assignment.\n\n"
-)
-
-
-def _with_restart_note(note: str, message: str) -> str:
-    """Prefix the message being resent; repeated restarts keep a single note."""
-    for previous in (QUOTA_RESTART_NOTE, AUTH_RESTART_NOTE):
-        while message.startswith(previous):
-            message = message[len(previous) :]
-    return note + message
-
-
 class PiAgents:
     """One run-wide provider-attempt budget, with a persistent planner when possible."""
 
@@ -178,7 +151,8 @@ class PiAgents:
         deadline: float,
         max_model_calls: int,
         used_model_calls: int = 0,
-        evaluator: EvaluatorRunner | None = None,
+        guard: memguard.MemoryGuard | None = None,
+        gpu: GPUJobs | None = None,
     ):
         if not math.isfinite(deadline) or deadline <= time.monotonic():
             raise AgentError("Run deadline has expired")
@@ -199,78 +173,39 @@ class PiAgents:
         self._closed = False
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
-        self._active_auth: Path | None = None
-        self._quota_accounts: list[Path] = []
-        self._quota_until: dict[Path, float] = {}
-        self._quota_switches = 0
-        self._quota_waits = 0
-        self._quota_wait_seconds = 0.0
-        self._quota_waiting: dict[str, float] = {}
+        self._provider_runs: dict[str, ProviderRun] = {}
         self._local = threading.local()
         self._question_order: deque[tuple[str, str]] = deque()
-        self._evaluator = evaluator
-        self._guard_roots: tuple[int, ...] = ()
-        self._guard_sessions: dict[int, _Session] = {}
-        self._memory_lock = threading.RLock()
-        self._guard: memguard.MemoryGuard | None = None
-        if config.get("memory_guard", True):
-            self._guard = memguard.MemoryGuard.start_for(
-                lambda: self._guard_roots + (evaluator._guard_roots if evaluator else ())
-            )
-        if evaluator is not None:
-            evaluator.memory_poll = self._memory_events
-        self.gpu = (
-            GPUJobs(self.root.parent, config["gpu"], runtime_env) if "gpu" in config else None
-        )
+        self._guard = guard
+        self.gpu = gpu
         self.gpu_shutdown_pending = False
 
-    def _memory_events(self) -> None:
-        """Drain once across polling threads; only the affected live role receives steer."""
-        with self._memory_lock:
-            if self._guard is None:
-                return
-            for event in self._guard.drain():
-                with self._lock:
-                    session = self._guard_sessions.get(event["root"])
-                fields: dict = {"role": None, "instance": None, "experiment": None}
-                delivered = False
-                if session is not None:
-                    fields.update(
-                        role=session.role,
-                        instance=session.private.name,
-                        instance_id=session.handle.context.instance_id,
-                        experiment=self._experiment(session),
-                    )
-                    if (
-                        event["killed"]
-                        and not self._closed
-                        and not session.disposed
-                        and session.handle.closure is None
-                        and session.handle.process is not None
-                        and session.handle.process.poll() is None
-                    ):
-                        try:
-                            self._send(
-                                session,
-                                {
-                                    "type": "prompt",
-                                    "streamingBehavior": "steer",
-                                    "message": memguard.message(event),
-                                },
-                            )
-                            delivered = True
-                        except Exception:
-                            # The sandbox may have closed between the live check and send.
-                            pass
-                elif self._evaluator is not None:
-                    fields.update(self._evaluator.memory_event(event) or {})
-                emit(self.root.parent, "memory_guard", **event, **fields, delivered=delivered)
-
-    @staticmethod
-    def _experiment(session: _Session):
-        return session.request.get(
-            "number",
-            session.request.get("experiment", session.request.get("selection", {}).get("number")),
+    def _memory_event(self, session: _Session, event: dict) -> None:
+        delivered = False
+        if (
+            event["killed"]
+            and not self._closed
+            and not session.disposed
+            and session.handle.closure is None
+            and session.handle.process is not None
+            and session.handle.process.poll() is None
+        ):
+            try:
+                self._send(
+                    session, {
+                        "type": "prompt",
+                        "streamingBehavior": "steer",
+                        "message": memguard.message(event),
+                    },
+                )
+                delivered = True
+            except Exception:
+                # The sandbox may have closed between the live check and send.
+                pass
+        emit(
+            self.root.parent, "memory_guard", **event, role=session.role,
+            instance=session.private.name, experiment=session.experiment,
+            instance_id=session.handle.context.instance_id, delivered=delivered,
         )
 
     @property
@@ -343,7 +278,9 @@ class PiAgents:
 
     def _claim(self, role: str, deadline: float) -> _Reservation:
         with self._condition:
-            if self._closed or role not in REQUIRED:
+            if self._closed or role not in {
+                "planner", "worker", "experiment_reviewer", "finish_reviewer"
+            }:
                 raise AgentError("Closed runner or unknown role")
             current = getattr(self._local, "reservation", None)
             if current is not None:
@@ -407,8 +344,13 @@ class PiAgents:
             **role_config(self.config, role),
         }
         provider = providers.harness_provider(role, value)
-        if self._active_auth is not None and provider.accounts:
-            value["auth_file"] = str(self._active_auth)
+        with self._lock:
+            if provider.name not in self._provider_runs:
+                self._provider_runs[provider.name] = provider.start_run(
+                    self.config, self.runtime_env, self.node_modules, self._condition,
+                    lambda: self._closed, partial(emit, self.root.parent),
+                )
+            self._provider_runs[provider.name].configure(value)
         if role == "worker":
             tools = list(value["default_tools"])
             incremental = tools and all(tool.startswith(("+", "-")) for tool in tools)
@@ -476,7 +418,8 @@ class PiAgents:
         )
 
     def _poll(self, session: _Session):
-        self._memory_events()
+        if self._guard is not None:
+            self._guard.dispatch()
         result = session.handle.poll()
         self._events(session, result.events)
         if self._closed:
@@ -519,12 +462,7 @@ class PiAgents:
                             role=session.role,
                             instance=session.private.name,
                             instance_id=session.handle.context.instance_id,
-                            experiment=session.request.get(
-                                "number",
-                                session.request.get(
-                                    "experiment", session.request.get("selection", {}).get("number")
-                                ),
-                            ),
+                            experiment=session.experiment,
                             call_id=session.current_call_id,
                             provider=message.get("provider"),
                             model=message.get("model"),
@@ -552,12 +490,7 @@ class PiAgents:
                     "model_request",
                     role=session.role,
                     instance=session.private.name,
-                    experiment=session.request.get(
-                        "number",
-                        session.request.get(
-                            "experiment", session.request.get("selection", {}).get("number")
-                        ),
-                    ),
+                    experiment=session.experiment,
                     data=data,
                     provider=data.get("provider"),
                     model=data.get("model"),
@@ -602,7 +535,7 @@ class PiAgents:
         assert self.gpu is not None
         reply = {"call_id": request["call_id"]}
         try:
-            experiment = self._experiment(session)
+            experiment = session.experiment
             args = request.get("args")
             if type(experiment) is not int or not isinstance(args, dict):
                 raise RelayError("GPU tools require an assigned experiment and object arguments")
@@ -690,7 +623,7 @@ class PiAgents:
                 "host_message",
                 role=session.role,
                 instance=session.private.name,
-                experiment=self._experiment(session),
+                experiment=session.experiment,
                 command=command,
                 message=command.get("message"),
                 request=session.request_delta,
@@ -744,9 +677,11 @@ class PiAgents:
         reservation: _Reservation,
         *,
         mode: str,
+        experiment: int | None,
         current_candidate: str | None = None,
     ) -> _Session:
         config = self._config(role)
+        provider_run = self._provider_runs[config["provider"]]
         with self._lock:
             self._sequence += 1
             instance = f"{role}_{self._sequence}"
@@ -847,7 +782,7 @@ class PiAgents:
                         "runtime_env": str(self.runtime_env),
                         "node_modules": str(self.node_modules),
                     },
-                    on_refresh=self._token_refresh_event,
+                    on_refresh=provider_run.token_refreshed,
                 )
             )
             pairs = []
@@ -951,14 +886,15 @@ class PiAgents:
                 stack,
                 reservation,
                 resources,
+                provider_run,
+                experiment,
                 interrupted=interrupted,
                 worker_resources=worker_resources,
             )
             with self._lock:
                 self._sessions.append(session)
-                if handle.process is not None:
-                    self._guard_sessions[handle.process.pid] = session
-                    self._guard_roots = (*self._guard_roots, handle.process.pid)
+                if self._guard is not None and handle.process is not None:
+                    self._guard.watch(handle.process.pid, partial(self._memory_event, session))
                 closed = self._closed
             if closed:
                 self._shutdown(session)
@@ -981,134 +917,11 @@ class PiAgents:
     @property
     def provider_quota(self) -> dict:
         with self._lock:
-            waiting = sum(time.monotonic() - start for start in self._quota_waiting.values())
-            return {
-                "switches": self._quota_switches,
-                "waits": self._quota_waits,
-                "wait_seconds": round(self._quota_wait_seconds + waiting, 3),
-            }
-
-    def _token_refresh_event(self, account: str, success: bool) -> None:
-        emit(
-            self.root.parent,
-            "provider_token_refresh",
-            account=account,
-            result="success" if success else "failed",
-        )
-
-    def _quota_recover(self, session: _Session, quota: ProviderQuota, deadline: float) -> None:
-        """Share exhausted-account cooldowns and the selected billing account run-wide."""
-        account, covers = session.provider.auth_file, session.provider.covers
-        if account is None or covers is None:
-            raise AgentError("Provider quota recovery requires an account file")
-        fields = {
-            "role": session.role,
-            "instance": session.private.name,
-            "instance_id": session.handle.context.instance_id,
-            "experiment": self._experiment(session),
-        }
-        with self._condition:
-            if not self._quota_accounts:
-                fallbacks = [
-                    Path(p).expanduser().resolve() for p in self.config.get("auth_fallbacks", [])
-                ]
-                self._quota_accounts = list(dict.fromkeys([account, *fallbacks]))
-            delay = (
-                QUOTA_RETRY_SECONDS if quota.reset_seconds is None else max(1, quota.reset_seconds)
-            )
-            self._quota_until[account] = time.monotonic() + delay
-            self._condition.notify_all()
-            while True:
-                if self._closed:
-                    raise AgentError("Role runner closed")
-                now = time.monotonic()
-                if now >= deadline:
-                    raise AgentError("Run time budget exhausted while waiting for provider quota")
-                preferred = self._active_auth or account
-                accounts = list(dict.fromkeys([preferred, *self._quota_accounts]))
-                # Accounts whose access token cannot cover the remaining run are retried later.
-                # Recovered accounts that still cannot cover the run get a fresh cooldown, so the
-                # wait below never computes a non-positive timeout and spins.
-                ready = []
-                for candidate in accounts:
-                    if self._quota_until.get(candidate, 0) > now:
-                        continue
-                    # Host auth may block on I/O. Let other roles keep accounting
-                    # and running while this role checks a fallback.
-                    self._condition.release()
-                    try:
-                        eligible = covers(
-                            candidate,
-                            deadline,
-                            self.config
-                            | {
-                                "runtime_env": str(self.runtime_env),
-                                "node_modules": str(self.node_modules),
-                            },
-                            self._token_refresh_event,
-                        )
-                    finally:
-                        self._condition.acquire()
-                    if self._closed:
-                        raise AgentError("Role runner closed")
-                    checked = time.monotonic()
-                    if self._quota_until.get(candidate, 0) > checked:
-                        continue  # Another role hit quota while the lock was released.
-                    if eligible:
-                        ready.append(candidate)
-                    else:
-                        self._quota_until[candidate] = checked + QUOTA_RETRY_SECONDS
-                now = time.monotonic()
-                if now >= deadline:
-                    raise AgentError("Run time budget exhausted while waiting for provider quota")
-                # Later probes can release the lock after an earlier account was checked.
-                ready = [p for p in ready if self._quota_until.get(p, 0) <= now]
-                # Try unused fallbacks in order before cycling recovered accounts.
-                available = next((p for p in ready if p not in self._quota_until), None)
-                if available is None:
-                    available = next(iter(ready), None)
-                if available is not None:
-                    previous = self._active_auth or account
-                    self._active_auth = available
-                    if previous != available:
-                        self._quota_switches += 1
-                        emit(
-                            self.root.parent,
-                            "provider_quota",
-                            **fields,
-                            action="switch",
-                            account=available.parent.name,
-                        )
-                    self._condition.notify_all()
-                    return
-                first_ready = min(self._quota_until.get(p, 0) for p in accounts)
-                seconds = min(deadline, first_ready) - now
-                if seconds <= 0:
-                    # A cooldown expired during another account's bounded Pi refresh.
-                    continue
-                self._quota_waits += 1
-                key = fields["instance_id"]
-                self._quota_waiting[key] = now
-                emit(
-                    self.root.parent,
-                    "provider_quota",
-                    **fields,
-                    action="wait",
-                    account=account.parent.name,
-                    retry_seconds=round(seconds, 3),
-                )
-                try:
-                    self._condition.wait_for(
-                        lambda: (
-                            self._closed
-                            or any(
-                                self._quota_until.get(p, 0) <= time.monotonic() for p in accounts
-                            )
-                        ),
-                        timeout=seconds,
-                    )
-                finally:
-                    self._quota_wait_seconds += time.monotonic() - self._quota_waiting.pop(key)
+            stats: dict[str, int | float] = {}
+            for provider in self._provider_runs.values():
+                for key, value in provider.quota_stats().items():
+                    stats[key] = stats.get(key, 0) + value
+            return {"switches": 0, "waits": 0, "wait_seconds": 0.0} | stats
 
     def _restart(
         self, previous: _Session, workspace: Path, mounts: tuple, deadline: float
@@ -1123,6 +936,7 @@ class PiAgents:
             deadline,
             previous.reservation,
             mode=previous.request.get("mode", previous.role),
+            experiment=previous.experiment,
             current_candidate=previous.request.get("current_candidate"),
         )
         try:
@@ -1185,12 +999,8 @@ class PiAgents:
                         session.disposed = True
                         session.reservation.remaining -= session.grants
                         session.grants = 0
-                        if session.handle.process is not None:
-                            self._guard_roots = tuple(
-                                pid
-                                for pid in self._guard_roots
-                                if pid != session.handle.process.pid
-                            )
+                        if self._guard is not None and session.handle.process is not None:
+                            self._guard.unwatch(session.handle.process.pid)
                         if session in self._sessions:
                             self._sessions.remove(session)
                         if self._planner is session:
@@ -1206,16 +1016,18 @@ class PiAgents:
         materials: dict[str, Path],
         workspace: Path,
         deadline: float,
+        experiment: int | None,
+        message: Callable[[bool, bool, str, bool], str],
+        required: list[str],
+        validate: Callable[[dict], None],
+        correction: Callable[[Exception, list[str]], str],
         on_question: Callable[[str], str] | None = None,
     ) -> dict:
         effective = min(self.deadline, deadline)
         if time.monotonic() >= effective:
             raise AgentError("Role deadline exceeded")
         scoped = getattr(self._local, "reservation", None) is not None
-        pending_workers = len(request.get("running_experiments", [])) + len(
-            request.get("queued_experiments", [])
-        )
-        experiment = request.get("number") if role == "worker" else None
+        worker_experiment = experiment if role == "worker" else None
         worker_submitted = False
         reservation = self._claim(role, effective)
         try:
@@ -1237,8 +1049,8 @@ class PiAgents:
             if role == "worker":
                 (workspace / "output").mkdir(exist_ok=True)
             mounts = self._mounts(inputs, materials)
-            if self.gpu is not None and type(experiment) is int:
-                mounts += self.gpu.recovery_mounts(experiment)
+            if self.gpu is not None and type(worker_experiment) is int:
+                mounts += self.gpu.recovery_mounts(worker_experiment)
             signature = (str(workspace), tuple((str(m.source), m.target) for m in mounts))
             resume_worker = (
                 role == "worker"
@@ -1247,16 +1059,14 @@ class PiAgents:
                 ).is_file()
             )
             session = self._planner if role == "planner" else None
-            account_restart = (
-                session is not None
-                and session.signature == signature
-                and session.provider.quota is not None
-                and self._active_auth is not None
-                and session.provider.auth_file != self._active_auth
+            restart_note = (
+                session.provider_run.restart_note(session.provider)
+                if session is not None and session.signature == signature
+                else None
             )
             # Consultations reopen the planner on the asking assumption's CPU slot.
             if session is not None and (
-                scoped or session.signature != signature or account_restart
+                scoped or session.signature != signature or restart_note
             ):
                 self._shutdown(session)
                 session = None
@@ -1268,6 +1078,7 @@ class PiAgents:
                     signature,
                     effective,
                     reservation,
+                    experiment=experiment,
                     current_candidate=request.get("current_candidate"),
                     mode=request.get(
                         "mode",
@@ -1299,6 +1110,7 @@ class PiAgents:
                     },
                 )
                 session.request = request
+                session.experiment = experiment
                 session.request_delta, session.request_line = delta, line
                 emit(
                     self.root.parent,
@@ -1311,277 +1123,48 @@ class PiAgents:
                 )
                 session.prompt = (session.host / "prompt.md").read_text()
                 self._prepare_session(session, effective)
-                required = request.get("response_required", REQUIRED[role])
-                opening = (
-                    ""
-                    if session.interrupted
-                    else f"You are the {role}. Perform only this role, not the other roles "
-                    "described in the task. "
+                prompt = message(
+                    session.interrupted, resume_worker, session.worker_resources,
+                    self.gpu is not None,
                 )
-                writable = inside_response.rsplit("/", 1)[0]
-                readonly = "All" if role == "experiment_reviewer" else "Other"
-                message = (
-                    opening + "Apply field updates from /materials/host/request.jsonl in order. "
-                    "Follow task.instructions and task.role_instruction for your role. "
-                    f"Your writable directory is {writable}. "
-                    f"{readonly} /work directories are read-only. "
-                    f"Write the final JSON object to {request['response_path']}. "
-                    "Required response fields: " + json.dumps(required)
-                )
-                if role == "worker":
-                    message += (
-                        " Reviewers inspect your saved check outputs and source without "
-                        "executing candidate code. Keep check scripts self-contained: do not read "
-                        "/materials/host/request.jsonl or your other private paths, which hold "
-                        "different content or do not exist in other sandboxes; copy the values "
-                        "they need into files in your writable directory."
-                        " Put check scripts and results in checks/ under your writable directory, "
-                        "outside output/. Keep task deliverables under output/."
-                    )
-                if role == "planner" and request.get("mode") == "answer_question":
-                    message = (
-                        f"Experiment {request['experiment']}'s worker has asked one question. "
-                        "Read /materials/host/request.jsonl for its assignment and question. "
-                        "Answer only this current question; your complete answer will be returned "
-                        "to that specific worker as its ask_planner tool result. "
-                        'Do not submit experiments. Write {"answer": "your full reply"} '
-                        f"to {request['response_path']}. "
-                    )
-                elif role == "planner":
-                    completed = request.get("completed_experiments", [])
-                    if completed:
-                        lines = []
-                        for item in completed:
-                            number = item["number"]
-                            lines.append(
-                                f"Experiment {number} has finished execution, evaluation and "
-                                f"review. Evaluation: {item['evaluation_path']}. "
-                                f"Implementation: {item.get('implementation') or 'missing'}."
-                            )
-                            if item.get("retries_exhausted"):
-                                lines.append("Its review still has unresolved repair findings.")
-                        lines.append(
-                            "Read /materials/host/request.jsonl for the reviews "
-                            "and results in completed_experiments, "
-                            f"then write your decision to {request['response_path']}."
-                        )
-                        message = "\n".join(lines)
-                if role == "experiment_reviewer":
-                    message = (
-                        "RESULT REVIEW ONLY, after worker execution and evaluation. "
-                        "Inspect request.current_candidate in the read-only experiment directory. "
-                        + message
-                    )
-                    if request.get("incremental"):
-                        message += (
-                            " This is an incremental review of the same assumption. "
-                            "Check prior_findings, the repaired files in the same folder and the "
-                            "new evaluation. Keep earlier approvals for unaffected parts; "
-                            "report unresolved findings or new defects caused by these changes."
-                        )
-                if role == "finish_reviewer":
-                    if request.get("repair_round", 0):
-                        message = (
-                            "A new delivery is ready after the previous implementation repair. "
-                            "Recheck prior_findings against request.selection.candidate and "
-                            "/materials/delivery using /materials/host/request.jsonl "
-                            "with field updates applied in order. "
-                            "Keep conclusions for unaffected parts. "
-                        )
-                    else:
-                        message = (
-                            "The selected candidate's delivery is ready for final review. "
-                            "Read /materials/host/request.jsonl, "
-                            "request.selection.candidate and "
-                            "/materials/delivery. "
-                        )
-                    message += (
-                        "Use the host's delivery_execution facts and generation materials when "
-                        f"checking the delivery phase. Write {request['response_path']} "
-                        "with verdict, "
-                        "feedback and a separate boolean goal_met."
-                    )
-                if role == "worker":
-                    message += (
-                        ". Implement request.instruction and create every task.outputs file under "
-                        "request.output_directory before responding; "
-                        "do not submit planner experiments."
-                    )
-                if role == "worker" and request.get("repair") and resume_worker:
-                    message = (
-                        f"Address the review findings in {request['workspace']}/review.json: "
-                        f"{request['repair'].get('feedback', '')}\n"
-                        f"The evaluation is at {request['evaluation_path']}; "
-                        "read request.evaluation from "
-                        "/materials/host/request.jsonl for the previous result. "
-                        f"Fix the implementation in the same {request['output_directory']} "
-                        "without changing the hypothesis. "
-                        f"When finished, write {request['response_path']} in the original "
-                        'response format: {"summary":"changed files, checks actually performed, '
-                        'unresolved assumptions"}.'
-                    )
-                if session.interrupted:
-                    if self.gpu is not None and role == "worker":
-                        message = (
-                            "The run was interrupted. Background shell commands were terminated. "
-                            "Use gpu_status to check any GPU jobs from this experiment. Check your "
-                            "files for completeness before continuing the assignment.\n\n" + message
-                        )
-                    else:
-                        message = (
-                            "The job was interrupted, and all background commands running at "
-                            "the time were terminated; their results will not arrive. Check the "
-                            "existing files in your working directory for completeness, then "
-                            "continue the current "
-                            "assignment.\n\n" + message
-                        )
-                # A repair that reopens the worker's original session already has these facts.
-                if session.worker_resources and not (request.get("repair") and resume_worker):
-                    message += "\n\n" + session.worker_resources
-                provider_retried = False
-                quota_retried = False
-                if account_restart:
-                    message = _with_restart_note(QUOTA_RESTART_NOTE, message)
+                retries: set[str] = set()
                 for attempt in range(2):
                     while True:
-                        if (
-                            session.provider.quota is not None
-                            and self._active_auth is not None
-                            and session.provider.auth_file != self._active_auth
-                        ):
+                        if note := session.provider_run.restart_note(session.provider):
                             session = self._restart(session, workspace, mounts, effective)
-                            message = _with_restart_note(QUOTA_RESTART_NOTE, message)
+                            restart_note = note
                         session.last_provider_error = None
                         self._command(
-                            session, {"type": "prompt", "message": message}, effective, settle=True
+                            session, {"type": "prompt", "message": (restart_note or "") + prompt},
+                            effective, settle=True,
                         )
-                        quota = (
-                            session.provider.quota(session.last_provider_error)
-                            if session.provider.quota is not None and session.last_provider_error
-                            else None
-                        )
-                        if quota is not None:
-                            quota_retried = True
-                            self._quota_recover(session, quota, effective)
-                            session = self._restart(session, workspace, mounts, effective)
-                            message = _with_restart_note(QUOTA_RESTART_NOTE, message)
-                            continue
-                        if quota_retried and not session.last_provider_error:
-                            emit(
-                                self.root.parent,
-                                "provider_quota",
-                                role=role,
-                                instance=session.private.name,
-                                instance_id=session.handle.context.instance_id,
-                                experiment=self._experiment(session),
-                                action="resume",
-                                account=session.provider.auth_file.parent.name
-                                if session.provider.auth_file
-                                else "",
-                            )
-                            quota_retried = False
-                        refresh = session.provider.refresh
-                        if (
-                            refresh is None
-                            or not session.last_provider_error
-                            or not refresh.matches(session.last_provider_error)
-                        ):
-                            break
                         fields = {
                             "role": role,
                             "instance": session.private.name,
                             "instance_id": session.handle.context.instance_id,
-                            "experiment": request.get(
-                                "number",
-                                request.get(
-                                    "experiment", request.get("selection", {}).get("number")
-                                ),
-                            ),
+                            "experiment": session.experiment,
                         }
-                        if provider_retried:
-                            emit(
-                                self.root.parent,
-                                "provider_auth_refresh",
-                                **fields,
-                                result="retry_exhausted",
-                            )
-                            raise AgentError(refresh.failure_message)
                         try:
-                            changed = refresh.reload(effective)
-                        except RelayError as error:
-                            emit(
-                                self.root.parent,
-                                "provider_auth_refresh",
-                                **fields,
-                                result="reload_failed",
+                            restart = session.provider_run.after_prompt(
+                                session.provider, session.last_provider_error, effective,
+                                fields, retries,
                             )
-                            raise AgentError(refresh.failure_message) from error
-                        if not changed:
-                            emit(
-                                self.root.parent,
-                                "provider_auth_refresh",
-                                **fields,
-                                result="unchanged",
-                            )
-                            raise AgentError(refresh.failure_message)
+                        except RecoveryError as error:
+                            raise AgentError(str(error)) from error.__cause__
+                        if restart is None:
+                            break
                         try:
                             session = self._restart(session, workspace, mounts, effective)
                         except Exception:
-                            emit(
-                                self.root.parent,
-                                "provider_auth_refresh",
-                                **fields,
-                                result="relaunch_failed",
-                            )
+                            if restart.finished is not None:
+                                restart.finished(None)
                             raise
-                        emit(
-                            self.root.parent,
-                            "provider_auth_refresh",
-                            **fields,
-                            result="restarted",
-                            new_instance_id=session.handle.context.instance_id,
-                        )
-                        message = _with_restart_note(AUTH_RESTART_NOTE, message)
-                        provider_retried = True
+                        if restart.finished is not None:
+                            restart.finished(session.handle.context.instance_id)
+                        restart_note = restart.note
                     try:
                         value = read_response(response)
-                        if role == "worker":
-                            outputs = request.get("task", {}).get("outputs", [])
-                            if outputs:
-                                check_outputs(workspace / "output", tuple(outputs))
-                        missing = [key for key in required if key not in value]
-                        if missing:
-                            raise ValueError(
-                                "Response is missing required fields: " + ", ".join(missing)
-                            )
-                        if role == "planner":
-                            if request.get("mode") == "answer_question":
-                                if (
-                                    not isinstance(value.get("answer"), str)
-                                    or not value["answer"].strip()
-                                ):
-                                    raise ValueError("Planner must write a nonempty answer")
-                            else:
-                                if (
-                                    not parse_experiments(
-                                        value,
-                                        request.get("remaining_candidates"),
-                                        submitted={
-                                            item["number"] for item in request.get("history", [])
-                                        },
-                                        allow_empty=bool(pending_workers),
-                                    )
-                                    and value["stop"]
-                                    and not pending_workers
-                                    and "history" in request
-                                ):
-                                    selected_result(
-                                        value, request.get("baseline"), request.get("history", [])
-                                    )
-                        elif role == "worker":
-                            validate_worker_response(value)
-                        else:
-                            validate_review(value, finish=role == "finish_reviewer")
+                        validate(value)
                     except (OSError, ValueError, RelayError) as error:
                         if attempt:
                             raise AgentError(
@@ -1592,39 +1175,19 @@ class PiAgents:
                                     else ""
                                 )
                             ) from error
-                        assignment = (
-                            f"planner answer to experiment {request['experiment']}'s worker"
-                            if request.get("mode") == "answer_question"
-                            else role
-                        )
                         emit(
                             self.root.parent,
                             "format_correction",
                             role=role,
                             instance=session.private.name,
-                            experiment=request.get("number"),
+                            # This event has always identified only worker/result-review turns.
+                            experiment=(
+                                experiment if role in {"worker", "experiment_reviewer"} else None
+                            ),
                             issue=str(error),
                         )
-                        planning = role == "planner" and request.get("mode") != "answer_question"
-                        outputs = (
-                            ". "
-                            if planning or role == "experiment_reviewer"
-                            else " and complete any missing task outputs. "
-                        )
-                        boundary = (
-                            "You may submit experiments in your corrected planning response."
-                            if planning
-                            else "Do not start a new experiment or repeat the full review."
-                        )
-                        message = (
-                            "FORMAT/OUTPUT CORRECTION ONLY for your current "
-                            f"{assignment} assignment. "
-                            f"Issue: {error}. Write or update {request['response_path']} "
-                            "with required "
-                            f"fields {json.dumps(required)}{outputs}"
-                            "Preserve existing valid conclusions and completed work; fix only this "
-                            f"reported issue. {boundary}"
-                        )
+                        restart_note = None
+                        prompt = correction(error, required)
                         continue
                     session.interrupted = False
                     if role == "planner" and request.get("mode") != "answer_question":
@@ -1642,22 +1205,14 @@ class PiAgents:
                 raise
         finally:
             try:
-                if type(experiment) is int:
-                    self.cancel_gpu_experiment(
-                        experiment,
+                if self.gpu is not None and type(worker_experiment) is int:
+                    self.gpu.cancel_experiment(
+                        worker_experiment,
                         "worker submitted result" if worker_submitted else "worker stopped",
                     )
             finally:
                 if not scoped:
                     self._release(reservation)
-
-    def cancel_gpu_experiment(self, experiment: int, reason: str) -> None:
-        if self.gpu is not None:
-            self.gpu.cancel_experiment(experiment, reason)
-
-    def restore_gpu(self, source: Path) -> None:
-        if self.gpu is not None:
-            self.gpu.restore(source)
 
     def close(self) -> None:
         with self._condition:
@@ -1665,6 +1220,7 @@ class PiAgents:
             self._condition.notify_all()
         errors = []
         gpu_error = None
+        # Stop GPU jobs before waiting for active workers to release their reservations.
         if self.gpu is not None:
             try:
                 self.gpu.close()
@@ -1686,12 +1242,6 @@ class PiAgents:
                     self._condition.wait(0.01)
                 elif errors:
                     break
-        if self._guard is not None:
-            self._guard.stop()
-            self._memory_events()
-            self._guard = None
-        if self._evaluator is not None:
-            self._evaluator.memory_poll = lambda: None
         self.gpu_shutdown_pending = gpu_error is not None and not errors
         if errors:
             raise AgentError("Failed to close a role sandbox") from errors[0]

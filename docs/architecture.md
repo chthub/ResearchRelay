@@ -115,6 +115,8 @@ workers only. The Pi extension appends a tool request; the host answers the pend
 call through a native command, outside model accounting. Admission creates a record
 and returns a job ID; a run-wide background manager submits and tracks the job through
 `GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
+Run assembly creates the manager and shares it with the engine and role runner.
+The engine uses it directly when restoring GPU jobs and reusing saved worker responses.
 The `BACKENDS` registry in `harness/gpu_backends.py` selects a backend for validation and
 execution. Slurm submits one single-node job per request and groups jobs with known IDs into one
 status query no more often than every 15 s. If `sbatch` returns neither a job ID nor a
@@ -258,8 +260,11 @@ experiment's worker and reviewer keep their own sessions across repair rounds. E
 only its own directory from `sessions/worker_reviewerN-worker/` or
 `sessions/worker_reviewerN-reviewer/` at `/pi/shared-sessions`. Resume copies the sessions
 into the new run except for experiments restarting with empty workspaces (`resume.Resume.copy_to`).
-A response with missing or invalid fields or missing files gets one format correction in the same
-session, separate from formal repairs.
+The engine supplies the role message, required fields, response validator, and experiment
+number for each turn. The runner renders the message with the live session facts and gives
+a response with missing or invalid fields or missing files one format correction in the
+same session, separate from formal repairs. The evaluator also receives the experiment
+number explicitly; the supplied baseline is experiment 0.
 
 The `harness-accounting` Pi extension also rewrites the generic Pi system-prompt preamble
 for research roles, through a request hook. The rewrite is deterministic and leaves Pi's
@@ -295,7 +300,9 @@ installation and global configuration untouched.
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a
   fixed steering message; a stopped evaluation returns invalid with the reason. Guard
   events and feedback name the executable and, when identifiable, the script, using only
-  their base names and no other arguments. The guard can be turned off with `memory_guard: false`.
+  their base names and no other arguments. Run assembly creates one guard; each runner
+  watches its own sandbox leaders and supplies its own event callback. The guard can be
+  turned off with `memory_guard: false`.
 
 ## Long unattended runs
 
@@ -303,8 +310,9 @@ installation and global configuration untouched.
   exponential back-off from 10 s capped at 15 minutes (about 96 minutes in total), enough to
   ride out network outages (`agents.py`, the `retry` settings). Each attempt counts against
   `model_calls`.
-- **Quota exhaustion**: providers with switchable accounts list them as `auth_file` +
-  `auth_fallbacks`. On a usage-limit error the run switches to the next account and resends
+- **Quota exhaustion** (`providers/codex.py`): Codex lists accounts as `auth_file` +
+  `auth_fallbacks`. Its run-scoped recovery policy owns account selection and cooldowns,
+  records recovery events, and asks the role runner to restart with a note when needed. On a usage-limit error the run switches to the next account and resends
   the same request in the same native session. When every account is exhausted, the
   affected roles wait for the reset time or retry every 15 minutes if no reset time is known.
   Waiting counts against the wall-clock budget. Events record the account directory name only.
@@ -343,7 +351,8 @@ installation and global configuration untouched.
   Otherwise the worker continues from a nonempty native session file, or restarts with an empty
   workspace. Resumed roles get an interruption message before their normal pending notification. Batch mode uses the saved planner notification count; rolling mode
   keeps queued work and acknowledged experiment IDs. Time extensions are recorded
-  cumulatively in `state.json`.
+  cumulatively in `state.json`. The engine restores the checkpoint next to where it
+  writes state; the resume loader validates the source and copies the retained files.
 
 ## Relay across runs
 

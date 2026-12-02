@@ -7,7 +7,8 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar, Protocol
+from threading import Condition
+from typing import ClassVar
 
 from ..common import RelayError, load_json, write_json
 
@@ -69,48 +70,63 @@ def snapshot_catalog_model(
     }
 
 
-@dataclass(frozen=True)
-class ProviderQuota:
-    reset_seconds: float | None = None
-
-
-class ProviderRefresh(Protocol):
-    """A provider decides which failures and host-side resources are reloadable."""
-
-    failure_message: str
-
-    def matches(self, error: str) -> bool: ...
-
-    def reload(self, deadline: float) -> bool: ...
-
-
 @dataclass
 class ProviderResources:
-    """What one role instance received; the role runner uses only these fields.
-
-    ``quota``, ``auth_file`` and ``covers`` are set together by providers with switchable
-    billing accounts: ``covers(auth_file, deadline, config, on_refresh)`` says whether that
-    account can serve the run until ``deadline``.
-    """
+    """Sockets and opaque provider state for one role instance."""
 
     proxy_socket: Path | None = None
     model_socket: Path | None = None
-    refresh: ProviderRefresh | None = field(default=None, repr=False)
-    quota: Callable[[str], ProviderQuota | None] | None = field(default=None, repr=False)
-    auth_file: Path | None = field(default=None, repr=False)
-    covers: Callable[[Path, float, dict, Callable[[str, bool], None]], bool] | None = field(
-        default=None, repr=False
-    )
+    recovery: object | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class Restart:
+    note: str
+    # Called with the new instance ID, or None if relaunch failed.
+    finished: Callable[[str | None], None] | None = None
+
+
+class RecoveryError(RelayError):
+    """The role cannot recover from the provider failure."""
+
+
+class ProviderRun:
+    """Optional recovery policy shared across launches of this provider in one run."""
+
+    def configure(self, config: dict) -> None:
+        """Apply the run's current provider settings to a launch's effective config."""
+
+    def restart_note(self, resources: ProviderResources) -> str | None:
+        """Return a note if this instance has become stale before a prompt."""
+        return None
+
+    def after_prompt(
+        self, resources: ProviderResources, error: str | None, deadline: float,
+        fields: dict, retries: set[str],
+    ) -> Restart | None:
+        """Handle provider failures, including any waits, then request a restart or finish."""
+        return None
+
+    def quota_stats(self) -> dict:
+        return {}
+
+    def token_refreshed(self, account: str, success: bool) -> None:
+        """Record a host-side refresh performed during provider acquisition."""
 
 
 class Provider:
-    """One model provider. Core code looks a provider up by name and uses only this class.
-
-    accounts: runtime ``auth_file``/``auth_fallbacks`` name switchable billing accounts.
-    """
+    """One model provider. Core code looks a provider up by name and uses only this class."""
 
     name: ClassVar[str]
-    accounts: ClassVar[bool] = False
+
+    def start_run(
+        self, config: dict, runtime_env: Path, node_modules: Path,
+        condition: Condition, closed: Callable[[], bool], record: Callable[..., None],
+    ) -> ProviderRun:
+        return ProviderRun()
+
+    def normalize_role_paths(self, config: dict, absolute: Callable[[str], Path]) -> None:
+        """Normalize provider-owned paths in the raw runtime config."""
 
     def validate_role(self, role: str, config: dict) -> None:
         """Validate the effective role config offline, without credentials or model calls."""

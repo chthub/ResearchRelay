@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+import sys
 import time
 from collections import defaultdict, deque
 from contextlib import nullcontext
@@ -12,14 +13,18 @@ from pathlib import Path
 
 import pytest
 
-from researchrelay.harness.engine import Harness, Limits
+from researchrelay.harness.engine import Harness
 from researchrelay.harness.evaluator import _ExecutionFailure
-from researchrelay.harness.task import Evaluation, Task
+from researchrelay.harness.task import Evaluation, Limits, Task
 
 EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
 
 
 class ScriptedAgents:
+    available_model_calls = sys.maxsize
+    provider_quota: dict = {}
+    gpu_shutdown_pending = False
+
     def __init__(self, answers=(42,), reviews=(), *, selection=None, proposals=()):
         self.answers = iter(answers)
         self.reviews = deque(reviews)
@@ -35,7 +40,7 @@ class ScriptedAgents:
     def begin_worker_batch(self, count, *, rolling=False):
         assert count == 1
 
-    def act(self, role, request, *, inputs, materials, workspace, deadline, on_question=None):
+    def act(self, role, request, *, inputs, materials, workspace, validate, on_question=None, **_):
         self.model_calls += 1
         self.calls[role].append(
             {"request": request, "materials": materials, "workspace": workspace}
@@ -55,17 +60,22 @@ class ScriptedAgents:
         assert str(workspace.parent.parent) not in json.dumps(request)
         if role == "planner":
             if self.proposals:
-                return self.proposals.popleft()
-            if request["remaining_candidates"]:
-                return {
+                response = self.proposals.popleft()
+            elif request["remaining_candidates"]:
+                response = {
                     "stop": False,
                     "experiments": [{"instruction": "Sum the public numbers", "parent": 0}],
                 }
-            accepted = [item["number"] for item in request["history"] if item["accepted"]]
-            number = (
-                self.selection if self.selection is not None else (accepted[-1] if accepted else 0)
-            )
-            return {"stop": True, "experiments": [], "selection": number}
+            else:
+                accepted = [item["number"] for item in request["history"] if item["accepted"]]
+                number = (
+                    self.selection
+                    if self.selection is not None
+                    else (accepted[-1] if accepted else 0)
+                )
+                response = {"stop": True, "experiments": [], "selection": number}
+            validate(response)
+            return response
         if role == "worker":
             assert request["current_candidate"] == request["output_directory"]
             assert request["question_path"] == request["workspace"] + "/question.md"
@@ -97,7 +107,7 @@ class FakeEvaluator:
         self.evaluated = []
         self.contents = []
 
-    def evaluate(self, candidate):
+    def evaluate(self, candidate, *, experiment):
         self.evaluated.append(candidate)
         if self.fail:
             raise RuntimeError("scorer unavailable")
@@ -108,7 +118,7 @@ class FakeEvaluator:
         self.contents.append(number)
         return Evaluation(True, -abs(number - 42), passed=number == 42)
 
-    def deliver(self, candidate, destination) -> dict[str, Path]:
+    def deliver(self, candidate, destination, *, experiment) -> dict[str, Path]:
         destination.mkdir()
         shutil.copyfile(candidate / "answer.txt", destination / "answer.txt")
         return {}
@@ -224,7 +234,7 @@ def test_implementation_recorded_and_sent_to_planner(tmp_path, implementation):
 
 
 @pytest.mark.parametrize("implementation", ["missing", "unknown", None, []])
-def test_engine_rejects_invalid_implementation_from_custom_agents(tmp_path, implementation):
+def test_engine_supplies_implementation_validation_to_custom_agents(tmp_path, implementation):
     class Reviewer(ScriptedAgents):
         def act(self, role, request, **kwargs):
             result = super().act(role, request, **kwargs)
@@ -233,11 +243,12 @@ def test_engine_rejects_invalid_implementation_from_custom_agents(tmp_path, impl
                     result.pop("implementation")
                 else:
                     result["implementation"] = implementation
+                kwargs["validate"](result)
             return result
 
     result, _, _, _ = run(tmp_path, agents=Reviewer())
     assert result["status"] == "interrupted"
-    assert "Reviewer implementation must be one of" in result["error"]["message"]
+    assert "implementation" in result["error"]["message"]
     assert result["history"] == []
 
 
@@ -603,8 +614,8 @@ def test_repair_rescores_changed_declared_outputs(
 
 def test_repair_does_not_reuse_invalid_evaluation(tmp_path):
     class InitiallyInvalid(FakeEvaluator):
-        def evaluate(self, candidate):
-            evaluation = super().evaluate(candidate)
+        def evaluate(self, candidate, *, experiment):
+            evaluation = super().evaluate(candidate, experiment=experiment)
             return Evaluation(False, None) if len(self.evaluated) == 1 else evaluation
 
     result, _, evaluator, root = run(
@@ -691,7 +702,7 @@ def test_final_review_repairs_same_experiment_and_regenerates_once(tmp_path):
             return super().act(role, request, **kwargs)
 
     class InspectDelivery(FakeEvaluator):
-        def deliver(self, candidate, destination):
+        def deliver(self, candidate, destination, *, experiment):
             if destination.name == "1":
                 state = json.loads((destination.parent.parent / "state.json").read_text())
                 assert state["phase"] == "generating_delivery"
@@ -700,7 +711,7 @@ def test_final_review_repairs_same_experiment_and_regenerates_once(tmp_path):
                 assert state["selection"]["accepted"]
                 assert state["selection"]["evaluation"]["score"] == 0
                 assert "evaluation_stale" not in state["selection"]
-            return super().deliver(candidate, destination)
+            return super().deliver(candidate, destination, experiment=experiment)
 
     result, agents, evaluator, root = run(
         tmp_path,
@@ -840,9 +851,9 @@ def test_failed_physical_close_does_not_claim_success(tmp_path):
 
 def test_large_evaluation_details_point_to_shared_file_and_history_keeps_all_experiments(tmp_path):
     class DetailedEvaluator(FakeEvaluator):
-        def evaluate(self, candidate):
+        def evaluate(self, candidate, *, experiment):
             return replace(
-                super().evaluate(candidate),
+                super().evaluate(candidate, experiment=experiment),
                 metrics={"headline": 7, "rows": [{"value": i} for i in range(100)]},
             )
 
@@ -950,7 +961,7 @@ class DeliveryEvaluator(FakeEvaluator):
         self.infrastructure = infrastructure
         self.deliveries = []
 
-    def deliver(self, candidate, destination):
+    def deliver(self, candidate, destination, *, experiment):
         self.deliveries.append(candidate)
         if len(self.deliveries) <= self.failures:
             if self.infrastructure:
@@ -966,7 +977,7 @@ class DeliveryEvaluator(FakeEvaluator):
                     "PRIVATE trailing diagnostics\n"
                 ),
             )
-        return super().deliver(candidate, destination)
+        return super().deliver(candidate, destination, experiment=experiment)
 
 
 @pytest.mark.parametrize("failures", [1, 2])

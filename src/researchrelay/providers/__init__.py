@@ -6,14 +6,13 @@ handling and model snapshot. Register another provider with ``register(MyProvide
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from pathlib import Path
 
 from ..common import RelayError
 from .base import (
     MODEL_FIELDS,
     Provider,
-    ProviderQuota,
-    ProviderRefresh,
     ProviderResources,
 )
 
@@ -46,6 +45,11 @@ def harness_provider(role: str, config: dict) -> Provider:
     return provider
 
 
+def normalize_role_paths(config: dict, absolute: Callable[[str], Path]) -> None:
+    for provider in _REGISTRY.values():
+        provider.normalize_role_paths(config, absolute)
+
+
 def names() -> list[str]:
     return sorted(_REGISTRY)
 
@@ -70,8 +74,6 @@ _register_builtins()
 __all__ = [
     "MODEL_FIELDS",
     "Provider",
-    "ProviderQuota",
-    "ProviderRefresh",
     "ProviderResources",
     "find",
     "get",

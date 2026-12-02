@@ -2,17 +2,15 @@
 
 import dataclasses
 import json
-import os
 import signal
-import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from researchrelay import agentbox, memguard
-from researchrelay.harness.agents import PiAgents
+from researchrelay.harness.agents import PiAgents, _Session
 from researchrelay.harness.builtin_audit import audit
 from researchrelay.harness.evaluator import EvaluatorRunner, _MemoryExecution
 
@@ -66,8 +64,11 @@ def test_largest_killable_across_roles_and_evaluator(
     killed = []
     roots = (100, 200, 300)
     guard = memguard.MemoryGuard(
-        lambda: roots, [], proc_root=proc, kill=lambda pid, sig: killed.append((pid, sig))
+        [], proc_root=proc, kill=lambda pid, sig: killed.append((pid, sig))
     )
+    seen = {pid: [] for pid in roots}
+    for leader in roots:
+        guard.watch(leader, seen[leader].append)
     event = guard.check()
     assert event is not None and event["root"] == root and event["pid"] == pid
     assert killed == [(p, signal.SIGKILL) for p in ([302, 303] if root == 300 else [204])]
@@ -75,8 +76,11 @@ def test_largest_killable_across_roles_and_evaluator(
     # The boot process carries Pi's argv and execs into Pi; accounting lives in Pi.
     boot = ("/opt/venv/bin/python", "-I", "/opt/harness/boot.py", "--", *PI)
     assert memguard._infrastructure(boot)
-    roots = ()
-    assert callable(guard.root) and guard.root() == ()
+    for leader in roots:
+        guard.unwatch(leader)
+    guard.dispatch()
+    assert seen == {leader: [event] if leader == root else [] for leader in roots}
+    assert not guard._watches
 
 
 def test_only_infrastructure_is_never_killed(tmp_path, monkeypatch):
@@ -87,9 +91,9 @@ def test_only_infrastructure_is_never_killed(tmp_path, monkeypatch):
         )
     monkeypatch.setattr(memguard, "tightest", lambda _: (95, 100))
     killed = []
-    guard = memguard.MemoryGuard(
-        lambda: (100, 200), [], proc_root=tmp_path, kill=lambda pid, sig: killed.append(pid)
-    )
+    guard = memguard.MemoryGuard([], proc_root=tmp_path, kill=lambda pid, sig: killed.append(pid))
+    for leader in (100, 200):
+        guard.watch(leader, lambda event: None)
     event = guard.check()
     assert event is not None and not event["killed"]
     assert "infrastructure" in event["reason"] and killed == []
@@ -110,7 +114,8 @@ def test_memory_guard_event_only_names_executable_and_script(tmp_path, monkeypat
     fake_proc(tmp_path, 100, 1, 2, ["bwrap"], "101")
     fake_proc(tmp_path, 101, 100, 800, argv)
     monkeypatch.setattr(memguard, "tightest", lambda _: (95, 100))
-    guard = memguard.MemoryGuard(100, [], proc_root=tmp_path, kill=lambda pid, sig: None)
+    guard = memguard.MemoryGuard([], proc_root=tmp_path, kill=lambda pid, sig: None)
+    guard.watch(100, lambda event: None)
     record = guard.check()
     assert record is not None and record["killed"]
     assert record["command"] == label and f"({label})" in memguard.message(record)
@@ -142,12 +147,12 @@ def session(root, role, *, closed=False, send_error=False):
         return object()
 
     instance = f"{role}-{root}"
-    return SimpleNamespace(
+    fake = SimpleNamespace(
         role=role,
         private=Path(instance),
         host=Path("host"),
         disposed=closed,
-        request={"number": root},
+        experiment=root,
         request_delta={},
         request_line=1,
         prompt="role prompt",
@@ -157,20 +162,14 @@ def session(root, role, *, closed=False, send_error=False):
             closure=object() if closed else None,
             send=send,
         ),
-    ), sent
-
-
-def runner_with(tmp_path, events, sessions, evaluator=None):
-    runner = PiAgents.__new__(PiAgents)
-    runner.__dict__.update(
-        root=tmp_path / "agents",
-        _lock=threading.RLock(),
-        _memory_lock=threading.RLock(),
-        _guard=SimpleNamespace(drain=lambda: list(events)),
-        _guard_sessions=sessions,
-        _closed=False,
-        _evaluator=evaluator,
     )
+    return cast(_Session, fake), sent
+
+
+def runner_with(tmp_path):
+    runner = PiAgents.__new__(PiAgents)
+    runner.root = tmp_path / "agents"
+    runner._closed = False
     return runner
 
 
@@ -185,10 +184,9 @@ def records(tmp_path, kind):
 def test_only_affected_live_role_is_steered_and_host_message_recorded(tmp_path):
     worker, sent = session(200, "worker")
     reviewer, other = session(100, "experiment_reviewer")
-    runner = runner_with(
-        tmp_path, [event(200), event(100, killed=False)], {200: worker, 100: reviewer}
-    )
-    runner._memory_events()
+    runner = runner_with(tmp_path)
+    runner._memory_event(worker, event(200))
+    runner._memory_event(reviewer, event(100, killed=False))
     assert other == []
     assert sent == [
         {"type": "prompt", "streamingBehavior": "steer", "message": memguard.message(event(200))}
@@ -208,23 +206,18 @@ def test_only_affected_live_role_is_steered_and_host_message_recorded(tmp_path):
 @pytest.mark.parametrize("state", ["closed", "closing", "send_error"])
 def test_ended_or_unsendable_role_only_records(tmp_path, state):
     role, sent = session(100, "worker", **({state: True} if state != "closing" else {}))
-    runner = runner_with(tmp_path, [event(100)], {100: role})
+    runner = runner_with(tmp_path)
     runner._closed = state == "closing"
-    runner._memory_events()
+    runner._memory_event(role, event(100))
     assert sent == [] and not records(tmp_path, "memory_guard")[0]["delivered"]
     assert records(tmp_path, "host_message") == []
 
 
 def test_evaluator_event_marks_only_its_execution_and_never_steers(tmp_path):
     evaluator = EvaluatorRunner.__new__(EvaluatorRunner)
-    evaluator.__dict__.update(
-        _lock=threading.Lock(),
-        _guard_executions={300: _MemoryExecution("execution_1", 7, "development", "scoring")},
-    )
-    worker, sent = session(200, "worker")
-    runner = runner_with(tmp_path, [event(300)], {200: worker}, evaluator)
-    runner._memory_events()
-    assert sent == []
+    evaluator.root = tmp_path / "evaluations"
+    execution = _MemoryExecution("execution_1", 7, "development", "scoring")
+    evaluator._memory_event(execution, event(300))
     row = records(tmp_path, "memory_guard")[0]
     assert (row["role"], row["instance"], row["experiment"], row["stage"]) == (
         "evaluator",
@@ -233,35 +226,7 @@ def test_evaluator_event_marks_only_its_execution_and_never_steers(tmp_path):
         "scoring",
     )
     assert not row["delivered"]
-    assert evaluator._guard_executions[300].event == event(300)
-    assert evaluator.memory_event(event(999)) is None
-
-
-@pytest.mark.parametrize("enabled", [True, False])
-def test_unavailable_or_disabled_guard_is_harmless(tmp_path, monkeypatch, capsys, enabled):
-    calls = []
-
-    def unavailable():
-        calls.append(True)
-        raise memguard.GuardUnavailable("test: no numeric memory.max")
-
-    monkeypatch.setattr(memguard, "memory_cgroups", unavailable)
-    runner = PiAgents(
-        tmp_path / "agents",
-        config={"memory_guard": enabled},
-        runtime_env=Path(".venv"),
-        node_modules=Path("node_modules"),
-        cpus=1,
-        deadline=time.monotonic() + 10,
-        max_model_calls=1,
-    )
-    assert runner._guard is None
-    runner._memory_events()
-    runner.close()
-    assert len(calls) == int(enabled)
-    assert capsys.readouterr().err.splitlines() == (
-        ["memory guard off: test: no numeric memory.max"] if enabled else []
-    )
+    assert execution.event == event(300)
 
 
 def test_generic_audit_counts_guard_events(tmp_path):
@@ -380,12 +345,13 @@ def test_memory_guard_threshold_and_debounce(tmp_path, sandbox_procs, monkeypatc
     now = {"t": 0.0}
     killed = []
     guard = memguard.MemoryGuard(
-        100,
         [],
         proc_root=sandbox_procs,
         clock=lambda: now["t"],
         kill=lambda pid, sig: killed.append(pid),
     )
+    events = []
+    guard.watch(100, events.append)
     usage["used"] = 8_900_000_000  # below 90%
     assert guard.check() is None and not killed
     usage["used"] = 9_100_000_000
@@ -400,9 +366,11 @@ def test_memory_guard_threshold_and_debounce(tmp_path, sandbox_procs, monkeypatc
     assert guard.check() is not None and len(killed) == 6
     now["t"] = 3.5
     assert guard.check() is not None and len(killed) == 9  # still over after 2 s
-    assert [e["killed"] for e in guard.drain()] == [True, True, True]
+    guard.dispatch()
+    assert [e["killed"] for e in events] == [True, True, True]
     # Nothing killable: one record per episode, no kills.
-    guard.root = 200
+    guard.unwatch(100)
+    guard.watch(200, events.append)
     now["t"] = 6.0
     event = guard.check()
     assert event is not None and not event["killed"] and len(killed) == 9
@@ -415,5 +383,5 @@ def test_memory_guard_turns_itself_off_without_cgroups(monkeypatch, capsys):
         raise memguard.GuardUnavailable("no cgroup v2 entry")
 
     monkeypatch.setattr(memguard, "memory_cgroups", missing)
-    assert memguard.MemoryGuard.start_for(os.getpid()) is None
+    assert memguard.MemoryGuard.start() is None
     assert "memory guard off" in capsys.readouterr().err
