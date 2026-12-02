@@ -19,7 +19,7 @@ from ..common import RelayError
 from .engine import Harness, Limits
 from .gpu_config import TOOLS as GPU_TOOLS
 from .gpu_config import gpu_plan, validate_gpu
-from .pi_launch import role_config
+from .pi_launch import role_config, skill_mounts, web_search_config
 from .task import Task, read_json, write_json
 
 ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
@@ -75,23 +75,62 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         if not isinstance(config.get(key), str) or not config[key]:
             raise RelayError(f"Runtime config requires {key}")
     providers.harness_provider("default", config)
-    for key in ("snapshot", "runtime_env", "node_modules"):
-        raw = config.get(key)
-        if not isinstance(raw, str) or not raw:
-            raise RelayError(f"Runtime config requires an explicit {key} path")
-        value = Path(raw).expanduser()
-        config[key] = str(
-            (value if value.is_absolute() else path.parent / value).resolve(strict=True)
-        )
-    for role in config.get("roles", {}).values():
-        for key in ("snapshot", "models", "auth_file"):
-            if isinstance(role.get(key), str):
-                value = Path(role[key]).expanduser()
-                role[key] = str(
-                    (value if value.is_absolute() else path.parent / value).resolve(
-                        strict=key != "auth_file"
-                    )
-                )
+
+    def absolute(raw: str) -> Path:
+        return (path.parent / Path(raw).expanduser()).resolve()
+
+    roles = config.get("roles", {})
+    if not isinstance(roles, dict):
+        raise RelayError(f"{path}: roles must be an object")
+    for name, override in roles.items():
+        if name not in ROLES:
+            raise RelayError(f"{path}: unknown role roles.{name}")
+        if not isinstance(override, dict):
+            raise RelayError(f"{path}: roles.{name} must be an object")
+
+    for name, settings in [(None, config), *roles.items()]:
+        prefix = "" if name is None else f"roles.{name}."
+        for key in ("snapshot", "models", "runtime_env", "node_modules"):
+            if key not in settings and (name is not None or key == "models"):
+                continue
+            raw = settings.get(key)
+            if not isinstance(raw, str) or not raw:
+                raise RelayError(f"{path}: {prefix}{key} requires an explicit path")
+            target = absolute(raw)
+            settings[key] = str(target)
+            if key == "runtime_env":
+                python = target / "bin/python"
+                if not python.is_file() or not os.access(python, os.X_OK):
+                    raise RelayError(f"{path}: {prefix}{key} requires executable {python}")
+            elif key == "node_modules" and not target.is_dir():
+                raise RelayError(f"{path}: {prefix}{key} requires a directory: {target}")
+        for key in ("default_tools", "skills"):
+            if key not in settings:
+                continue
+            entries = settings[key]
+            if not isinstance(entries, list) or any(
+                not isinstance(v, str) or not v for v in entries
+            ):
+                raise RelayError(f"{path}: {prefix}{key} must be a list of nonempty strings")
+            if key == "skills":
+                settings[key] = [str(absolute(entry)) for entry in entries]
+                try:
+                    skill_mounts(settings)
+                except RelayError as error:
+                    raise RelayError(f"{path}: {prefix}{key}: {error}") from None
+        if (web := settings.get("web_search_config")) is not None:
+            if not isinstance(web, str) or not web:
+                raise RelayError(f"{path}: {prefix}web_search_config must name a keyless config")
+            target = absolute(web)
+            try:
+                web_search_config(target)
+            except (OSError, ValueError):
+                raise RelayError(
+                    f"{path}: {prefix}web_search_config must name a valid keyless config: {target}"
+                ) from None
+            settings["web_search_config"] = str(target)
+        if name is not None and isinstance(settings.get("auth_file"), str):
+            settings["auth_file"] = str(absolute(settings["auth_file"]))
     if "auth_file" in config:
         value = Path(config["auth_file"]).expanduser()
         config["auth_file"] = str((value if value.is_absolute() else path.parent / value).resolve())
@@ -138,9 +177,33 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         raise RelayError("max_workers cannot exceed the total CPU budget")
     if "gpu" in config:
         config["gpu"] = validate_gpu(config["gpu"], path.parent)
+    descriptors: dict[str, dict] = {}
     for role in ROLES:
         effective = role_config(config, role)
-        providers.harness_provider(role, effective).validate_role(role, effective)
+        provider = providers.harness_provider(role, effective)
+        override = roles.get(role, {})
+        key = "snapshot" if "snapshot" in effective else "models"
+        label = f"roles.{role}.{key}" if key in override else key
+        descriptor = effective[key]
+        try:
+            if descriptor not in descriptors:
+                if Path(descriptor).name in {"auth.json", "models-store.json"}:
+                    raise ValueError
+                descriptors[descriptor] = read_json(Path(descriptor))
+            entries = descriptors[descriptor]["providers"][effective["provider"]]["models"]
+            if not isinstance(entries, list) or any(
+                not isinstance(entry, dict) or not isinstance(entry.get("id"), str)
+                for entry in entries
+            ):
+                raise ValueError
+            if sum(entry["id"] == effective["model"] for entry in entries) != 1:
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError):
+            raise RelayError(
+                f"{path}: {label} at {descriptor} must be a valid model descriptor "
+                f"containing {effective['provider']}/{effective['model']}"
+            ) from None
+        provider.validate_role(role, effective)
     return config, limits
 
 

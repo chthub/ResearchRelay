@@ -312,7 +312,10 @@ def restricted_sandbox_command(
             os.close(fd)
             args += ["--bind", str(pi_session_dir.absolute()), "/pi/shared-sessions"]
         if lock_pi_config:
-            for name in ("models.json", "settings.json", "auth.json"):
+            names = ["models.json", "settings.json", "auth.json"]
+            if (home / "web-search.json").is_file():
+                names.append("web-search.json")
+            for name in names:
                 parent = root_fd(home)
                 try:
                     fd = regular_fd(parent, name)
