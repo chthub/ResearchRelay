@@ -226,6 +226,44 @@ def offline_package(tmp_path, monkeypatch):
     return tmp_path, calls
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_freeze_rejects_private_inputs_in_effective_baseline_before_copy(
+    offline_package, monkeypatch, override
+):
+    def copy_tree(*_args):
+        pytest.fail("Freeze tried to copy the baseline before checking private inputs")
+
+    monkeypatch.setattr(package, "copy_tree", copy_tree)
+    root, _ = offline_package
+    baseline = root / ("override" if override else "baseline")
+    baseline.mkdir(exist_ok=True)
+    truth = baseline / "expected.txt"
+    truth.write_text("private truth")
+    path = root / "task.json"
+    value = read_json(path)
+    value["evaluator"]["private_inputs"] = {"expected": str(truth)}
+    write_json(path, value)
+    out = root / "package"
+    args = parser().parse_args(
+        [
+            "freeze",
+            "--task",
+            str(path),
+            "--runtime",
+            str(root / "runtime.json"),
+            "--repo",
+            str(ROOT),
+            "--out",
+            str(out),
+            "--allow-dirty",
+            *(["--baseline", str(baseline)] if override else []),
+        ]
+    )
+    with pytest.raises(RelayError, match="Baseline.*private"):
+        dispatch(args)
+    assert not (out / "task/baseline").exists()
+
+
 @pytest.mark.integration
 def test_freeze_cli_real_shell_startup_and_seal(offline_package):
     root, calls = offline_package

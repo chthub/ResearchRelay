@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..common import RelayError
-from .task import Task, read_json, write_json
+from .task import Task, check_baseline_inputs, read_json, write_json
 
 
 def add_command(commands: argparse._SubParsersAction) -> None:
@@ -343,10 +343,15 @@ def freeze(args: argparse.Namespace) -> dict:
         ["git", "-C", str(repo), "status", "--porcelain"]
     ):
         raise RelayError("Worktree has uncommitted/untracked changes; use --allow-dirty explicitly")
+    task = absolute_task(task_path)
+    baseline = args.baseline or (Path(task["baseline"]) if task.get("baseline") else None)
+    original = baseline.resolve(strict=True) if baseline is not None else None
+    if original is not None:
+        private_inputs = task["evaluator"].get("private_inputs", {})
+        check_baseline_inputs(original, tuple(Path(path) for path in private_inputs.values()))
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
     templates = args.template_dir or Path(__file__).resolve().parents[3] / "examples/slurm"
     template = read_json(templates / "template.json")
-    task = absolute_task(task_path)
     if reuse:
         task = relocate(task, reuse, out)
     assert isinstance(task, dict)
@@ -362,11 +367,7 @@ def freeze(args: argparse.Namespace) -> dict:
                 if archived.exists():
                     mapping[key] = str(archived)
     (out / "task").mkdir()
-    baseline = args.baseline or (
-        Path(absolute_task(task_path)["baseline"]) if task.get("baseline") else None
-    )
-    if baseline:
-        original = baseline.resolve(strict=True)
+    if original is not None:
         copy_tree(original, out / "task/baseline")
         task["baseline"] = str(out / "task/baseline")
         # Inputs naming the same baseline directory must not keep a temporary prepare path.

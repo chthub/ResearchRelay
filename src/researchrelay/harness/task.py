@@ -73,6 +73,14 @@ def _files(value: Any, base: Path) -> dict[str, Path]:
     return result
 
 
+def check_baseline_inputs(baseline: Path, private_inputs: Collection[Path]) -> None:
+    if any(
+        baseline.is_relative_to(private) or private.is_relative_to(baseline)
+        for private in private_inputs
+    ):
+        raise RelayError("Baseline must not overlap private evaluator inputs")
+
+
 def _command(value: Any) -> tuple[str, ...]:
     if (
         not isinstance(value, list)
@@ -241,6 +249,13 @@ class Task:
         )
         if delivery_outputs and evaluator.finalize is None:
             raise RelayError("Separate delivery outputs require a finalize command")
+        baseline = (
+            _files({"baseline": value["baseline"]}, base)["baseline"]
+            if value.get("baseline")
+            else None
+        )
+        if baseline is not None:
+            check_baseline_inputs(baseline, private_inputs.values())
         return cls(
             name,
             instructions,
@@ -248,9 +263,7 @@ class Task:
             outputs,
             evaluator,
             delivery_outputs,
-            _files({"baseline": value["baseline"]}, base)["baseline"]
-            if value.get("baseline")
-            else None,
+            baseline,
             role_instructions,
             documentation_files,
             base,

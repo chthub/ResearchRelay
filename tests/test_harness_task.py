@@ -53,17 +53,21 @@ def test_parent_is_required_and_cannot_reference_another_entry_in_the_batch():
     with pytest.raises(RelayError, match="parent must be an integer"):
         parse_experiments({"stop": False, "experiments": [{"instruction": "Sum"}]})
     with pytest.raises(RelayError, match="parent must be an integer"):
-        parse_experiments({"stop": False, "experiments": [
-            {"instruction": "First", "parent": 0}, {"instruction": "Second", "parent": 1}
-        ]})
+        parse_experiments(
+            {
+                "stop": False,
+                "experiments": [
+                    {"instruction": "First", "parent": 0},
+                    {"instruction": "Second", "parent": 1},
+                ],
+            }
+        )
 
 
 @pytest.mark.parametrize("parent", [0, 2, 4])
 def test_parent_accepts_exact_submitted_numbers(parent):
     item = {"instruction": "Sum", "parent": parent}
-    assert parse_experiments(
-        {"stop": False, "experiments": [item]}, submitted={2, 4}
-    ) == [item]
+    assert parse_experiments({"stop": False, "experiments": [item]}, submitted={2, 4}) == [item]
 
 
 def test_example_has_only_public_paths_in_agent_context():
@@ -170,6 +174,22 @@ def test_unknown_domain_fields_do_not_silently_change_the_workflow(tmp_path):
 def test_public_directory_cannot_expose_private_truth(tmp_path):
     with pytest.raises(RelayError, match="private"):
         Task.load(task_file(tmp_path, inputs={"all": str(EXAMPLE.parent)}))
+
+
+@pytest.mark.parametrize("private_is_directory", [False, True])
+def test_baseline_cannot_overlap_private_inputs(tmp_path, private_is_directory):
+    directory = tmp_path / "bundle"
+    baseline = directory / "baseline" if private_is_directory else directory
+    baseline.mkdir(parents=True)
+    truth = directory if private_is_directory else directory / "expected.txt"
+    if not private_is_directory:
+        truth.write_text("private truth")
+    path = task_file(tmp_path, baseline=str(baseline))
+    value = json.loads(path.read_text())
+    value["evaluator"]["private_inputs"] = {"expected": str(truth)}
+    path.write_text(json.dumps(value))
+    with pytest.raises(RelayError, match="Baseline.*private"):
+        Task.load(path)
 
 
 def test_program_contract_only_gives_worker_public_program_io(tmp_path):
