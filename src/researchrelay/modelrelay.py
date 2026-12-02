@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import socketserver
 import threading
 import time
@@ -63,6 +64,13 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = NETWORK_CONNECT_SECONDS
 
+    def handle(self) -> None:
+        self.server.track(self.connection)
+        try:
+            super().handle()
+        finally:
+            self.server.untrack(self.connection)
+
     def log_message(self, format: str, *args) -> None:
         # BaseHTTPRequestHandler would log the request target and parsing errors.
         pass
@@ -94,7 +102,7 @@ class _Handler(BaseHTTPRequestHandler):
             "bytes_down": 0,
         }
         responded = False
-        upstream = None
+        upstream = peer = None
         spend = relay.spend
         usage = None
         try:
@@ -162,9 +170,12 @@ class _Handler(BaseHTTPRequestHandler):
             upstream.putheader(relay.credential_header, credential)
             upstream.putheader("Content-Length", str(remaining))
             upstream.connect()
-            # Limit TCP/TLS setup, then let Pi and the role deadline bound the stream.
-            assert upstream.sock is not None
-            upstream.sock.settimeout(None)
+            # Keep the socket even if getresponse() hands ownership to HTTPResponse.
+            peer = upstream.sock
+            assert peer is not None
+            relay.track(peer)
+            # Limit TCP/TLS setup; relay shutdown bounds the stream's lifetime.
+            peer.settimeout(None)
             if spend is not None:
                 usage = spend.observe()
             upstream.endheaders()
@@ -224,6 +235,8 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             if upstream is not None:
                 upstream.close()
+            if peer is not None:
+                relay.untrack(peer)
             if usage is not None and not usage.finish(complete=False):
                 entry["spend_error"] = "ledger_write_failed"
             entry["seconds"] = round(time.monotonic() - started, 3)
@@ -233,8 +246,6 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class ModelRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-
     def __init__(
         self,
         socket_path: Path,
@@ -256,6 +267,9 @@ class ModelRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.credential = credential
         self.credential_header = credential_header
         self.spend = spend
+        self._peers: set[socket.socket] = set()
+        self._peer_lock = threading.Lock()
+        self._closing = False
         super().__init__(str(socket_path), _Handler)
         socket_path.chmod(0o600)
 
@@ -263,6 +277,27 @@ class ModelRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         if self.scheme == "http":
             return http.client.HTTPConnection(self.host, self.port, timeout=NETWORK_CONNECT_SECONDS)
         return http.client.HTTPSConnection(self.host, timeout=NETWORK_CONNECT_SECONDS)
+
+    def track(self, peer: socket.socket) -> None:
+        with self._peer_lock:
+            if self._closing:
+                raise ConnectionAbortedError
+            self._peers.add(peer)
+
+    def untrack(self, peer: socket.socket) -> None:
+        with self._peer_lock:
+            self._peers.discard(peer)
+
+    def server_close(self) -> None:
+        with self._peer_lock:
+            self._closing = True
+            for peer in self._peers:
+                try:
+                    # Interrupt the underlying socket without mutating TLS state.
+                    socket.socket.shutdown(peer, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        super().server_close()  # joins the request threads
 
     def handle_error(self, request, client_address) -> None:
         # Never print exceptions from a request thread that handles real credentials.

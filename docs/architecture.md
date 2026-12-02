@@ -237,7 +237,8 @@ installation and global configuration untouched.
   `network_allowlist` restricts the proxy's destinations. The proxy and credential relay
   share the role's `logs/network.jsonl`. Plain HTTP proxy URLs contain only the scheme,
   host, port and path. Model relay records include upstream host, time and body byte
-  counts, without headers or payloads.
+  counts, without headers or payloads. Role teardown shuts down active model connections
+  and waits for relay request threads to exit; streams have no separate idle timeout.
 - **Credentials**: All built-in providers keep credentials on the host. Pi gets placeholders
   in its private `/pi` config, outside the shared `/work` tree. The relay inserts the real
   credential when forwarding each request: `Authorization` with a Bearer token for Codex,
