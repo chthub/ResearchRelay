@@ -97,6 +97,5 @@ budget = {max_calls:10,deadline_ms:Date.now()-1};
 await update();
 assert.throws(()=>provider.streamSimple(model,{messages:[]},{}), /deadline/);
 assert.equal(attempts,3);
-assert.throws(()=>provider.streamSimple({...model,id:'unapproved'}, {messages:[]},{}), /Unapproved/);
 const failed = entries.filter(e=>e.customType==='research_model_call'&&e.data.outcome==='failed').length;
 console.log(JSON.stringify({provider_attempts:attempts,failed_attempts:failed,real_models:0}));

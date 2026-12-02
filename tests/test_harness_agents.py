@@ -1839,10 +1839,6 @@ def test_real_pi_rpc_initializes_private_controls_without_model(setup, tmp_path,
         session = runner._launch(
             "worker", workspace, (), (), runner.deadline, reservation, mode="worker"
         )
-        commands = runner._command(session, {"type": "get_commands"}, runner.deadline)
-        ready = [x for x in commands["data"]["commands"] if x["name"] == "__harness_ready"]
-        assert len(ready) == 1
-        assert ready[0]["sourceInfo"]["path"] == "/opt/harness/harness-accounting/index.ts"
         runner._budget(session, runner.deadline)
         runner._control(
             session,

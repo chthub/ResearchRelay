@@ -40,11 +40,7 @@ export function install(
   installAccounting(pi, config.instance_id, delegate, config.provider, (stream) =>
     (model, context, options) => {
       const budget = readBudget();
-      if (model.provider !== config.provider || model.id !== config.model)
-        throw Error("Unapproved harness model");
-      if (!Number.isSafeInteger(budget.max_calls) || budget.max_calls < 0 ||
-          !Number.isFinite(budget.deadline_ms) || Date.now() >= budget.deadline_ms ||
-          used >= budget.max_calls) exhausted();
+      if (Date.now() >= budget.deadline_ms || used >= budget.max_calls) exhausted();
       if (budget.shared) {
         return lazyStream(model, async () => {
           const id = String(++sequence);

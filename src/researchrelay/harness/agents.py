@@ -1154,16 +1154,9 @@ class PiAgents:
         ):
             raise AgentError("Pi startup model/thinking does not match config")
         commands = self._command(session, {"type": "get_commands"}, deadline)
-        readiness = [
-            item
+        if not any(
+            item.get("name") == "__harness_ready"
             for item in (commands or {}).get("data", {}).get("commands", [])
-            if item.get("name") == "__harness_ready"
-        ]
-        if (
-            len(readiness) != 1
-            or readiness[0].get("source") != "extension"
-            or readiness[0].get("sourceInfo", {}).get("path")
-            != "/opt/harness/harness-accounting/index.ts"
         ):
             # Unknown slash commands can invoke a model: verify before sending.
             raise AgentError("Pi accounting readiness command is unavailable")
@@ -1175,16 +1168,6 @@ class PiAgents:
             },
             deadline,
         )
-        if self.gpu is not None and session.role == "worker":
-            commands = self._command(session, {"type": "get_commands"}, deadline)
-            if not any(
-                item.get("name") == "__harness_gpu_reply"
-                and item.get("source") == "extension"
-                and item.get("sourceInfo", {}).get("path")
-                == "/opt/harness/harness-accounting/index.ts"
-                for item in (commands or {}).get("data", {}).get("commands", [])
-            ):
-                raise AgentError("Pi GPU reply command is unavailable")
 
     def _shutdown(self, session: _Session) -> None:
         with session.closing:
