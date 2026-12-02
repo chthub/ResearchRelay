@@ -33,7 +33,7 @@ flowchart LR
     G -- "generated outputs" --> S[Scoring sandbox<br/>locked evaluator + private truth]
     S -- "evaluation.json" --> R[Experiment reviewer]
     R -- "revise" --> W
-    R -- "accept / reject + implementation status" --> P
+    R -- "verdict + implementation status" --> P
     P -- "stop + selection" --> D[Delivery<br/>finalize on delivery inputs]
     D --> F[Finish reviewer]
     F -- "revise once" --> W
@@ -61,7 +61,8 @@ flowchart LR
      can submit new experiments into free slots or return an empty list while work is pending.
 3. **Review.** The experiment reviewer must return `verdict`, `feedback` and `implementation`
    (`as_planned | deviated | incomplete | error`; `task.RESPONSE_FIELDS`,
-   `task.IMPLEMENTATION_STATES`). A revise verdict reopens the *same* worker session with the
+   `task.IMPLEMENTATION_STATES`). The host accepts an experiment when its evaluation is valid
+   and the verdict is `approve`. A `revise` verdict reopens the worker session with the
    review, the evaluation path and a "repair in place, keep the hypothesis" instruction.
    `max_worker_retries` (default 1) bounds formal repairs. After a repair, the output files are
    compared by relative path and SHA-256. Declared outputs always count; other files matching
@@ -74,11 +75,11 @@ flowchart LR
    early stop leaves already admitted experiments in place. After they finish, the planner
    receives the remaining results and makes a new decision; a selection only takes effect
    with no experiment running or queued.
-5. **Deliver and finish review.** The selected candidate is run once more on the
-   delivery inputs (`evaluator.finalize`). The finish reviewer sees the candidate, the delivery
-   and the generation request. It returns `verdict`, `feedback` and `goal_met`. It may send the
-   candidate back for one implementation repair. Only an approved delivery is published,
-   with an atomic directory rename to `delivery/`.
+5. **Deliver and finish review.** The host runs `evaluator.finalize` on the delivery inputs
+   when configured; otherwise, it copies the declared outputs. The finish reviewer sees the
+   candidate, delivery, execution facts and, for generated output, the generation request.
+   It returns `verdict`, `feedback` and `goal_met` and may request an implementation repair.
+   Only an approved delivery is published, with an atomic directory rename to `delivery/`.
 
 The budgets are run-wide: wall-clock seconds, experiment count (`candidates`; repairs and
 clarifications reuse the experiment's slot) and model calls. In batch mode, concurrent
@@ -348,9 +349,12 @@ material. The task layer carries progress forward between runs. In the VEC bundl
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
   and validation logs. Evaluator code outside the export is copied into the task directory.
-  External inputs can remain path references. Freeze never submits a job or copies provider
-  credentials from host account files. Keep credentials and private answers out of tracked
-  source: the Git export is an exact copy.
+  External inputs can remain path references. Small Markdown and JSON files under public input
+  directories are archived by declared input name, skipping symlinks and avoiding a separate copy
+  of nested inputs. Use actual paths for declared public inputs; the copied baseline may not
+  contain symlinks. Freeze never submits a job or copies provider credentials from host account
+  files. Keep credentials and private answers out of tracked source: the Git export is an exact
+  copy.
 
 ## Events, accounting and audit
 
@@ -366,8 +370,10 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   write, reasoning), cost and the runtime's price table. `harness audit` sums them per role,
   experiment and model, using the responding model and its prices when a fallback is
   recorded. Cache hit rate is `cacheRead / (input + cacheRead + cacheWrite)` over measured
-  requests; missing usage is reported as unknown, never as zero. Costs are API-
-  equivalent list prices, which subscription accounts do not actually pay.
+  requests. When no usage was recorded for a group, the dashboard shows unknown token totals;
+  the offline audit prints zeros with zero usage records. Use the usage-record count to distinguish
+  missing measurements from measured zeros. Costs are API-equivalent list prices, which
+  subscription accounts do not actually pay.
 - <a id="offline-audit"></a>**Offline audit** (`harness/audit.py`, `harness/plugins/generic.py`):
   `python -m researchrelay.harness audit --run RUN [--plugin FILE ...]` writes a new
   timestamped report directory and never runs candidates, scorers or models. It reads
