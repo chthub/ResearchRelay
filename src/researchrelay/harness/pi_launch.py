@@ -31,13 +31,12 @@ def _extension_mounts(config: dict) -> list[tuple[Path, str, str]]:
     return mounts
 
 
-def install_pi_home_extras(run: Path, config: dict) -> None:
+def install_pi_home_extras(pi_home: Path, agent_home: Path, config: dict) -> None:
     """Per-role copies of the web-search config and a writable LSP root over read-only servers."""
     for host, _, load in _extension_mounts(config):
         if not host.is_dir():
             raise RelayError(f"Extension directory missing: {host}")
-    agent_home = run / "work/home/.pi/agent"
-    agent_home.mkdir(parents=True)
+    agent_home.mkdir(parents=True, exist_ok=True)
     if config["web_search_config"]:
         web = load_json(Path(config["web_search_config"]).expanduser())
         if config["network"] == "logged_proxy":
@@ -45,16 +44,17 @@ def install_pi_home_extras(run: Path, config: dict) -> None:
             # it resolve names (it only connects to public addresses).
             web["proxy"] = PROXY_URL
             web["ssrf"] = {**web.get("ssrf", {}), "trustEnvProxy": True}
-        for target in (run / "pi-home/web-search.json", agent_home / "web-search.json"):
-            write_json(target, web)
+        for target in (pi_home / "web-search.json", agent_home / "web-search.json"):
+            write_json(target, web, exclusive=False)
     if config["lsp_dir"]:
         lsp = Path(config["lsp_dir"]).expanduser().resolve()
         local = agent_home / "lsp"
         for folder in ("logs", "pids", "cache", "registry"):
-            (local / folder).mkdir(parents=True)
+            (local / folder).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(lsp / "lsp.lock.json", local / "lsp.lock.json")
         # bin/ holds absolute symlinks into lsp/packages, mounted read-only at its host path.
-        shutil.copytree(lsp / "bin", local / "bin", symlinks=True)
+        if not (local / "bin").exists():
+            shutil.copytree(lsp / "bin", local / "bin", symlinks=True)
 
 
 def _skill_mounts(config: dict) -> list[tuple[Path, str]]:

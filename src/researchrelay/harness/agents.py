@@ -805,16 +805,8 @@ class PiAgents:
         writable = home if reviewer else workspace
         if reviewer:
             (writable / "home").mkdir(parents=True, exist_ok=True)
-        # Writes only this role's optional web/LSP home state.
         if config["web_search_config"] or config["lsp_dir"]:
-            if not (private / "work").exists():
-                (private / "work").symlink_to(writable, target_is_directory=True)
-            agent_home = writable / "home/.pi/agent"
-            if not agent_home.exists():
-                install_pi_home_extras(private, config)
-            elif config["web_search_config"]:
-                # Restore Pi's copy when reopening a role with an existing agent home.
-                shutil.copyfile(agent_home / "web-search.json", home / "web-search.json")
+            install_pi_home_extras(home, writable / "home/.pi/agent", config)
         _json(
             host / "role.json",
             {

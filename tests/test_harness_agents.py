@@ -904,6 +904,60 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     assert "DESIGN REVIEW" not in message
 
 
+@pytest.mark.parametrize("remove_extra", [False, True], ids=["intact", "incomplete"])
+def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remove_extra):
+    make, released = setup
+    runner = make()
+    shared = tmp_path / "shared"
+    workspaces = {
+        "planner": shared / "planner",
+        "worker": shared / "worker_reviewer1",
+        "experiment_reviewer": shared / "worker_reviewer1",
+        "finish_reviewer": shared / "finish_reviewer",
+    }
+    runner.config["roles"] = {}
+    for role in workspaces:
+        web = tmp_path / f"{role}-web.json"
+        web.write_text(json.dumps({"marker": role}))
+        lsp = tmp_path / f"{role}-lsp"
+        (lsp / "bin").mkdir(parents=True)
+        (lsp / "lsp.lock.json").write_text(role)
+        server = lsp / "server"
+        server.write_text(role)
+        (lsp / "bin/server").symlink_to(server)
+        runner.config["roles"][role] = {"web_search_config": str(web), "lsp_dir": str(lsp)}
+
+    for attempt in range(2):
+        for role, workspace in workspaces.items():
+            reviewer = role == "experiment_reviewer"
+            home = runner.root / "worker_reviewer1-reviewer/pi-home" if reviewer else workspace
+            agent_home = home / "home/.pi/agent"
+            inside = ("/pi/home" if reviewer else f"/work/{workspace.name}/home") + "/.pi/agent"
+            if attempt and remove_extra:
+                (agent_home / "web-search.json").unlink()
+                shutil.rmtree(agent_home / "lsp/bin")
+            reads = act(
+                runner,
+                workspace,
+                role,
+                shared_probe={
+                    "read": [
+                        "/pi/web-search.json",
+                        f"{inside}/web-search.json",
+                        f"{inside}/lsp/lsp.lock.json",
+                        f"{inside}/lsp/bin/server",
+                    ],
+                    "write": [],
+                    "hidden": [],
+                },
+            )["shared_reads"]
+            assert json.loads(reads["/pi/web-search.json"])["marker"] == role
+            assert reads[f"{inside}/web-search.json"] == reads["/pi/web-search.json"]
+            assert reads[f"{inside}/lsp/lsp.lock.json"] == reads[f"{inside}/lsp/bin/server"] == role
+        runner.begin_worker_batch(1)  # Force the next planner turn to reopen Pi too.
+    assert len(released) == 2 * len(workspaces)
+
+
 @pytest.mark.parametrize("fake", ["planner_stop_only_once", "planner_empty_once"])
 def test_incomplete_planner_batch_gets_one_same_session_correction(setup, tmp_path, fake):
     make, _ = setup
