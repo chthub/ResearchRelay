@@ -17,9 +17,10 @@ Usage (dry-run by default; append --write to create a NEW, read-only package)::
 --name defaults to the first METHOD.md heading, slugified; job ID is appended.
 --previous-package overrides the current prepare default (use the historical
 predecessor when reproducing an old package). --legacy-root locates vec-agent.
-Modern generation_end/scoring_end events identify executions automatically;
-legacy runs need --development-execution, never an adjacent-execution guess.
---scoring-execution / --delivery-execution disambiguate archived executions.
+Successful generation_end/scoring_end events identify executions automatically.
+If scoring_end is missing, --scoring-execution supplies the ID explicitly; the tool
+still requires a candidate-linked development generation and an identical saved score result.
+Execution IDs are never inferred from adjacent directories.
 --source-file RELATIVE_PATH includes additional runtime sidecars; Python files
 are discovered recursively, METHOD.md/sources.json are required. Frozen .npz supports
 are copied as opaque bytes; expression/data matrix suffixes remain rejected. No matrix is
@@ -195,8 +196,8 @@ def validate_rows(evaluation: dict, task: str, request: dict, conditions: dict) 
     }
 
 
-def executions(run: Path, source: Path, phase: str, scoring: bool) -> list[Path]:
-    """Only explicit successful host spans establish candidate/execution linkage."""
+def executions(run: Path, source: Path | None, phase: str, scoring: bool) -> list[Path]:
+    """Read successful host spans, optionally for a specific candidate."""
     event_file = run / "events.jsonl"
     found = []
     if event_file.is_file():
@@ -206,7 +207,7 @@ def executions(run: Path, source: Path, phase: str, scoring: bool) -> list[Path]
                 event.get("type") == ("scoring_end" if scoring else "generation_end")
                 and event.get("status") == "ok"
                 and event.get("phase") == phase
-                and event.get("candidate") == str(source)
+                and (source is None or event.get("candidate") == str(source))
                 and event.get("execution")
             ):
                 found.append(run / "evaluations" / event["execution"])
@@ -493,17 +494,30 @@ def plan(args: argparse.Namespace) -> dict:
     )
     conditions = package_conditions(previous, task)
     # Equal scores from other candidates do not identify the segment that did the scoring.
+    # With a missing event, an explicit ID can fill in the score execution only in a
+    # segment with development generation evidence for this candidate.
     evaluated_in = run
     while True:
         evaluated = evaluated_in / source.relative_to(run)
+        matches = executions(evaluated_in, evaluated, "development", True)
+        if args.scoring_execution is not None:
+            explicit = evaluated_in / "evaluations" / f"execution_{args.scoring_execution}"
+            if (
+                explicit in matches
+                or (
+                    (explicit / "work/result.json").is_file()
+                    and explicit not in executions(evaluated_in, None, "development", True)
+                    and executions(evaluated_in, evaluated, "development", False)
+                )
+            ):
+                matches = [explicit]
+            else:
+                matches = []
         matches = [
             path
-            for path in executions(evaluated_in, evaluated, "development", True)
+            for path in matches
             if (path / "work/result.json").is_file()
             and read_json(path / "work/result.json") == evaluation
-            and (
-                args.scoring_execution is None or path.name == f"execution_{args.scoring_execution}"
-            )
         ]
         if matches:
             break

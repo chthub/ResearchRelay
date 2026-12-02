@@ -191,8 +191,29 @@ def test_t2_public_audit_does_not_claim_partial_pairs(tmp_path, problem):
     assert board["compared_rows"] == (0 if problem == "null_score" else 9)
     assert not board["parent_rows_exact"]
     assert not board["fixed_gain"]["complete_pairing"] and board["fixed_gain"]["mean"] is None
-    assert report["unchanged_rows"] == {"equal": 10 + board["equal_rows"], "total": 20}
+    assert report["unchanged_rows"] == {
+        "equal": 10 + board["equal_rows"], "total": 20, "unavailable": 10 - board["compared_rows"],
+    }
     assert row["delivery_related"]["mean"] is None
+
+
+@pytest.mark.parametrize("duplicate_parent", [False, True])
+def test_t2_audit_excludes_conflicting_duplicate_rows_from_headline(tmp_path, duplicate_parent):
+    root, out = tmp_path / "run", tmp_path / "out"
+    out.mkdir()
+    baseline, candidate = score_candidate(0), score_candidate(1)
+    rows = (baseline if duplicate_parent else candidate)["evaluation"]["metrics"]["rows"]
+    original = next(row for row in rows if row["board"] == BOARDS[0])
+    rows.insert(0, {**original, "score": original["score"] + 99})
+    config(root)
+    put(root / "result.json", {"baseline": baseline, "history": [candidate]})
+    report = load("examples/vec/vec_audit.py").audit(root, out)
+    assert report["unchanged_rows"] == {"equal": 19, "total": 20, "unavailable": 1}
+    affected = report["experiments"][0 if duplicate_parent else 1]
+    assert any("Duplicate board/seed" in problem for problem in affected["row_problems"])
+    assert not report["experiments"][1]["boards"][BOARDS[0]]["parent_rows_exact"]
+    assert "19/20" in (out / "report.md").read_text()
+    assert "1 unavailable" in (out / "report.md").read_text()
 
 
 def test_t2_audit_uses_case_weights_in_both_report_views(tmp_path):

@@ -181,7 +181,7 @@ def test_t2_public_entry_multi_board_and_negative_phase_scope(tmp_path):
     assert report["experiments"][1]["changed_boards"] == BOARDS[:2]
     assert report["experiments"][2]["changed_boards"] == [BOARDS[1]]
     assert report["candidate_lineage"]["candidates"][1]["changed_boards"] == BOARDS[:2]
-    assert report["unchanged_rows"] == {"equal": 30, "total": 30}
+    assert report["unchanged_rows"] == {"equal": 30, "total": 30, "unavailable": 0}
 
 
 def test_t2_method_scope_fallback_agrees_with_lineage(tmp_path):
@@ -200,7 +200,7 @@ def test_t2_method_scope_fallback_agrees_with_lineage(tmp_path):
     assert report["experiments"][1]["changed_boards"] == [BOARDS[1]]
     assert report["experiments"][1]["scope_source"] == str(method.relative_to(run))
     assert report["candidate_lineage"]["candidates"][1]["changed_boards"] == [BOARDS[1]]
-    assert report["unchanged_rows"] == {"equal": 20, "total": 20}
+    assert report["unchanged_rows"] == {"equal": 20, "total": 20, "unavailable": 0}
 
 
 @pytest.mark.parametrize("module", ["t1_audit", "t2_audit"])

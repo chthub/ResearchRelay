@@ -21,7 +21,7 @@ def score(request: dict) -> dict:
     truth = column(Path(request["private_inputs"]["answers"]), "y")
     try:
         predicted = column(Path(request["generated"]) / "predictions.csv", "y")
-    except (OSError, KeyError, TypeError, ValueError) as error:
+    except (OSError, KeyError, TypeError, ValueError, csv.Error) as error:
         return invalid(f"predictions.csv must have a numeric column y: {error}")
     if len(predicted) != len(truth):
         return invalid(f"expected {len(truth)} predictions, got {len(predicted)}")

@@ -193,8 +193,6 @@ def evaluate(request: dict) -> dict:
     cases = parameters["cases"]
     if not cases:
         raise ValueError("At least one explicit scoring case is required")
-    if len({case["board"] for case in cases}) != len(cases):
-        raise ValueError("Each scoring case must use a distinct board")
     panel_dir = Path(request["inputs"][parameters["panel_input"]])
     panels = json.loads((panel_dir / "index.json").read_text())
     sampling = parameters["sampling"]
@@ -282,7 +280,7 @@ def evaluate(request: dict) -> dict:
                         raise InvalidPrediction("Generated predictions cannot contain symlinks")
                 try:
                     pred = load(prediction_path, genes, task, prediction=True)
-                except (OSError, KeyError, ValueError) as error:
+                except (OSError, KeyError, TypeError, ValueError) as error:
                     raise InvalidPrediction(str(error)) from error
                 if not panel["min_cells"] <= len(pred[0]) <= panel["max_cells"]:
                     raise InvalidPrediction("Prediction cell count is outside board limits")

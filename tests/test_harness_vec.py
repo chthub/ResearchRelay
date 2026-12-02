@@ -7,8 +7,10 @@ import json
 import os
 import runpy
 import shutil
+import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import anndata as ad
 import numpy as np
@@ -19,7 +21,7 @@ from researchrelay.harness.evaluator import EvaluatorRunner
 from researchrelay.harness.task import Evaluator, Task
 
 EXAMPLE = Path(__file__).parents[1] / "examples/vec"
-RUNTIME = Path(__file__).parents[1] / ".venv"
+RUNTIME = Path(sys.prefix)
 PYTHON = "/opt/venv/bin/python"
 
 
@@ -180,9 +182,8 @@ def test_one_read_per_h5ad_across_repeated_scoring(tmp_path: Path, monkeypatch):
     assert len(calls) == len(set(calls)) == 3
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("issue", ["gene_order", "coordinates", "symlink"])
-def test_invalid_prediction_is_diagnostic(tmp_path: Path, issue: str):
+@pytest.mark.parametrize("issue", ["gene_order", "coordinates", "symlink", "structured_matrix"])
+def test_invalid_prediction_is_diagnostic(tmp_path: Path, issue: str, monkeypatch):
     task, _ = fixture_task(tmp_path, "T2")
     generated = tmp_path / "generated"
     generated.mkdir()
@@ -191,12 +192,16 @@ def test_invalid_prediction_is_diagnostic(tmp_path: Path, issue: str):
         prediction = prediction[:, ::-1].copy()
     elif issue == "coordinates":
         del prediction.obsm["spatial_3D"]
+    elif issue == "structured_matrix":
+        prediction.X = np.zeros(prediction.shape, dtype=[("a", "f4"), ("b", "f4")])
     for filename in task.delivery_outputs:
         if issue == "symlink":
             (generated / filename).symlink_to(tmp_path / "truth.h5ad")
         else:
             prediction.write_h5ad(generated / filename)
     module = runpy.run_path(str(EXAMPLE / "score.py"))
+    panel = SimpleNamespace(score_task2_v2=None)
+    monkeypatch.setattr(module["score_h5ad"], "_load_task_metrics", lambda _: (None, panel))
     result = module["evaluate"](request_for(task, generated))
     assert not result["valid"] and result["score"] is None and result["feedback"]
 
@@ -208,7 +213,10 @@ def test_parallel_scoring_equals_serial_row_for_row(tmp_path: Path, task_name: s
         pytest.skip("Parallel VEC scoring requires at least two schedulable CPUs")
     task, candidate = fixture_task(tmp_path, task_name)
     parameters = task.evaluator.parameters
-    cases = parameters["cases"]
+    cases = [
+        *parameters["cases"],
+        {**parameters["cases"][0], "prediction": "second_forecast.h5ad", "weight": 2.0},
+    ]
     results = []
     for workers in (1, 2):
         configured = dataclasses.replace(
@@ -251,11 +259,36 @@ def test_parallel_scoring_equals_serial_row_for_row(tmp_path: Path, task_name: s
     )
 
 
-def test_duplicate_board_cases_are_rejected():
-    evaluate = runpy.run_path(str(EXAMPLE / "score.py"))["evaluate"]
-    cases = [{"board": "T2:a"}, {"board": "T2:a"}]
-    with pytest.raises(ValueError, match="distinct board"):
-        evaluate({"parameters": {"cases": cases}})
+def test_distinct_forecasts_on_the_same_board_are_scored(tmp_path, monkeypatch):
+    task, _ = fixture_task(tmp_path, "T2")
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    case = task.evaluator.parameters["cases"][0]
+    second = {**case, "prediction": "second_forecast.h5ad", "weight": 3.0}
+    prediction = ad.read_h5ad(task.inputs["prepared"])[:, :40].copy()
+    prediction.write_h5ad(generated / case["prediction"])
+    prediction.X = np.asarray(prediction.X) * 2
+    prediction.write_h5ad(generated / second["prediction"])
+
+    scorer = runpy.run_path(str(EXAMPLE / "score.py"))
+    weights = scorer["WEIGHTS"]["T2"]
+    metrics = SimpleNamespace(train_frozen_probe=lambda *args, **kw: None)
+    panel = SimpleNamespace(
+        score_task2_v2=lambda x, *args, **kw: dict.fromkeys(weights, x.mean() / 10)
+    )
+    monkeypatch.setattr(scorer["score_h5ad"], "_load_task_metrics", lambda _: (metrics, panel))
+    request = request_for(task, generated)
+    request["parameters"] = {**request["parameters"], "cases": [case, second], "scoring_workers": 1}
+    result = scorer["evaluate"](request)
+    assert result["valid"]
+    rows = result["metrics"]["rows"]
+    assert [(r["seed"], r["prediction"], r["weight"]) for r in rows] == [
+        (seed, item["prediction"], item.get("weight", 1))
+        for seed in request["parameters"]["sampling"]["seeds"]
+        for item in (case, second)
+    ]
+    assert rows[0]["score"] != rows[1]["score"]
+    assert result["score"] == pytest.approx(sum(r["score"] * r["weight"] for r in rows) / 8)
 
 
 @pytest.mark.parametrize(

@@ -206,8 +206,9 @@ A task that wants a stricter definition of improvement implements it in its scor
 and generation seeds × 10 scoring subsamples. It averages within generation seed and reports
 a 95% t interval of the seed-level gain. `effective_improvement` is true only when the lower
 bound is above zero, and below that the reported score is clamped to the baseline's. The VEC
-T2/T3 scorers report per-board, per-seed rows instead, and the reviewers and offline audit
-compare those rows by board and seed.
+T2/T3 board scorer reports a row per forecast case and seed. Prepared tasks use one forecast
+per board so reviewers and the offline audit can compare rows by board and seed. Duplicate
+keys are unavailable for those paired comparisons.
 
 ## Roles and sessions
 
@@ -346,7 +347,9 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   package**. It records the source run, experiment, scores and review. A model then rewrites
   the docstrings and method notes for first-time readers. The tool accepts replacement Python files
   only when their ASTs match after docstrings are removed. Only the top-level `METHOD.md` and
-  `README.md` can also be replaced; runtime sidecars are kept byte-for-byte.
+  `README.md` can also be replaced; runtime sidecars are kept byte-for-byte. If the optional
+  `scoring_end` event is missing, the operator can supply `--scoring-execution` for a saved
+  matching result in the segment that recorded the candidate's development generation.
 - The next run's prepare script mounts that package as `/materials/baseline`, and closeout
   findings become task notes and role guidance.
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
@@ -409,14 +412,20 @@ the effective mounts of every role (`src/researchrelay/dashboard/`). The prompt 
 one prompt per role instance from saved session records and available extension source; it is not
 a capture of an individual provider request. Role settings and limits come from the run directory's
 `runtime-config.json`, with the wrapper's `runtime.json` as a fallback for finished older runs.
+Relative model catalog paths are resolved next to the runtime file that declares them. The
+session reader looks inside the run itself for planner and finish-review sessions, so an
+archived copy can be opened without the original run. Session paths must resolve inside
+the run they belong to.
 For a resumed run, experiment results, timing, and GPU jobs follow the latest segment and its
 ancestors; the segment logs and model-usage totals still cover all branches. A baseline delivery repair does not use an experiment slot. GPU durations without
 a confirmed end on a closed run are partial, measured through the last recorded observation.
-The dashboard scans the directories supplied by `--runs-dir` before serving. Loopback is
-shared with other users on a multi-user host. The live dashboard requires HTTP Basic sign-in
-as `relay`; it stores a fresh password in a private file and prints only its location.
-Keep remote access inside an SSH tunnel. `--snapshot DIR` writes a single self-contained HTML
-file and shortens many host paths by default. Review the file for sensitive content before sharing.
+The dashboard scans the directories supplied by `--runs-dir` before serving. A duplicate name
+makes the affected runs unavailable by name; the list reports the conflicting paths and
+unrelated runs remain accessible. The live dashboard does not require sign-in; loopback is
+shared with other users on a multi-user host. Use an SSH tunnel for remote access.
+`--snapshot DIR` writes a single self-contained HTML
+file and shortens many host paths by default. Explicit run paths select only their continuation
+groups, and every requested path must match. Review the file for sensitive content before sharing.
 
 ## Files of a run
 

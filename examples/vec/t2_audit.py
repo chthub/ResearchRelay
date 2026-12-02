@@ -334,21 +334,22 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
         n: recorded_parent(c, options.get("parents", {}))
         for n, c in candidates.items()
     }
-    rows, issues = {}, {}
+    rows, issues, observed = {}, {}, {}
     for n, c in candidates.items():
-        rows[n], issues[n] = {}, []
+        rows[n], issues[n], observed[n] = {}, [], set()
         for row in c.get("evaluation", {}).get("metrics", {}).get("rows", []):
-            if (
-                "board" not in row
-                or "seed" not in row
-                or not isinstance(row.get("score"), (int, float))
-                or not math.isfinite(row["score"])
-            ):
+            if "board" not in row or "seed" not in row:
                 issues[n].append("Missing board/seed or nonfinite score")
                 continue
             key = (row["board"], row["seed"])
-            if key in rows[n]:
+            if key in observed[n]:
                 issues[n].append(f"Duplicate board/seed: {key}")
+                rows[n].pop(key, None)
+                continue
+            observed[n].add(key)
+            if not isinstance(row.get("score"), (int, float)) or not math.isfinite(row["score"]):
+                issues[n].append("Missing board/seed or nonfinite score")
+                continue
             rows[n][key] = row
     declared_seeds = config.get("sampling", {}).get("seeds", [])
     expected = {(b, s) for b in declared_boards for s in declared_seeds}
@@ -437,8 +438,14 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
             matching = [r for (b, _), r in rows[n].items() if b == board]
             p = parents[n]
             ownkeys = {k for k in rows[n] if k[0] == board}
-            parentkeys = {k for k in rows.get(p, {}) if k[0] == board}
-            equal = sum(rows[n][k] == rows[p][k] for k in ownkeys & parentkeys)
+            parent_rows = rows.get(p, {})
+            expected_keys = (
+                {(board, seed) for seed in declared_seeds}
+                if declared_seeds
+                else {k for k in observed[n] | observed.get(p, set()) if k[0] == board}
+            )
+            paired = ownkeys & parent_rows.keys() & expected_keys
+            equal = sum(rows[n][k] == parent_rows[k] for k in paired)
             parent_gain = compare(n, p, [board])
             names = sorted({m for r in matching for m in r.get("skills", {})})
 
@@ -467,9 +474,10 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
                 "board_summary": summary,
                 "fixed_gain": compare(n, 0, [board]),
                 "parent_gain": parent_gain,
-                "compared_rows": len(ownkeys & parentkeys),
+                "compared_rows": len(paired),
                 "equal_rows": equal,
-                "expected_rows": len(declared_seeds) or max(len(ownkeys), len(parentkeys)),
+                "expected_rows": len(expected_keys),
+                "unavailable_rows": len(expected_keys - paired),
                 "parent_rows_exact": parent_gain["complete_pairing"] and equal == len(ownkeys),
             }
             for label, key in (("fixed", "fixed_gain"), ("parent", "parent_gain")):

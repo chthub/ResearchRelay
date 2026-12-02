@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import json
 import re
-from hmac import compare_digest
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from .model import run as views
 from .model.facts import role_directory
 from .page import render_page
+from .registry import duplicate_run_name
 
 INSTANCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 SESSION_RE = re.compile(r"^[\w.:+-]{1,200}\.jsonl$")
@@ -38,7 +39,6 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "dashboard"
     registry: Any = None
     profiles: Any = None
-    authorization: bytes | None = None
 
     def log_message(self, format: str, *args: Any) -> None:
         pass
@@ -72,15 +72,6 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         query = {k: v[-1] for k, v in parse_qs(url.query).items()}
         try:
-            if self.authorization is not None and not compare_digest(
-                self.headers.get("Authorization", "").encode(), self.authorization
-            ):
-                self.send_response(HTTPStatus.UNAUTHORIZED)
-                self.send_header("WWW-Authenticate", 'Basic realm="ResearchRelay"')
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
             self._route(url.path, query)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -102,8 +93,24 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, render_page().encode(), "text/html; charset=utf-8")
             return
         if path == "/api/runs":
-            cards = [views.card(run, self.profiles) for run in self.registry.scan()]
-            self._json(sorted(cards, key=lambda c: c["mtime"] or 0, reverse=True))
+            runs = self.registry.scan()
+            names: dict[str, list[Path]] = {}
+            for run in runs:
+                for segment in run.segments or (run,):
+                    names.setdefault(segment.name, []).append(segment.path)
+            cards = []
+            for run in runs:
+                paths = names[run.name]
+                cards.append(
+                    {
+                        "name": run.name,
+                        "path": str(run.path),
+                        "error": duplicate_run_name(run.name, paths),
+                    }
+                    if len(paths) > 1
+                    else views.card(run, self.profiles)
+                )
+            self._json(sorted(cards, key=lambda c: c.get("mtime") or 0, reverse=True))
             return
         run = self.registry.get(query.get("run", ""), segment=query.get("segment") == "1")
         if run is None:

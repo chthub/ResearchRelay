@@ -156,8 +156,8 @@ cp config/harness-runtime.example.json outputs/setup/runtime.json
 .venv/bin/python -m researchrelay.dashboard --runs-dir runs
 ```
 
-The dashboard prints the path to a private password file. Sign in as `relay` with that
-password; use an SSH tunnel when viewing it from another machine.
+The dashboard listens on loopback without sign-in. Use an SSH tunnel to view it from
+another machine. Other users on the same host can access the dashboard.
 
 To use Claude instead, set the runtime's `provider` to `anthropic` and its `model` to
 `claude-haiku-5-5`. Generate the snapshot with

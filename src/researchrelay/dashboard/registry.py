@@ -127,12 +127,16 @@ class ChainEvents(EventLog):
         return self.rows
 
 
+def duplicate_run_name(name: str, paths: list[Path]) -> str:
+    return f"Duplicate dashboard run name {name!r}: {', '.join(map(str, paths))}"
+
+
 class Registry:
     def __init__(self, runs_dirs: list[Path], extra: list[Path]) -> None:
         self.runs_dirs, self.extra = runs_dirs, extra
         self.jobs: dict[str, str] = {}
-        self.runs: dict[str, Run] = {}
-        self.segments: dict[str, Run] = {}
+        self.runs: dict[Path, Run] = {}
+        self.segments: dict[Path, Run] = {}
         self.lock = threading.Lock()
         self.scanned = 0.0
 
@@ -142,18 +146,14 @@ class Registry:
                 return list(self.runs.values())
             candidates = [c for d in self.runs_dirs for c in sorted(d.glob("*")) if c.is_dir()]
             found: dict[Path, Run] = {}
-            names: dict[str, Path] = {}
 
             def add(path: Path) -> Run:
                 path = resolve_run(path).resolve()
                 name = path.parent.name if path.name == "run" else path.name
-                other = names.setdefault(name, path)
-                if other != path:
-                    raise ValueError(f"Duplicate dashboard run name {name!r}: {other} and {path}")
                 match = re.search(r"-(\d{5,})$", name)
                 job = self.jobs.get(name) or (match[1] if match else None)
-                run = self.segments.get(name)
-                if run is None or run.path != path:
+                run = found.get(path) or self.segments.get(path)
+                if run is None:
                     run = Run(name, path, job)
                 run.single_segment = True
                 run.job = job
@@ -175,11 +175,11 @@ class Registry:
             for root, members in groups.items():
                 name = found[root].name
                 if len(members) == 1:
-                    logical[name] = members[0]
+                    logical[root] = members[0]
                     continue
                 members.sort(key=lambda part: (part.started(), part.name))
                 latest = members[-1]
-                run = self.runs.get(name)
+                run = self.runs.get(root)
                 if run is None or run.path != latest.path or not run.segments:
                     run = Run(name, latest.path, latest.job)
                 if run.segments != tuple(members):
@@ -187,14 +187,21 @@ class Registry:
                     run._trails.clear()
                 run.segments = tuple(members)
                 run.job = latest.job
-                logical[name] = run
-            self.segments = {run.name: run for run in found.values()}
+                logical[root] = run
+            self.segments = found
             self.runs = logical
             self.scanned = time.time()
             return list(self.runs.values())
 
     def get(self, name: str, *, segment: bool = False) -> Run | None:
-        self.scan()
-        return (
-            self.segments.get(name) if segment else self.runs.get(name) or self.segments.get(name)
-        )
+        runs = self.scan()
+        segments = [
+            part for run in runs for part in run.segments or (run,) if part.name == name
+        ]
+        if len(segments) > 1:
+            raise ValueError(duplicate_run_name(name, [run.path for run in segments]))
+        if not segment:
+            logical = next((run for run in runs if run.name == name), None)
+            if logical is not None:
+                return logical
+        return segments[0] if segments else None

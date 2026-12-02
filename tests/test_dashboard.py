@@ -22,7 +22,6 @@ from researchrelay.dashboard.__main__ import main as dashboard_main
 from researchrelay.dashboard.model import facts, gpu, prompt
 from researchrelay.dashboard.model import run as views
 from researchrelay.dashboard.model.health import health
-from researchrelay.dashboard.model.sessions import SessionFile
 from researchrelay.dashboard.profile import Profiles
 from researchrelay.dashboard.registry import Registry
 from researchrelay.dashboard.server import Handler
@@ -669,22 +668,143 @@ def test_snapshot_cli_accepts_a_continuation_or_inner_run(tmp_path, monkeypatch)
         dashboard_main()
 
 
-def test_registry_reports_both_paths_for_duplicate_names(tmp_path):
+def test_live_reports_duplicate_names_only_for_affected_runs(server, tmp_path):
+    base, runs = server
+    duplicate_root = tmp_path / "archive"
+    write_run(duplicate_root, "done-1")
+    registry = Handler.registry
+    assert registry.get("done-1") is not None
+    registry.runs_dirs.append(duplicate_root)
+    registry.scanned = 0
+
+    status, _, body = fetch(base + "/api/runs")
+    assert status == 200, body
+    cards = json.loads(body)
+    assert [r["name"] for r in cards if "error" not in r] == ["live-2"]
+    assert {r["path"] for r in cards if "error" in r} == {
+        str(runs / "done-1"),
+        str(duplicate_root / "done-1"),
+    }
+    url = base + "/api/run/summary?run="
+    assert fetch(url + "live-2")[0] == 200
+    status, _, body = fetch(url + "done-1")
+    assert status == 400
+    assert str(runs / "done-1") in json.loads(body)["error"]
+    assert str(duplicate_root / "done-1") in json.loads(body)["error"]
+
+
+def test_snapshot_cli_ignores_unselected_duplicate(tmp_path, monkeypatch):
     first = write_run(tmp_path / "a", "same")
     second = write_run(tmp_path / "b", "same")
-    with pytest.raises(ValueError, match="Duplicate dashboard run name") as error:
-        Registry([], [first, second]).scan()
-    assert str(first) in str(error.value) and str(second) in str(error.value)
+    state = second / "state.json"
+    saved = json.loads(state.read_text())
+    saved["history"][1]["evaluation"]["score"] = 42.0
+    state.write_text(json.dumps(saved))
+    out = tmp_path / "snapshot"
+    args = ["dashboard", "--snapshot", str(out), "--runs-dir", str(first.parent), str(second)]
+    monkeypatch.setattr(sys, "argv", args)
+    assert dashboard_main() == 0
+    assert '"best": 42.0' in (out / "index.html").read_text()
 
 
-def test_finished_wrapper_runtime_is_still_read(tmp_path):
+def test_snapshot_cli_reports_every_missing_explicit_path(tmp_path, monkeypatch, capsys):
+    run = write_run(tmp_path, "valid")
+    out = tmp_path / "snapshot"
+    missing = [str(tmp_path / name) for name in ("typo", "also-missing")]
+    monkeypatch.setattr(sys, "argv", ["dashboard", "--snapshot", str(out), str(run), *missing])
+    with pytest.raises(SystemExit, match="2"):
+        dashboard_main()
+    error = capsys.readouterr().err
+    assert all(path in error for path in missing)
+    assert not out.exists()
+
+
+def test_finished_wrapper_runtime_is_still_read(tmp_path, monkeypatch):
     path = write_run(tmp_path, wrapped=True)
     runtime = path / "runtime-config.json"
-    (path.parent / "runtime.json").write_bytes(runtime.read_bytes())
+    config = json.loads(runtime.read_text())
+    config["snapshot"] = "model-index.json"
+    config["roles"]["worker"]["models"] = "worker-index.json"
+    (path.parent / "runtime.json").write_text(json.dumps(config))
     runtime.unlink()
+
+    def catalog(directory, name, window):
+        (directory / name).write_text(json.dumps({"providers": {"test-provider": {
+            "models": [{"id": "test-model", "contextWindow": window}]
+        }}}))
+
+    catalog(path.parent, "model-index.json", 32768)
+    catalog(path.parent, "worker-index.json", 65536)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    catalog(elsewhere, "model-index.json", 4096)
+    monkeypatch.chdir(elsewhere)
     run = Registry([tmp_path], []).scan()[0]
     assert views.card(run, Profiles())["limit"] == 5
-    assert views.config_view(run, Profiles())["roles"]["worker"]["model"] == "test-model"
+    roles = views.config_view(run, Profiles())["roles"]
+    assert roles["worker"]["model"] == "test-model"
+    assert roles["planner"]["context_window"] == 32768
+    assert roles["worker"]["context_window"] == 65536
+
+
+def put_native_session(path, instance, role=None):
+    host = path / "agents" / instance / "host"
+    host.mkdir(parents=True)
+    role = role or instance
+    (host / "role.json").write_text(json.dumps({"role": role}))
+    (host / "request.jsonl").write_text('{"number": 1}\n')
+    directory = path / "sessions" / instance
+    directory.mkdir(parents=True)
+    session = directory / "native.jsonl"
+    session.write_text(
+        json.dumps({"type": "session", "id": role}) + "\n"
+        '{"type":"message","message":{"role":"user","content":"synthetic"}}\n'
+    )
+    return session
+
+
+def test_copied_run_uses_local_planner_and_finish_review_sessions(tmp_path):
+    source = write_run(tmp_path / "active", "trial")
+    for role in ("planner", "finish_reviewer"):
+        session = put_native_session(source, role)
+        home = source / "agents" / role / "pi-home"
+        home.mkdir()
+        (home / "sessions").symlink_to(session.parent)
+    archived = tmp_path / "archive" / "trial"
+    shutil.copytree(source, archived, symlinks=True)
+    shutil.rmtree(source)
+    run = Registry([], [archived]).scan()[0]
+    for role in ("planner", "finish_reviewer"):
+        assert run.session_files(role) == [archived / "sessions" / role / "native.jsonl"]
+        assert views.session_view(run, role, None, 0)["entries"][-1]["text"] == "synthetic"
+
+
+def test_session_opens_below_a_search_only_ancestor(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root can list search-only directories")
+    parent = tmp_path / "search-only"
+    root = write_run(parent)
+    role = "worker_reviewer1-worker"
+    session = put_native_session(root, role, "worker")
+    parent.chmod(0o111)
+    try:
+        assert session.read_bytes()
+        run = Registry([], [root]).scan()[0]
+        assert views.session_view(run, role, None, 0)["entries"][-1]["text"] == "synthetic"
+        assert views.summary(run, Profiles())["result"]["best"]["score"] == 13.0
+    finally:
+        parent.chmod(0o700)
+
+
+def test_summary_accepts_request_log_with_partial_utf8_tail(tmp_path):
+    root = write_run(tmp_path)
+    put_native_session(root, "planner")
+    request = root / "agents/planner/host/request.jsonl"
+    with request.open("ab") as stream:
+        stream.write(b'{"instruction":"\xe6')
+    run = Registry([], [root]).scan()[0]
+    assert views.summary(run, Profiles())["result"]["best"]["score"] == 13.0
+    assert run.facts()["roles"][0]["request"]["number"] == 1
 
 
 @pytest.fixture
@@ -709,17 +829,36 @@ def fetch(url, etag=None):
         return error.code, None, error.read()
 
 
-def test_live_http_requires_the_dashboard_password(server, monkeypatch):
-    base, _ = server
-    monkeypatch.setattr(Handler, "authorization", b"Basic cmVsYXk6Zml4dHVyZQ==")
-    for path in ("/", "/api/runs", "/api/events?run=done-1"):
-        assert fetch(base + path)[0] == 401
-    request = Request(base + "/api/runs", headers={"Authorization": "Basic cmVsYXk6Zml4dHVyZQ=="})
-    with urlopen(request) as response:
-        assert response.status == 200
+def test_live_cli_binds_loopback_without_login(tmp_path, monkeypatch, capsys):
+    write_run(tmp_path)
+
+    class Server:
+        server_port = 8741
+
+        def __init__(self, address, handler):
+            assert address == ("127.0.0.1", 8741)
+            assert not hasattr(handler, "authorization")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("researchrelay.dashboard.__main__.ThreadingHTTPServer", Server)
+    monkeypatch.setattr(sys, "argv", ["dashboard", "--runs-dir", str(tmp_path)])
+    assert dashboard_main() == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Dashboard: http://127.0.0.1:8741/",
+        "",
+        "Stopped; runs are unaffected.",
+    ]
 
 
-def test_session_reads_skip_links_and_refuse_replaced_files(server, tmp_path):
+def test_session_reads_only_resolved_files_inside_the_run(server, tmp_path):
     base, runs = server
     root = runs / "done-1"
     instance = "worker_reviewer1-worker"
@@ -736,15 +875,12 @@ def test_session_reads_skip_links_and_refuse_replaced_files(server, tmp_path):
     status, _, body = fetch(url)
     assert status == 200 and json.loads(body)["files"] == []
 
-    path = directory / "worker.jsonl"
-    path.write_text('{"type":"message","message":{"role":"user","content":"allowed"}}\n')
-    session = SessionFile(path)
-    session.update()
-    assert session.full_text(0, None) == "allowed"
-    path.unlink()
-    path.symlink_to(private)
-    with pytest.raises(OSError):
-        session.full_text(0, None)
+    local = root / "saved-session.jsonl"
+    local.write_text('{"type":"message","message":{"role":"user","content":"allowed"}}\n')
+    (directory / "worker.jsonl").symlink_to(local)
+    status, _, body = fetch(url)
+    assert status == 200
+    assert [item["text"] for item in json.loads(body)["entries"]] == ["allowed"]
 
 
 def test_summary_answers_304_until_the_run_changes(server):

@@ -19,7 +19,16 @@ PROJECT = Path(__file__).parents[1]
 TOY = PROJECT / "examples/toy"
 
 
-@pytest.mark.parametrize("prediction", ["a,\n", "b\n", "a,1e200\n", "a,inf\n"])
+@pytest.mark.parametrize(
+    "prediction",
+    [
+        "a,\n",
+        "b\n",
+        "a,1e200\n",
+        "a,inf\n",
+        pytest.param("a," + "1" * (csv.field_size_limit() + 1) + "\n", id="oversized-field"),
+    ],
+)
 def test_toy_scorer_rejects_bad_candidate_values(tmp_path, prediction):
     scorer = runpy.run_path(str(TOY / "evaluator/score.py"))["score"]
     answers = tmp_path / "answers.csv"

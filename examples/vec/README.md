@@ -52,10 +52,12 @@ drops a metric and reweights the rest.
   baseline's stored rows. Preparation checks the source bytes against the package's stored
   SHA-256 manifest before enabling saved-score reuse. If the manifest is missing or differs,
   use a baseline package whose source has been verified against its evaluation.
-- **Board/seed scoring** (`score.py`) takes one case per development board and reports per-board,
-  per-seed rows and a `board_summary`. The prepared T2 and T3 research tasks use 10 subsample
-  seeds. The aggregate score and paired audit gains use the scoring case weights.
-  Scoring is parallel over `(board, seed)`; `evaluator.parameters.scoring_workers` limits it.
+- **Board/seed scoring** (`score.py`) reports a row per forecast case and seed, plus a
+  `board_summary`. Multiple forecasts on one board can share the same draws and each case
+  contributes its own weight to the aggregate score. The prepared T2 and T3 research tasks
+  use 10 subsample seeds and one forecast per board. Their paired audits use case weights
+  and require unique `(board, seed)` keys; duplicate keys are unavailable for comparison.
+  `evaluator.parameters.scoring_workers` limits scoring parallelism.
 
 Local scores are development estimates. In the challenge, the best test scores were 4–19
 points below development (first attempts up to 27). The gap was largest where the test
