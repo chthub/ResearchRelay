@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import stat
 import threading
 import time
@@ -17,7 +16,7 @@ from .. import memguard
 from ..agentbox import RestrictedMount
 from ..common import RelayError
 from .contracts import Principal
-from .events import span
+from .events import emit, span
 from .role_runtime import RuntimeContext, RuntimeRegistry
 from .task import Evaluation, Task, read_json, relative_file, write_json
 
@@ -34,7 +33,7 @@ class _ExecutionFailure(RelayError):
 
 
 def extract_python_traceback(stderr: str, limit: int = 3000) -> str:
-    """Return only Python stack frames and the exception line, never surrounding output.
+    """Return only Python stack frames and the exception class, never surrounding output.
 
     Source lines, locals, chained exceptions and trailing diagnostics are omitted.
     Keep the innermost frames when the last complete traceback exceeds the cap.
@@ -51,7 +50,7 @@ def extract_python_traceback(stderr: str, limit: int = 3000) -> str:
             frames.append(line)
         elif active and line and not line[0].isspace():
             if frames and re.fullmatch(r"[\w.]+(?::.*)?", line):
-                result = [*frames, line]
+                result = [*frames, line.split(":", 1)[0]]
             active = False
     if not result:
         return fallback[:limit]
@@ -64,6 +63,27 @@ def extract_python_traceback(stderr: str, limit: int = 3000) -> str:
         kept.insert(0, frame)
         size += len(frame) + 1
     return (header + "\n" + "\n".join(kept))[:limit]
+
+
+class _DeliveryOutputFailure(_ExecutionFailure):
+    """The finalizer exited normally but did not produce its declared artifacts."""
+
+
+def check_generated_tree(directory: Path) -> None:
+    """Only regular generated files may enter the scorer's private namespace."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise _ExecutionFailure("Generated output must be a real directory")
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for folder, _, files in directory.walk(on_error=fail):
+        for name in files:
+            path = folder / name
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise _ExecutionFailure(
+                    f"Generated output must be a regular file: {path.relative_to(directory)}"
+                )
 
 
 class _MemoryGuardFailure(_ExecutionFailure):
@@ -205,8 +225,6 @@ class EvaluatorRunner:
                 for key, path in self.task.evaluator.private_inputs.items()
             )
         if generated is not None:
-            if generated.is_symlink() or not generated.is_dir():
-                raise RelayError("Generated output must be a real directory")
             request["generated"] = "/inputs/generated"
             mounts.append(RestrictedMount(generated, "/inputs/generated"))
         write_json(request_dir / "request.json", request)
@@ -307,16 +325,26 @@ class EvaluatorRunner:
             )
         except _ExecutionFailure as error:
             return Evaluation(False, None, feedback=str(error))
+        if generated is not None:
+            try:
+                check_generated_tree(generated)
+            except (OSError, _ExecutionFailure) as error:
+                return Evaluation(False, None, feedback=f"Invalid generation: {error}")
         try:
             result = self._run(
                 evaluator.command, candidate, phase="development", scoring=True, generated=generated
             )
         except _MemoryGuardFailure as error:
             return Evaluation(False, None, feedback=str(error))
-        check_outputs(result.parent, (result.name,))
         try:
+            check_outputs(result.parent, (result.name,))
             evaluation = Evaluation.parse(read_json(result))
         except (OSError, ValueError, TypeError) as error:
+            emit(
+                self.root.parent, "scoring_result_invalid",
+                execution=result.parent.parent.name, candidate=str(candidate),
+                error_type=type(error).__name__,
+            )
             raise RelayError(f"Invalid evaluator result at {result}: {error}") from error
         if evaluation.valid:
             with self._lock:
@@ -354,7 +382,12 @@ class EvaluatorRunner:
             self._run(finalize, candidate, phase="delivery") if finalize is not None else candidate
         )
         names = self.task.delivery_outputs or self.task.outputs
-        files = check_outputs(source, names)
+        try:
+            files = check_outputs(source, names)
+        except RelayError as error:
+            if finalize is None:
+                raise
+            raise _DeliveryOutputFailure(str(error)) from error
         destination.mkdir(parents=True, exist_ok=True)
         for name, path in zip(names, files, strict=True):
             target = destination / name
@@ -362,7 +395,14 @@ class EvaluatorRunner:
             if finalize is not None:
                 path.rename(target)
             else:
-                shutil.copyfile(path, target)
+                with path.open("rb") as source_file, target.open("wb") as target_file:
+                    while True:
+                        if time.monotonic() >= self.deadline:
+                            raise RelayError("Deadline exceeded while copying delivery files")
+                        chunk = source_file.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        target_file.write(chunk)
         if finalize is not None:
             execution = source.parent.parent
             return {"generation_request": execution / "request"}

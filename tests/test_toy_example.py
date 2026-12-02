@@ -18,6 +18,24 @@ TOY = PROJECT / "examples/toy"
 pytestmark = pytest.mark.integration
 
 
+def test_toy_rejects_finite_predictions_that_overflow_squared_error(tmp_path):
+    truth = tmp_path / "answers.csv"
+    truth.write_text("y\n1\n2\n")
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text("y\n1e200\n2\n")
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "private_inputs": {"answers": str(truth)}, "generated": str(tmp_path),
+        "parameters": {"target_r2": 0.95},
+    }))
+    result = tmp_path / "result.json"
+    subprocess.run(
+        [sys.executable, str(TOY / "evaluator/score.py"), str(request), str(result)], check=True
+    )
+    result_data = json.loads(result.read_text())
+    assert not result_data["valid"] and result_data["score"] is None
+
+
 def test_toy_task_full_run_with_fake_model(tmp_path, monkeypatch):
     task_dir = tmp_path / "toy"
     subprocess.run(

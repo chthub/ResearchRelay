@@ -12,7 +12,12 @@ import pytest
 
 from researchrelay import agentbox
 from researchrelay.common import RelayError
-from researchrelay.harness.evaluator import EvaluatorRunner, check_outputs, extract_python_traceback
+from researchrelay.harness.evaluator import (
+    EvaluatorRunner,
+    _DeliveryOutputFailure,
+    check_outputs,
+    extract_python_traceback,
+)
 from researchrelay.harness.role_runtime import live_namespace_members
 from researchrelay.harness.task import Evaluation, Evaluator, Task
 
@@ -188,21 +193,39 @@ def test_scoring_failure_raises(setup, failure: str):
     try:
         with pytest.raises(RelayError):
             instance.evaluate(candidate)
+        events = (root.parent / "events.jsonl").read_text()
+        assert ("scoring_result_invalid" in events) is (failure != "score_failure")
     finally:
         instance.close()
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("failure", ["failure", "symlink_delivery"])
+@pytest.mark.parametrize("failure", ["failure", "symlink_delivery", "missing_delivery"])
 def test_finalize_failure_never_delivers(setup, tmp_path: Path, failure: str):
     task, candidate, root = setup
     task.evaluator.parameters[failure] = "finalize" if failure == "failure" else True
     instance = runner(task, root)
     try:
         assert instance.evaluate(candidate).valid
-        with pytest.raises(RelayError):
+        error = RelayError if failure == "failure" else _DeliveryOutputFailure
+        with pytest.raises(error):
             instance.deliver(candidate, tmp_path / "delivery")
         assert not (tmp_path / "delivery").exists()
+    finally:
+        instance.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("bad_entry", ["symlink", "fifo"])
+def test_generated_artifacts_must_be_regular_before_scoring(setup, bad_entry):
+    task, candidate, root = setup
+    task.evaluator.parameters["bad_entry"] = bad_entry
+    instance = runner(task, root)
+    try:
+        evaluation = instance.evaluate(candidate)
+        assert not evaluation.valid
+        assert "regular file" in evaluation.feedback
+        assert instance._sequence == 1  # Only the generation sandbox ran.
     finally:
         instance.close()
 
@@ -344,7 +367,7 @@ def test_traceback_excludes_diagnostics_source_locals_and_exception_notes():
     assert result == (
         "Traceback (most recent call last):\n"
         '  File "/inputs/candidate/program.py", line 12, in predict\n'
-        "ValueError: broken"
+        "ValueError"
     )
     assert "PRIVATE" not in result
 
@@ -360,6 +383,6 @@ def test_traceback_keeps_last_complete_chain_and_limits_length():
     result = extract_python_traceback(stderr)
     assert len(result) <= 3000
     assert 'line 199, in predict' in result
-    assert result.endswith("ValueError: broken")
+    assert result.endswith("ValueError")
     assert "old.py" not in result and "KeyError" not in result
     assert len(extract_python_traceback(stderr + "x" * 5000)) <= 3000

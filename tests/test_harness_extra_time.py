@@ -80,7 +80,8 @@ def test_engine_persists_extension_event_and_inherits_next_resume(tmp_path):
     report = audit(output, tmp_path / "audit")
     assert report["accounting"]["active_time_budget_seconds"] == 120
     assert report["accounting"]["time_extensions"] == result["time_extensions"]
-    # Simulate another closed interruption, preserving the first extension's record.
+    # Simulate another closure before delivery, retaining the first extension's record.
+    shutil.rmtree(output / "delivery")
     update_state(output, status="interrupted", selection=None, delivered=False, elapsed_seconds=125)
     (output / "runtime-config.json").write_text(json.dumps(config))
     (output / "task-view.json").write_text(json.dumps(task.public_view()))

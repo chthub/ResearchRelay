@@ -18,7 +18,12 @@ if TYPE_CHECKING:
     from .resume import Resume
 
 from ..common import RelayError
-from .evaluator import _ExecutionFailure, check_outputs, extract_python_traceback
+from .evaluator import (
+    _DeliveryOutputFailure,
+    _ExecutionFailure,
+    check_outputs,
+    extract_python_traceback,
+)
 from .events import emit, span
 from .requests import response_path
 from .task import (
@@ -30,6 +35,7 @@ from .task import (
     validate_review,
     validate_worker_response,
     write_json,
+    write_text,
 )
 
 SNAPSHOT_LIMIT = 1024 * 1024  # Per-file cap for files kept before a repair.
@@ -133,12 +139,13 @@ class Harness:
         target = self.directory / f"experiments/{number:03d}/attempt-{attempt}/snapshot"
         target.mkdir(parents=True, exist_ok=True)
         for name in ("task.md", "evaluation.json", "worker-response.json"):
-            if (workspace / name).is_file():
-                shutil.copyfile(workspace / name, target / name)
+            path = workspace / name
+            if not path.is_symlink() and path.is_file():
+                shutil.copyfile(path, target / name)
         if repair is not None:
             write_json(target / "review.json", repair)
         output = workspace / "output"
-        for path in output.rglob("*"):
+        for path in output.rglob("*") if not output.is_symlink() else ():
             if path.is_file() and not path.is_symlink() and path.stat().st_size <= SNAPSHOT_LIMIT:
                 destination = target / "output" / path.relative_to(output)
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -316,6 +323,7 @@ class Harness:
                 workspace=workspace,
                 deadline=self.deadline,
             )
+            validate_review(result, finish=role == "finish_reviewer")
             end["verdict"] = result.get("verdict")
             if role == "experiment_reviewer":
                 end["implementation"] = result.get("implementation")
@@ -333,7 +341,6 @@ class Harness:
         result = self._act(
             role, {"scope": scope, **request}, materials=materials, workspace=workspace
         )
-        validate_review(result, finish=scope == "finish")
         workspace = workspace or self.directory / "work" / role
         write_json(workspace / ("review.json" if scope == "result" else "response.json"), result)
         return result
@@ -359,7 +366,7 @@ class Harness:
         if previous is not None and attempt > 0:
             self._snapshot(number, attempt - 1, workspace, repair)
         output = workspace / "output"
-        (workspace / "task.md").write_text(instruction + "\n", encoding="utf-8", errors="replace")
+        write_text(workspace / "task.md", instruction + "\n")
         if repair is not None:
             write_json(workspace / "review.json", repair)
         prior_evaluation = previous["evaluation"] if previous else None
@@ -465,9 +472,7 @@ class Harness:
             return response
 
     def _answer_worker(self, job: _Worker, question: str) -> str:
-        (job.workspace / "question.md").write_text(
-            question + "\n", encoding="utf-8", errors="replace"
-        )
+        write_text(job.workspace / "question.md", question + "\n")
         reply = self.directory / "work" / "planner" / f"worker{job.number}_reply.md"
         self._record("worker_question", experiment=job.number, question=question)
         with self.planner_lock:
@@ -488,23 +493,25 @@ class Harness:
         answer = response.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise RelayError("Planner must return a nonempty text answer to the worker question")
-        reply.write_text(answer + "\n", encoding="utf-8", errors="replace")
+        write_text(reply, answer + "\n")
         self._record("worker_answer", experiment=job.number, answer=answer)
         return answer
 
     def _evaluation_fingerprint(self, candidate: Path) -> dict[str, str]:
         fingerprint = {}
+        if candidate.is_symlink():
+            return fingerprint
         declared = set(self.task.outputs) | set(self.task.delivery_outputs)
         for path in sorted(candidate.rglob("*")):
             relative = path.relative_to(candidate)
             name = relative.as_posix()
-            if not path.is_file() or (
+            if path.is_symlink() or not path.is_file() or (
                 name not in declared
                 and (
                     "__pycache__" in relative.parts
                     or any(
                         relative.match(pattern)
-                        for pattern in ("*.md", "*.log", "*.pyc", *self.task.documentation_files)
+                        for pattern in ("*.pyc", *self.task.documentation_files)
                     )
                 )
             ):
@@ -766,7 +773,7 @@ class Harness:
                 self.deferred_stop = proposal["stop"] and pending
                 if proposal["stop"] and not pending:
                     self.selection = selected_result(proposal, self.baseline, history)
-                    self._record("selected", selection=self.selection)
+                    self._record("selected", selection=self.selection, delivery_round=0)
                     return True
                 for experiment in experiments:
                     self.admitted += 1
@@ -841,7 +848,11 @@ class Harness:
                 ):
                     generation_materials = self.evaluator.deliver(candidate, staged)
             except _ExecutionFailure as error:
-                traceback = extract_python_traceback(error.stderr)
+                diagnostic = (
+                    str(error)
+                    if isinstance(error, _DeliveryOutputFailure)
+                    else extract_python_traceback(error.stderr)
+                )
                 emit(
                     self.directory,
                     "delivery_generation_failed",
@@ -849,15 +860,15 @@ class Harness:
                     attempt=self.selection["attempt"],
                     repair_round=round_number,
                     error_type=type(error).__name__,
-                    error_summary=traceback,
+                    error_summary=diagnostic,
                 )
                 review = {
                     "verdict": "revise",
                     "feedback": (
                         "Candidate execution failed during delivery generation. "
-                        "You cannot access delivery inputs. Diagnose from the traceback and "
-                        "candidate code, and self-check on public data at a comparable scale.\n\n"
-                        + traceback
+                        "You cannot access delivery inputs. Diagnose from the information below "
+                        "and candidate code. Self-check on public data at a comparable scale.\n\n"
+                        + diagnostic
                     ),
                 }
             else:
@@ -904,6 +915,7 @@ class Harness:
                 self._record("finish_unresolved", finish_review=review)
                 return False
             prior_findings = review
+            self._record("finish_repair_started", delivery_round=1)
             job = self._prepare_worker(
                 self.selection["number"],
                 self.selection["instruction"],
@@ -935,6 +947,10 @@ class Harness:
                 baseline = restored.get("baseline")
                 self.baseline = dict(baseline) if baseline is not None else None
                 self._restore_evaluations()
+                if restored.get("selection") is not None:
+                    self.selection = selected_result(
+                        {"selection": restored["selection"]["number"]}, self.baseline, self.history
+                    )
                 self.admitted, self.notified = resume.admitted, resume.notified
                 if self.rolling:
                     self.notified_experiments = set(restored["planner_notified_experiments"])
@@ -965,13 +981,16 @@ class Harness:
                     source=str(resume.source),
                     pending_experiments=[item["number"] for item in self.pending],
                 )
-                self._record("resumed", history=self.history, baseline=self.baseline)
+                self._record(
+                    "resumed", history=self.history, baseline=self.baseline,
+                    selection=self.selection, delivery_round=restored.get("delivery_round"),
+                )
                 if not self.rolling:
                     self._run_pending()
             else:
                 (self.directory / "work").mkdir(exist_ok=True)
                 self._record("starting")
-            if self.task.baseline is not None and resume is None:
+            if self.task.baseline is not None and self.baseline is None:
                 self._record("evaluating_baseline")
                 evaluation = self.evaluator.evaluate(self.task.baseline)
                 if not evaluation.valid:
@@ -990,7 +1009,8 @@ class Harness:
                     "evaluation_fingerprint": self._evaluation_fingerprint(self.task.baseline),
                     "accepted": True,
                 }
-            self._research()
+            if self.selection is None:
+                self._research()
             if self.selection is not None:
                 delivered = self._finish()
             self.state.update(

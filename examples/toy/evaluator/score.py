@@ -28,7 +28,12 @@ def score(request: dict) -> dict:
     if not all(math.isfinite(value) for value in predicted):
         return invalid("predictions must be finite")
     mean = math.fsum(truth) / len(truth)
-    residual = math.fsum((p - t) ** 2 for p, t in zip(predicted, truth, strict=True))
+    try:
+        residual = math.fsum((p - t) ** 2 for p, t in zip(predicted, truth, strict=True))
+    except OverflowError:
+        return invalid("prediction errors are too large to score")
+    if not math.isfinite(residual):
+        return invalid("prediction errors are too large to score")
     total = math.fsum((t - mean) ** 2 for t in truth)
     r2 = 1 - residual / total
     rmse = math.sqrt(residual / len(truth))

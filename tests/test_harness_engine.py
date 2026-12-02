@@ -32,7 +32,7 @@ class ScriptedAgents:
     def assumption(self):
         return nullcontext()
 
-    def begin_worker_batch(self, count):
+    def begin_worker_batch(self, count, *, rolling=False):
         assert count == 1
 
     def act(self, role, request, *, inputs, materials, workspace, deadline, on_question=None):
@@ -487,11 +487,11 @@ def test_result_repair_overwrites_same_output_and_persists_only_latest_history(t
 @pytest.mark.parametrize(
     ("changed", "documentation_files", "expected_calls"),
     [
-        (("METHOD.md", "../checks/check.py", "../checks/result.json"), (), 1),
+        (("METHOD.md", "../checks/check.py", "../checks/result.json"), ("METHOD.md",), 1),
+        (("nested/METHOD.md",), (), 2),
+        (("nested/check.log",), (), 2),
         (
             (
-                "nested/METHOD.md",
-                "nested/check.log",
                 "nested/cache.pyc",
                 "nested/__pycache__/extra.bin",
             ),
@@ -990,7 +990,8 @@ def test_delivery_execution_failure_uses_existing_final_repair(tmp_path, failure
     assert "cannot access delivery inputs" in feedback
     assert "public data at a comparable scale" in feedback
     assert 'File "/inputs/candidate/program.py", line 7, in predict' in feedback
-    assert "ValueError: synthetic candidate error" in feedback
+    assert "ValueError" in feedback
+    assert "synthetic candidate error" not in feedback
     assert "PRIVATE" not in json.dumps(request)
     assert result["admitted"] == len(result["history"]) == 1
     assert result["selection"]["attempt"] == 1

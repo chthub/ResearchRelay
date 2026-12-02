@@ -2,7 +2,7 @@
 
 Supported boundaries: between assumptions, queued work, and initial workers
 whose saved response is assessed, session is continued, or pair is restarted empty.
-Implementation repairs and runs interrupted after selection cannot be resumed.
+Initial delivery and finish review can be retried before a finish repair starts.
 """
 
 from __future__ import annotations
@@ -63,7 +63,13 @@ class Resume:
                 f"- Active time used: {self.elapsed:g}s; "
                 f"remaining: {self.effective_seconds(limits) - self.elapsed:g}s "
                 "(downtime excluded)",
-                "- Fixed baseline, existing evaluations and native planner session reused.",
+                "- Existing evaluations and native planner session reused.",
+                "- Baseline scoring is retried if it never finished.",
+                *(
+                    ["- The recorded selection will retry delivery and finish review."]
+                    if self.state.get("selection") is not None
+                    else []
+                ),
                 "- No model or scorer calls during continuation preparation.",
                 "",
             ]
@@ -172,7 +178,7 @@ def load_resume(
     except FileNotFoundError as error:
         if (source / "state.json").is_file():
             raise RelayError(
-                "The source run was killed before it could close and cannot be resumed"
+                "The source run has no closed result.json; it cannot be resumed from state.json"
             ) from error
         raise
     if (
@@ -181,10 +187,14 @@ def load_resume(
             state.get("shutdown_confirmed") is True
             or ("gpu" in config and state.get("gpu_shutdown_pending") is True)
         )
-        or state.get("selection") is not None
         or state.get("delivered")
+        or (source / "delivery").exists()
     ):
-        raise RelayError("Resume requires a closed interrupted research run before selection")
+        raise RelayError("Resume requires a closed interrupted research run without delivery")
+    if state.get("selection") is not None and (
+        state.get("delivery_round") != 0 or state["pending_experiments"]
+    ):
+        raise RelayError("Resume of an interrupted delivery repair is not supported")
     try:
         contract = read_json(source / "evaluation-contract.json")
     except FileNotFoundError as error:
@@ -197,10 +207,12 @@ def load_resume(
     if _without_accounts(read_json(source / "runtime-config.json")) != _without_accounts(config):
         raise RelayError("Resume must retain the source runtime configuration and total budgets")
     baseline = state.get("baseline")
-    if task.baseline is not None and (
-        baseline is None or not _same_tree(Path(baseline["candidate"]), task.baseline)
-    ):
-        raise RelayError("Resume must retain the fixed source baseline")
+    if task.baseline is not None:
+        if baseline is None:
+            if state["admitted"] or state["history"] or state["pending_experiments"]:
+                raise RelayError("Resume cannot restore experiments without the fixed baseline")
+        elif not _same_tree(Path(baseline["candidate"]), task.baseline):
+            raise RelayError("Resume must retain the fixed source baseline")
     if task.baseline is not None and baseline is not None:
         baseline["candidate"] = str(task.baseline)  # Continue from this package's identical copy.
     extensions = state["time_extensions"]

@@ -3,6 +3,7 @@
 import json
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,63 @@ def source_run(tmp_path, task=None):
     return source, task, config, limits
 
 
+def test_resume_retries_interrupted_initial_baseline(tmp_path):
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "answer.txt").write_text("42")
+    task = replace(Task.load(EXAMPLE), baseline=baseline)
+    source, _, config, limits = source_run(tmp_path, task)
+    checkpoint = source / "result.json"
+    state = json.loads(checkpoint.read_text())
+    checkpoint.write_text(json.dumps(state | {
+        "phase": "evaluating_baseline", "admitted": 0, "pending_experiments": [], "model_calls": 0,
+    }))
+    evaluator = FakeEvaluator()
+    run = Harness(
+        task, tmp_path / "continued",
+        agents=ScriptedAgents(proposals=[{"stop": True, "experiments": [], "selection": 0}]),
+        evaluator=evaluator, limits=limits, deadline=time.monotonic() + limits.seconds,
+    )
+    result = run.run(resume=load_resume(source, task, config, limits))
+    assert result["status"] == "completed"
+    assert evaluator.evaluated[0] == baseline
+    assert result["baseline"]["evaluation"]["valid"]
+
+
+def test_resume_retries_first_finish_review_without_planning_or_scoring(tmp_path):
+    class InterruptedFinish(ScriptedAgents):
+        def act(self, role, request, **kwargs):
+            if role == "finish_reviewer":
+                raise RelayError("Finish reviewer exited")
+            return super().act(role, request, **kwargs)
+
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "answer.txt").write_text("42")
+    task = replace(Task.load(EXAMPLE), baseline=baseline)
+    source, _, config, limits = source_run(tmp_path, task)
+    (source / "result.json").unlink()
+    evaluator = FakeEvaluator()
+    original = Harness(
+        task, source, evaluator=evaluator, limits=limits,
+        agents=InterruptedFinish(proposals=[{"stop": True, "experiments": [], "selection": 0}]),
+        deadline=time.monotonic() + limits.seconds,
+    ).run()
+    assert original["status"] == "interrupted" and original["selection"]["number"] == 0
+    assert (source / "deliveries/0/answer.txt").is_file()
+
+    continued_evaluator, continued_agents = FakeEvaluator(), ScriptedAgents()
+    continuation = Harness(
+        task, tmp_path / "continued",
+        agents=continued_agents, evaluator=continued_evaluator, limits=limits,
+        deadline=time.monotonic() + limits.seconds,
+    ).run(resume=load_resume(source, task, config, limits))
+    assert continuation["delivered"]
+    assert not continued_agents.calls["planner"] and not continued_evaluator.evaluated
+    assert continued_evaluator.restored == [baseline]
+    assert not (source / "delivery").exists()
+
+
 def test_resume_requires_evaluation_contract(tmp_path):
     source, task, config, limits = source_run(tmp_path)
     (source / "evaluation-contract.json").unlink()
@@ -104,13 +162,15 @@ def frozen_evaluation(tmp_path):
         ("private_inputs", {"expected": "private/other.txt"}),
         ("delivery_inputs", {}),
         ("delivery_inputs", {"delivery": "numbers.txt"}),
-        ("directory", "."),
+        ("directory", "other-evaluator"),
         ("inputs", {"numbers": "evaluator-input.txt"}),
     ],
 )
 def test_resume_rejects_changed_evaluator(frozen_evaluation, field, replacement):
     source, path, value, config, limits = frozen_evaluation
     target = value if field == "inputs" else value["evaluator"]
+    if field == "directory":
+        (path.parent / replacement).mkdir()
     target[field] = replacement
     path.write_text(json.dumps(value))
     with pytest.raises(RelayError, match="evaluator differs"):
@@ -364,7 +424,7 @@ def test_resume_reports_source_killed_before_closing(tmp_path):
     state.update(status="running", phase="researching", shutdown_confirmed=False)
     (source / "state.json").write_text(json.dumps(state))
     (source / "result.json").unlink()
-    with pytest.raises(RelayError, match="killed before it could close and cannot be resumed"):
+    with pytest.raises(RelayError, match=r"no closed result\.json"):
         load_resume(source, task, config, limits)
 
 
