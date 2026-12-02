@@ -12,7 +12,8 @@ This page describes the mechanisms and where each one lives in `src/researchrela
 
 - `researchrelay harness check` validates the task, including declared paths, output names
   and evaluator configuration. With `--runtime`, it also validates runtime settings and
-  provider-specific role settings.
+  provider-specific role settings, model descriptor files, the Python executable, and
+  declared skill directories.
 - `researchrelay harness prepare` requires a runtime file, validates the same configuration
   and prints a run plan for review: models and tools by role, budgets, and which paths are
   visible to research roles or only to the evaluator.
@@ -63,7 +64,8 @@ flowchart LR
    `task.IMPLEMENTATION_STATES`). A revise verdict reopens the *same* worker session with the
    review, the evaluation path and a "repair in place, keep the hypothesis" instruction.
    `max_worker_retries` (default 1) bounds formal repairs. After a repair, the output files are
-   compared by relative path and SHA-256, ignoring documentation and caches. An identical
+   compared by relative path and SHA-256, ignoring declared documentation and Python caches
+   except when they are declared outputs. An identical
    tree reuses the earlier valid evaluation; any change triggers a fresh score. The reviewer
    resumes its own session and reviews only unresolved findings and changed code.
 4. **Stop and select.** The planner ends with `{"stop": true, "experiments": [], "selection": N}`.
@@ -87,7 +89,8 @@ extension). During experiments, one call is kept for the planner to select a can
 and one for finish review; planning turns leave one call for finish review. Delivery
 generation does not spend model calls. CPUs are split into disjoint subsets, one per
 assumption, and evaluations run on their worker's CPUs. Planning uses one CPU and does
-not occupy a worker slot.
+not occupy a worker slot. Copy-only delivery checks the deadline between file chunks;
+an individual filesystem operation can still block.
 
 ### Worker ↔ planner questions
 
@@ -110,7 +113,8 @@ status query no more often than every 15 s. If `sbatch` returns neither a job ID
 definite rejection, the manager looks up the recorded Slurm job name in the queue and
 accounting. The job remains active with state `unknown` until the manager recovers its ID
 or both queries report it absent after the accounting grace period. The local backend
-queues work until the current run's GPUs are free. If launch recording fails, the backend
+queues work until the current run's GPUs are free. Local CPU admission and launch use
+the GPU manager's CPU affinity, which is shared with the run. If launch recording fails, the backend
 stops and reaps the child. On local cancellation it waits for the process group to exit,
 escalating from SIGTERM to SIGKILL if needed, before releasing the GPUs.
 
@@ -121,7 +125,8 @@ are independently optional: `max_gpu_hours` for the whole run,
 leaves that cap unset. See [worker GPU jobs](writing-a-task.md#worker-gpu-jobs)
 for accounting details.
 
-At submission, `harness/gpu.py` records the entry script's SHA-256 and a manifest of
+At submission, `run_gpu` rejects NUL and unencodable argument text before reserving resources.
+`harness/gpu.py` records the entry script's SHA-256 and a manifest of
 regular experiment files up to 5 MiB, excluding `gpu-jobs/` and cache directories.
 The manifest lists relative paths, byte sizes and SHA-256 digests. At launch,
 `harness/gpu_runner.py` checks the entry script against its recorded digest; other
@@ -145,7 +150,8 @@ starts, worker cleanup waits for the same cancellation result for its own jobs
 without retrying.
 
 A run shutdown with GPU cancellation still pending can be continued once the role
-and scoring sandboxes are closed. On resume, the manager reattaches to active jobs
+and scoring sandboxes are closed. Start only one continuation while the source has
+pending GPU handles. On resume, the manager reattaches to active jobs
 by saved handle, or by job name for Slurm submissions without a saved handle, and marks
 absent jobs lost. Reattached jobs retain their original
 mounts. The continued worker can read results
@@ -162,17 +168,21 @@ composed by a model.
 | Sandbox | Mounted read-only | Sees private truth | Network, credentials, research tools |
 |---|---|---|---|
 | Generation (`evaluator.generate`, `finalize`) | candidate, public inputs (delivery adds `delivery_inputs`), request | no | no |
-| Scoring (`evaluator.command`) | evaluator directory, generated outputs, `private_inputs`, request | **yes** | no |
+| Scoring (`evaluator.command`) | candidate, public inputs, evaluator directory, generated outputs when present, `private_inputs`, request | **yes** | no |
 | Research roles | public inputs, `/materials/baseline`, shared `/work` | never | model socket and optional logged proxy |
 
 The scorer receives `/inputs/request/request.json` and writes `/work/result.json`. Candidate
-code never executes in the process that holds the truth: tasks that need to run candidate code
-use `generate`, and the scorer only reads its outputs. An evaluation is a JSON object
-`{valid, score, passed, metrics, feedback}` (`task.Evaluation`). An invalid candidate scores
-`null`. A scorer or sandbox crash stops the run with an error; it is never recorded as a
-zero.
+code runs in `generate`; the trusted scorer reads artifacts without executing candidate code.
+The harness accepts only regular files and directories in the generated output tree. An
+evaluation is a JSON object `{valid, score, passed, metrics, feedback}` (`task.Evaluation`).
+An invalid candidate scores `null`. Development generation failures and evaluator terminations
+by the memory guard return invalid results. Sandbox startup errors, ordinary scorer crashes
+and invalid scorer results stop the run. A failed finalizer or missing delivery artifact
+can use the final repair. Workers receive the missing artifact's name or Python frames and
+exception class, without raw delivery stderr or exception text.
 
-`Task.load` rejects tasks whose public inputs overlap the private ones. The VEC evidence
+`Task.load` rejects overlaps between private inputs and public inputs, baseline or delivery
+inputs. These mounts also cannot contain the evaluator directory. The VEC evidence
 audit separately checks that no recorded role mount touches a private path (see
 [audit plugins](#offline-audit)).
 
@@ -232,14 +242,16 @@ installation and global configuration untouched.
 - **Sandbox** (`agentbox.py`, `role_runtime.py`): bubblewrap with new user, PID, IPC, UTS and
   network namespaces and `--die-with-parent`; inputs are bind-mounted read-only. Each handle
   owns one PID namespace and its shutdown, and records a closure receipt when its process tree
-  is gone. The actual bind arguments and CPU set of every role launch are saved to
-  `agents/<instance>/host/paths.json` for audit.
+  is gone. `agents/<role-folder>/host/launches/<number>.json` records each launch's
+  bind arguments and CPU set. `host/paths.json` also keeps the latest launch for existing readers.
 - **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`): a role sandbox has no route of
   its own. A host-side model relay on a Unix socket forwards requests to fixed endpoints:
   HTTPS for Codex, DeepSeek and Anthropic, and HTTP on host loopback for local GLM. Tools
   reach public hosts through a separate proxy when `network: "logged_proxy"` (the default)
   is enabled.
-  `network_allowlist` restricts the proxy's destinations. The proxy and credential relay
+  `network_allowlist` restricts the proxy's destinations. HTTP uses the approved URL's
+  hostname for the upstream Host header. HTTPS CONNECT restricts the TCP destination;
+  the proxy does not inspect the TLS application hostname. The proxy and credential relay
   share the role's `logs/network.jsonl`. Plain HTTP proxy URLs contain only the scheme,
   host, port and path. Model relay records include upstream host, time and body byte
   counts, without headers or payloads. Role teardown shuts down active model connections
@@ -247,7 +259,9 @@ installation and global configuration untouched.
 - **Credentials**: All built-in providers keep credentials on the host. Pi gets placeholders
   in its private `/pi` config, outside the shared `/work` tree. The relay inserts the real
   credential when forwarding each request: `Authorization` with a Bearer token for Codex,
-  DeepSeek and local GLM, or `x-api-key` for Anthropic. Evidence export redacts known tokens.
+  DeepSeek and local GLM, or `x-api-key` for Anthropic. Each role's keyless web-search
+  settings are seeded from the operator's file and mounted read-only at
+  `/pi/web-search.json`. Evidence export redacts known tokens.
 - **Memory** (`memguard.py`): roles and evaluations share the job's memory limit. When
   anonymous and shared memory reach 90% of it, the guard stops the largest killable process
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a
@@ -272,23 +286,27 @@ installation and global configuration untouched.
   the model snapshot and appends it to the host-only ledger (`RELAY_CLAUDE_SPEND_FILE`,
   default `<key file>.spend.jsonl`).
   The relay refuses new requests once the recorded total reaches the cap. In-flight
-  requests can still finish and take the total over the cap; unreadable usage does not
-  count toward the total.
+  requests can still finish and take the total over the cap. Terminal SSE usage counts
+  even if delivery to Pi fails. Unreadable usage and requests lost before a ledger append
+  do not count toward the total.
 - **Token refresh** (`providers/codex.py`): the relay reads the current access token from the
   active account file for every request. On an authentication failure the host rereads the
   account file and restarts the role once in its native session. When the token cannot cover
-  the remaining budget, a minimal host-side Pi call (no tools, no session) refreshes it under
-  a file lock.
+  the remaining budget plus the one-hour margin, the host asks Pi's OAuth resolver to
+  refresh the exact configured account file under a lock. This does not run inference.
 - **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): an
   interrupted run can continue in a *new* directory without modifying the source if it wrote
-  a closed, current-format `result.json` at a supported checkpoint before selection.
+  a closed, current-format `result.json` before selection or during the initial delivery
+  and finish review.
   Resume requires the saved `runtime-config.json` and a matching `evaluation-contract.json`.
   The contract checks evaluator settings, input locations, and a SHA-256 of evaluator files
   by relative path and contents. It skips Python bytecode and does not hash data inputs.
   Ctrl-C, SIGTERM, and reaching the time budget can close a run; a host killed outright by
-  SIGKILL or a node failure cannot be resumed from `state.json`. Interrupted repairs and
-  runs interrupted after selection are unsupported. Sessions, request history, evaluations
-  and budgets are carried over. A candidate without a matching evaluation fingerprint
+  SIGKILL or a node failure cannot be resumed from `state.json`. Interrupted repairs are
+  unsupported. After selection, continuation reuses the verified selection and retries
+  initial delivery and finish review without replanning. If the initial baseline evaluation
+  did not finish, it is retried before planning. Sessions, request history, evaluations and
+  budgets are carried over. A candidate without a matching evaluation fingerprint
   cannot be selected. An unfinished worker's response is reused only if the response and
   declared outputs are valid. Otherwise the worker continues its native session if usable,
   or restarts with an empty workspace. Resumed roles get an interruption message before their normal
@@ -308,17 +326,19 @@ material. The task layer carries progress forward between runs. In the VEC bundl
 - The next run's prepare script mounts that package as `/materials/baseline`, and closeout
   findings become task notes and role guidance.
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
-  export of the source, task, runtime, model snapshots, deployment script and validation
-  logs. It never submits a job and never copies credentials.
+  export of the source, task and evaluator code, runtime, model snapshots, deployment script
+  and validation logs. Evaluator code outside the export is copied into the task directory.
+  External inputs can remain path references. Freeze never submits a job or copies credentials.
 
 ## Events, accounting and audit
 
 - **Events** (`harness/events.py`): every line of `events.jsonl` has a UTC `timestamp` and a
   `type`. Lifecycle pairs (`planning_*`, `worker_*`, `generation_*`, `scoring_*`, `review_*`,
-  `delivery_*`, …) carry `status` and error type. Every host message is stored with its request
-  line and the role's system prompt. Any model request can therefore be rebuilt from
-  the event, the request file and the role trajectory. Event writing is best-effort and never
-  changes a run's outcome.
+  `delivery_*`, …) carry `status` and error type. Generation and scoring spans track
+  sandbox execution; `scoring_result_invalid` records a validation failure after a scorer
+  exits successfully. A `host_message` includes its request line and the appended role
+  prompt in `system_prompt`. Pi's native system sections and request-time extension edits
+  are separate. Event writing is best-effort and never changes a run's outcome.
 - **Accounting**: each completed model request logs Pi's usage (input, output, cache read and
   write, reasoning), cost and the runtime's price table. `harness audit` sums them per role,
   experiment and model, using the responding model and its prices when a fallback is

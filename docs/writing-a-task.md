@@ -71,7 +71,7 @@ arguments to every argv:
 | Program | Arguments | Runs with |
 |---|---|---|
 | `generate`, `finalize` | `/inputs/request/request.json /work/output` | candidate, public inputs (plus `delivery_inputs` for `finalize`) |
-| `command` (scorer) | `/inputs/request/request.json /work/result.json` | evaluator directory, generated outputs, private inputs |
+| `command` (scorer) | `/inputs/request/request.json /work/result.json` | candidate, public inputs, evaluator directory, generated outputs when present, private inputs |
 
 The request names everything by sandbox path:
 
@@ -88,7 +88,8 @@ The request names everything by sandbox path:
 
 `generated` appears only in a scoring request that followed a generation, and
 `private_inputs` only in scoring requests. `phase` is `development` or `delivery`. None of
-these sandboxes has network access, model credentials or research tools.
+these sandboxes has network access, model credentials or research tools. The generated
+tree may contain directories and regular files only.
 
 Without `generate`, the scorer reads the worker's files directly. Use `generate` whenever
 candidate code has to run, so that code never executes next to the truth. The toy scorer
@@ -105,7 +106,8 @@ The scorer writes one JSON object:
 
 - `valid`: the candidate could be evaluated and could be delivered. Invalid results have
   `score: null` and `passed: false`. Return invalid for candidate faults such as malformed
-  output. A scorer crash is an infrastructure error and stops the run.
+  output. A scorer crash is an infrastructure error and stops the run; a scorer stopped by
+  the memory guard returns an invalid result.
 - `score`: a finite number, higher is better, shown to the planner and reviewers.
 - `passed`: the evaluator's own verdict that the goal is met.
 - `metrics`, `feedback`: anything that helps roles diagnose. Lists longer than 16 items are
@@ -149,16 +151,17 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 
 | Field | Meaning |
 |---|---|
-| `provider`, `model`, `thinking` | default model for all roles; `roles.<role>` overrides any field per role |
+| `provider`, `model`, `thinking` | default model for all roles; `roles.<role>` overrides model and tool settings for a role |
 | `snapshot` | Pi `models.json` with the model descriptor (`researchrelay model-snapshot` writes one). A role can supply `models` instead of inheriting the default `snapshot`; if the role sets both, its `snapshot` takes precedence. |
-| `runtime_env`, `node_modules` | Python environment for sandboxes; Pi installation |
+| `runtime_env`, `node_modules` | Python environment with executable `bin/python`; Pi installation |
 | `cpus`, `max_workers` | total CPUs; parallel experiment limit (each gets a disjoint CPU subset) |
 | `planner_mode` | `"batch"` (default) asks the planner after the whole batch; `"rolling"` asks after each finished experiment, grouping results that arrive while the planner is busy |
 | `seconds`, `candidates`, `model_calls` | wall-clock, experiment and model-call budgets |
 | `max_worker_retries` | formal repairs per experiment after the first attempt (default 1) |
-| `default_tools`, `extensions`, `skills` | Pi tools and extensions given to roles |
+| `default_tools`, `extensions`, `skills` | Pi tools (a list of names), extensions and skill directories containing `SKILL.md` |
 | `auth_file`, `auth_fallbacks`, `quota_retry_seconds` | billing accounts and quota waiting, for providers that support accounts |
 | `network`, `network_allowlist` | `logged_proxy` (default) and optional host allowlist |
+| `web_search_config` | keyless web-search settings, mounted read-only in the role's private Pi profile |
 | `memory_guard` | stop the largest process before the job's memory limit (default true) |
 | `gpu` | optional worker GPU jobs; omit for a CPU-only run |
 
@@ -172,7 +175,8 @@ researchrelay harness audit --run runs/toy-1
 
 `check` and `prepare` read no credentials and call no model. `run` refuses to start without
 `--approve` and always needs a new output directory. `researchrelay harness freeze` builds a
-sealed launch package from a git commit. The default Slurm template is available from a
+sealed launch package from a git commit and includes a copy of the scorer. External data
+paths can still refer to live files: keep them fixed for the run. The default Slurm template is available from a
 checkout or the installed wheel; its generated script is for a Slurm cluster. Use
 `--template-dir` with [`examples/local/`](../examples/local/) to launch on the current machine.
 
@@ -335,8 +339,11 @@ The built-in providers show the range:
 
   Once the recorded total reaches the limit, the relay refuses new requests. In-flight
   requests can finish, and their cost can take the total over the limit. Requests with
-  unreadable usage are logged as `usd: null` and do not count toward the total. The cap
-  only tracks usage through relays configured to use this ledger.
+  unreadable usage are logged as `usd: null` and do not count toward the total. Terminal SSE
+  usage counts even if Pi disconnects before receiving it. A host crash before the ledger
+  append can leave a request unrecorded. The cap tracks relays configured to use this ledger.
 
 Register a new provider by adding it to `_register_builtins` in `providers/__init__.py`, or
-by calling `providers.register(MyProvider())` before the CLI runs.
+by calling `providers.register(MyProvider())` before the CLI runs. For a provider using
+a different Pi API, select its accounting adapter in
+`pi-extensions/research-tools/accounting.ts`; unlisted providers use OpenAI completions accounting.

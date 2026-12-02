@@ -45,8 +45,8 @@ PYTHONPATH=src:tests python -m pytest tests/test_toy_example.py --full-suite
 ```
 
 The test checks that the run completed and delivered 200 predictions. It also checks that
-the accepted experiment beat the baseline, and that no file a role can see mentions the
-private answers.
+the accepted experiment beat the baseline, and that shared `/work` files and role
+request logs do not mention the private answer path.
 
 ## What to look at in a run
 

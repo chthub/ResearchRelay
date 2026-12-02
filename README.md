@@ -6,8 +6,8 @@ ResearchRelay runs a team of LLM agents — planner, workers, experiment reviewe
 finish reviewer — on a research task with a locked evaluator, for 18–36 hours at a time
 without a human in the loop. Each run hands its best reviewed result and its written
 findings to the next run, like a relay. The agents never see the held-out truth: scoring
-happens on the host, in a separate sandbox, every candidate is compared with a fixed
-baseline on identical seeds, and a second model reviews each result before it is accepted.
+happens on the host in a separate sandbox. An experiment reviewer checks each result
+before acceptance. Tasks can supply a fixed baseline and paired scoring.
 
 It was built by one person, on personal LLM subscriptions, for the
 [Virtual Embryo Challenge 2026](https://virtualembryo.ai) Agent Team track. All three
@@ -69,8 +69,8 @@ baseline and whether the reviewer found its claimed contribution supported</summ
 | Design choice | What it buys | Where |
 |---|---|---|
 | **Sealed evaluator** — truth is mounted only into a host-side scoring sandbox | Agents cannot read, leak or overfit to held-out labels by inspection | `src/researchrelay/harness/evaluator.py` |
-| **Paired comparison against a fixed baseline** — identical seeds for candidate and baseline; on T1 a gain whose 95% interval includes zero is scored as no gain | Differences within seed-to-seed variation on T1 do not count as progress | task evaluators, e.g. `examples/vec/t1_score.py` |
-| **Separated roles with independent review** — planner, workers, per-experiment reviewer, finish reviewer | Every accepted result has a second model checking source, method and claims | `src/researchrelay/harness/agents.py`, role instructions |
+| **VEC: paired comparison against a fixed baseline** — identical seeds for candidate and baseline; on T1 a gain whose 95% interval includes zero is scored as no gain | Differences within seed-to-seed variation on T1 do not count as progress | task evaluators, e.g. `examples/vec/t1_score.py` |
+| **Separated roles with independent review** — planner, workers, per-experiment reviewer, finish reviewer | Every accepted experiment has a separate review of its source, method and claims | `src/researchrelay/harness/agents.py`, role instructions |
 | **Relay across runs** — the best reviewed result becomes the next baseline; closeout findings become task notes | Progress compounds over dozens of runs instead of restarting | baseline packages, task notes |
 | **Built to run unattended** — quota-aware account rotation, token refresh, resume from closed checkpoints | 18–36 h runs on consumer subscriptions | `src/researchrelay/harness/agents.py`, `src/researchrelay/providers/` |
 | **Task-agnostic core** — a task is inputs + evaluator + role instructions | Same engine ran three different biology tasks; a toy task is included | `examples/toy`, `examples/vec` |
@@ -89,15 +89,15 @@ papers describe them:
 | [The AI Scientist](https://arxiv.org/abs/2408.06292) (2024) | ML research papers, from idea to write-up | an LLM reviewer prompted with conference guidelines | staged pipeline: ideation, coding agent, write-up, LLM reviewer |
 | [AlphaEvolve](https://arxiv.org/abs/2506.13131) (2025) | programs for math and computing-systems problems | a user-supplied evaluation function returning scalar metrics | LLM ensemble proposes code diffs; an evolutionary program database selects |
 | [Co-Scientist](https://arxiv.org/abs/2502.18864) (2025) | biomedical hypotheses | tournament ranking among generated hypotheses; selected ones tested in the wet lab | multiple agents that generate, critique and refine hypotheses |
-| **ResearchRelay** | predictive methods for a task with held-out truth | a sealed scorer comparing it with a fixed baseline on identical seeds, then an independent LLM review | planner, parallel workers, per-experiment reviewer, finish reviewer |
+| **ResearchRelay** | predictive methods for a task with held-out truth | a locked scorer and a separate LLM review; VEC uses paired comparisons with a fixed baseline | planner, parallel workers, per-experiment reviewer, finish reviewer |
 
 What the combination adds:
 
-- **Candidates are compared on paired seeds.** Candidate and fixed baseline are scored on
+- **VEC candidates are compared on paired seeds.** Candidate and fixed baseline are scored on
   identical seeds in a sandbox the agents cannot read; on T1 a gain whose paired
   95% interval includes zero is scored as no gain, and on T2/T3 the reviewers judge the
   paired per-seed rows.
-- **A result is accepted only after a second model reviews it** against the worker's
+- **A result is accepted only after an experiment reviewer checks it** against the worker's
   source and claims, and a finish reviewer checks the delivery before it leaves the run.
 - **Progress carries across runs.** A reviewed best result, once the operator approves it,
   becomes the next run's fixed baseline and the closeout findings become task notes, so
@@ -106,10 +106,12 @@ What the combination adds:
 - **Development and hidden-test scores are reported side by side** for every official
   submission, including the ones that transferred badly.
 - **It runs on consumer subscriptions**, rotating accounts on quota limits. You can resume
-  an interrupted run with a current-format checkpoint saved before selection. Ctrl-C,
+  an interrupted run with a current-format checkpoint saved before selection or during
+  initial delivery and finish review. Ctrl-C,
   SIGTERM, and reaching the time budget can close a run (use `--extra-seconds` to extend
   the budget). A host killed outright by SIGKILL or a node failure leaves no closed
-  checkpoint to resume.
+  checkpoint to resume. Resuming an interrupted implementation or delivery repair is
+  unsupported.
 
 ## Quick start
 
