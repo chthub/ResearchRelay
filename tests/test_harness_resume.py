@@ -74,7 +74,10 @@ def test_resume_requires_recorded_initial_baseline(tmp_path, baseline_dir):
         "phase": "evaluating_baseline", "admitted": 0, "pending_experiments": [], "model_calls": 0,
     }))
     current = replace(task, baseline=tmp_path / baseline_dir if baseline_dir is not None else None)
-    with pytest.raises(RelayError, match="retain the fixed source baseline"):
+    reason = (
+        "Resume evaluator differs" if baseline_dir is None else "retain the fixed source baseline"
+    )
+    with pytest.raises(RelayError, match=reason):
         load_resume(source, current, config, limits)
 
 

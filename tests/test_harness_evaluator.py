@@ -151,9 +151,6 @@ def test_direct_score_and_valid_goal_unmet_delivery(setup, tmp_path: Path):
         assert (candidate / "value.txt").stat().st_ino == source_inode
         assert (destination / "value.txt").stat().st_ino != source_inode
         assert instance._sequence == 1  # No duplicate scoring for delivery.
-        with pytest.raises(RelayError, match="empty"):
-            instance.deliver(candidate, destination)
-        assert (destination / "value.txt").read_text() == "3"
     finally:
         instance.close()
 

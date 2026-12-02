@@ -169,8 +169,6 @@ def _without_accounts(config: dict) -> dict:
 def load_resume(
     source: Path, task: Task, config: dict, limits: Limits, *, extra_seconds: int = 0
 ) -> Resume:
-    if type(extra_seconds) is not int or extra_seconds < 0:
-        raise RelayError("extra_seconds must be a positive integer when supplied")
     source = source.resolve(strict=True)
     try:
         state = read_json(source / "result.json")
@@ -187,7 +185,6 @@ def load_resume(
             or ("gpu" in config and state.get("gpu_shutdown_pending") is True)
         )
         or state.get("delivered")
-        or (source / "delivery").exists()
     ):
         raise RelayError("Resume requires a closed interrupted research run without delivery")
     if state.get("selection") is not None and (
@@ -199,8 +196,6 @@ def load_resume(
     except FileNotFoundError as error:
         raise RelayError("Cannot resume: source run has no evaluation-contract.json") from error
     expected_contract = task.evaluation_contract()
-    if contract.get("has_baseline") != expected_contract["has_baseline"]:
-        raise RelayError("Resume must retain the fixed source baseline configuration")
     if json.dumps(contract, sort_keys=True) != json.dumps(expected_contract, sort_keys=True):
         raise RelayError("Resume evaluator differs from the source evaluator")
     if read_json(source / "task-view.json") != task.public_view():

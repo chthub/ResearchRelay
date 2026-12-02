@@ -7,7 +7,6 @@ process/session and its pinned PID namespace, never arbitrary PIDs.
 from __future__ import annotations
 
 import json
-import math
 import os
 import select
 import signal
@@ -127,8 +126,6 @@ class ManagedHandle:
         self._bytes = 0
         self._namespace_fd = None
         self.transport: RpcTransport | None = None
-        # Harness sandboxes are never frozen; callers still check this before RPC work.
-        self.paused = False
         self._setup()
         self._deadline_done = threading.Event()
         self._watcher = threading.Thread(
@@ -293,8 +290,6 @@ class ManagedHandle:
 
     @synchronized
     def send(self, command: dict):
-        if self.paused:
-            raise RuntimeError("STATE", "paused namespace cannot receive RPC work")
         if self.transport is None or self.closure is not None:
             raise RuntimeError("STATE", "role has no live RPC transport")
         return self.transport.send(command)
@@ -372,8 +367,6 @@ class ManagedHandle:
     @synchronized
     def stop(self, deadline: float) -> RuntimePoll:
         assert self.process is not None
-        if type(deadline) not in {int, float} or not math.isfinite(deadline):
-            raise RuntimeError("DEADLINE", "stop requires a finite deadline")
         observed_events = []
         if self.closure is None:
             self.reason = "stopped" if time.monotonic() < self.context.deadline else "deadline"
@@ -435,20 +428,12 @@ class RuntimeRegistry:
         self._mutex = threading.RLock()
         self._handles: list[ManagedHandle] = []
 
-    def handles_snapshot(
-        self, *, timeout: float = REGISTRY_LOCK_SECONDS
-    ) -> tuple[ManagedHandle, ...]:
+    def handles_snapshot(self) -> tuple[ManagedHandle, ...]:
         """Consistent read-only tuple of registered handles, including closed ones.
 
         A BUSY result is not evidence of an empty registry.
         """
-        if (
-            type(timeout) not in {int, float}
-            or not math.isfinite(timeout)
-            or not 0 <= timeout <= threading.TIMEOUT_MAX
-        ):
-            raise RuntimeError("CONTEXT", "snapshot timeout must be finite and bounded")
-        if not self._mutex.acquire(timeout=timeout):
+        if not self._mutex.acquire(timeout=REGISTRY_LOCK_SECONDS):
             raise RuntimeError("BUSY", "runtime registry snapshot lock deadline reached")
         try:
             return tuple(self._handles)

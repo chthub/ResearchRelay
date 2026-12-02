@@ -104,8 +104,6 @@ class Harness:
         limits: Limits,
         deadline: float,
     ):
-        if type(limits.max_workers) is not int or limits.max_workers < 1:
-            raise RelayError("max_workers must be a positive integer")
         self.task, self.directory = task, directory
         self.agents, self.evaluator, self.limits = agents, evaluator, limits
         self.deadline = deadline
@@ -914,8 +912,6 @@ class Harness:
 
     def run(self, *, resume: Resume | None = None) -> dict:
         self.directory.mkdir(parents=True, exist_ok=True)
-        if (self.directory / "state.json").exists():
-            raise RelayError("Run directory already contains a run; choose a new directory")
         error: BaseException | None = None
         delivered = False
         try:

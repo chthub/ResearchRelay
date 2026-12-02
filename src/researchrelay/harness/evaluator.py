@@ -395,10 +395,7 @@ class EvaluatorRunner:
             raise RelayError("Delivery requires a candidate with a valid evaluation")
         check_outputs(candidate, self.task.outputs)
         destination = destination.absolute()
-        if destination.is_symlink() or (
-            destination.exists()
-            and (not destination.is_dir() or next(destination.iterdir(), None) is not None)
-        ):
+        if destination.is_symlink():
             raise RelayError("Delivery destination must be a new, empty directory")
         finalize = self.task.evaluator.finalize
         source = (

@@ -178,17 +178,11 @@ class PiAgents:
     ):
         if not math.isfinite(deadline) or deadline <= time.monotonic():
             raise AgentError("Run deadline has expired")
-        if type(max_model_calls) is not int or max_model_calls < 0:
-            raise AgentError("max_model_calls must be a nonnegative integer")
-        if type(cpus) is not int or not 1 <= cpus <= len(os.sched_getaffinity(0)):
-            raise AgentError("CPU request exceeds the current allocation")
         self.root = root.absolute()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.config = config
         self.runtime_env, self.node_modules = runtime_env, node_modules
         self.cpus, self.deadline, self.max_model_calls = cpus, deadline, max_model_calls
-        if type(used_model_calls) is not int or not 0 <= used_model_calls <= max_model_calls:
-            raise AgentError("Invalid previous model-call usage")
         self._model_calls = used_model_calls
         self._cpu_set = tuple(sorted(os.sched_getaffinity(0))[:cpus])
         self._batch_count = 1
@@ -248,7 +242,6 @@ class PiAgents:
                         and not self._closed
                         and not session.disposed
                         and session.handle.closure is None
-                        and not session.handle.paused
                         and session.handle.process is not None
                         and session.handle.process.poll() is None
                     ):
@@ -292,13 +285,6 @@ class PiAgents:
 
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None:
         """Partition CPUs for assumptions; rolling roles claim each model call on demand."""
-        maximum = self.config.get("max_workers", 1)
-        if (
-            type(count) is not int
-            or type(maximum) is not int
-            or not 1 <= count <= min(self.cpus, maximum)
-        ):
-            raise AgentError("Worker batch exceeds cpus or max_workers")
         # The logical planner session persists on disk. Close its idle process so
         # an in-flight question can reopen it on the asking assumption's resources.
         if self._planner is not None:
@@ -434,8 +420,8 @@ class PiAgents:
             for name, source in sorted(sources.items()):
                 validate_role_mount_name(name)
                 source = source.absolute()
-                if source.is_symlink() or not source.exists():
-                    raise AgentError(f"Missing or symlinked role material: {name}")
+                if source.is_symlink():
+                    raise AgentError(f"Symlinked role material: {name}")
                 result.append(RestrictedMount(source, prefix + name))
         return tuple(result)
 
@@ -1243,7 +1229,7 @@ class PiAgents:
         on_question: Callable[[str], str] | None = None,
     ) -> dict:
         effective = min(self.deadline, deadline)
-        if not math.isfinite(deadline) or time.monotonic() >= effective:
+        if time.monotonic() >= effective:
             raise AgentError("Role deadline exceeded")
         scoped = getattr(self._local, "reservation", None) is not None
         pending_workers = len(request.get("running_experiments", [])) + len(

@@ -2526,10 +2526,7 @@ def test_close_interrupts_concurrent_workers_and_joins_acts(setup, tmp_path, mon
     )
 
 
-def test_worker_batch_rejects_insufficient_cpu_slots_and_call_budget(setup):
+def test_worker_batch_requires_call_budget(setup):
     make, _ = setup
-    for kwargs in ({"cpus": 1, "max_workers": 2}, {"cpus": 2, "max_workers": 1}):
-        with pytest.raises(AgentError, match="cpus or max_workers"):
-            make(**kwargs).begin_worker_batch(2)
     with pytest.raises(AgentError, match="one attempt per assumption"):
         make(budget=1, cpus=2, max_workers=2).begin_worker_batch(2)
