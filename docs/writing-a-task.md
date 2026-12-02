@@ -247,8 +247,12 @@ to deliver predictions or trained artifacts.
   directory to mount it read-only and put it on the job's library search path.
 
 Scripts read the same public paths and run in the worker's writable experiment directory.
-Keep the script and its dependencies in place while a job is queued or running. Logs and a
-job summary appear in `gpu-jobs/<job-id>/` in the experiment directory. When a worker
+Keep the script and its dependencies in place while a job is queued or running. The job
+fails at launch if the entry script has changed since submission. The job's `record.json`
+lists the relative paths, byte sizes and SHA-256 digests of regular experiment files up
+to 5 MiB at submission, excluding `gpu-jobs/` (including job outputs) and cache directories.
+The job reads the live workspace; dependencies are recorded but not checked at launch.
+Logs and a job summary appear in `gpu-jobs/<job-id>/` in the experiment directory. When a worker
 submits its result or the run shuts down, the host requests cancellation of unfinished
 jobs and waits for a terminal status. Scoring can proceed only after confirmation;
 if the backend does not confirm shutdown, the run reports GPU shutdown pending.

@@ -19,8 +19,18 @@ from ..common import RelayError
 from .events import emit
 from .gpu_backends import ACTIVE, GPUBackend, JobSpec, JobStatus, make_backend
 from .gpu_config import memory_mib, positive_int
+from .gpu_runner import script_digest
 
 _LOG = logging.getLogger(__name__)
+_MANIFEST_MAX_BYTES = 5 * 1024**2
+_MANIFEST_SKIP = {
+    "gpu-jobs",
+    ".cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "__pycache__",
+}
 
 
 def _write(path: Path, value: dict) -> None:
@@ -41,15 +51,42 @@ def _script(workspace: Path, value: object) -> tuple[str, str]:
     if not path.name or ".." in path.parts:
         raise RelayError("script must be a file path in your experiment directory")
     try:
-        fd = root_fd(workspace / path.parent)
-        try:
-            with os.fdopen(regular_fd(fd, path.name, single_link=False), "rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        finally:
-            os.close(fd)
+        digest = script_digest(workspace / path)
     except (OSError, RelayError) as error:
         raise RelayError(f"Cannot read script {value!r} as a regular experiment file") from error
     return str(inside / path), digest
+
+
+def _file_manifest(workspace: Path) -> list[dict]:
+    files = []
+    for directory, subdirs, names in workspace.walk():
+        subdirs[:] = [name for name in subdirs if name not in _MANIFEST_SKIP]
+        try:
+            fd = root_fd(directory)
+        except OSError:
+            continue  # The workspace is live; a directory may have disappeared.
+        try:
+            for name in names:
+                if name in _MANIFEST_SKIP:
+                    continue
+                try:
+                    with os.fdopen(regular_fd(fd, name, single_link=False), "rb") as stream:
+                        if os.fstat(stream.fileno()).st_size > _MANIFEST_MAX_BYTES:
+                            continue
+                        data = stream.read(_MANIFEST_MAX_BYTES + 1)
+                except (OSError, RelayError):
+                    continue
+                if len(data) <= _MANIFEST_MAX_BYTES:
+                    files.append(
+                        {
+                            "path": (directory / name).relative_to(workspace).as_posix(),
+                            "size": len(data),
+                            "sha256": hashlib.sha256(data).hexdigest(),
+                        }
+                    )
+        finally:
+            os.close(fd)
+    return sorted(files, key=lambda entry: entry["path"])
 
 
 def _interpreter(runtime_env: Path, value: object) -> str:
@@ -117,6 +154,7 @@ class GPUJobs:
                                     "cpus",
                                     "memory_mib",
                                     "script_sha256",
+                                    "file_manifest",
                                     "transitions",
                                 )
                             },
@@ -257,6 +295,7 @@ class GPUJobs:
                     "mounts": [(str(m.source), m.target) for m in mounts],
                 },
             )
+            job["file_manifest"] = _file_manifest(workspace)
             self._save(job)
             self.jobs[identifier] = job
             emit(

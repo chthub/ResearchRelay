@@ -149,6 +149,34 @@ def test_limits_evidence_and_cancellation(managed):
         manager.submit(1, workspace, (), command)
 
 
+def test_submission_records_small_experiment_files(managed):
+    manager, workspace, _ = managed
+    included = {
+        "script.py": b"print(42)\n",
+        "lib/helpers.py": b"VALUE = 1\n",
+        "settings": b"x=2\n",
+    }
+    ignored = ("gpu-jobs/previous/stdout.log", "lib/__pycache__/helper.pyc", ".cache/cache")
+    for name in (*included, *ignored):
+        path = workspace / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(included.get(name, b"ignored"))
+    with (workspace / "large.txt").open("wb") as stream:
+        stream.truncate(5 * 1024**2 + 1)
+    (workspace / "alias").symlink_to("script.py")
+    os.mkfifo(workspace / "pipe")
+    identifier = manager.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    (workspace / "settings").write_text("x=3\n")
+    for directory in (manager.root, workspace / "gpu-jobs"):
+        record = json.loads((directory / identifier / "record.json").read_text())
+        assert record["file_manifest"] == [
+            {"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            for name, data in sorted(included.items())
+        ]
+
+
 def test_poll_error_leaves_running_job_active(managed, monkeypatch):
     manager, workspace, backend = managed
     identifier = manager.submit(
@@ -539,6 +567,7 @@ def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
         "workspace": str(workspace),
         "runtime_env": sys.prefix,
         "command": command,
+        "script_sha256": hashlib.sha256((workspace / "script.py").read_bytes()).hexdigest(),
         "mounts": [(str(public), "/inputs/data/public")],
         "driver_library_dir": str(libs),
     }
@@ -568,6 +597,11 @@ def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
     assert gpu[gpu.index(str(workspace)) - 1] == "--bind"
     assert "--unshare-net" in gpu and "/run/relay-model.sock" not in gpu
     assert gpu[gpu.index("--") + 1 :] == list(command)
+
+    (workspace / "script.py").write_text("print(43)\n")
+    with pytest.raises(RelayError, match="entry script changed after submission"):
+        gpu_runner.run_job(spec)
+    assert sandbox_commands == [gpu]
 
 
 @pytest.mark.integration
