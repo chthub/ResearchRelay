@@ -8,14 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from researchrelay.harness import pi_launch
-
 EXTENSION = Path(__file__).parents[1] / "pi-extensions/no-detach/index.ts"
 PROBE = """
 const m = await import(process.argv[1]);
 const cases = JSON.parse(process.argv[2]);
 const reasons = cases.map((c) => m.detachReason(c) ?? null);
-console.log(JSON.stringify({rejection: m.REJECTION, reasons}));
+console.log(JSON.stringify({reasons}));
 """
 
 REJECTED = {
@@ -138,14 +136,12 @@ const cases = JSON.parse(process.argv[2]);
 console.log(JSON.stringify({
   reasons: cases.map(c => m.waitReason(c) ?? null),
   background: cases.map(c => m.waitReason(c, true) ?? null),
-  text: m.WAIT_REJECTION
 }));
 """
     result = run_probe(rejected + allowed, probe)
     assert all(result["reasons"][: len(rejected)])
     assert not any(result["reasons"][len(rejected) :])
     assert not any(result["background"])
-    assert result["text"] == pi_launch.WAIT_REJECTION
 
 
 @pytest.mark.integration
@@ -163,6 +159,8 @@ console.log(JSON.stringify({inputs, blocked}));
 """
     result = run_probe([], probe)
     assert result["blocked"]["block"]
+    assert "waiting with sleep" in result["blocked"]["reason"]
+    assert "background jobs" not in result["blocked"]["reason"]
     for row in result["inputs"]:
         assert row["command"].startswith("set -o pipefail;\n")
     completed = subprocess.run(["bash", "-c", result["inputs"][0]["command"]], timeout=5)
@@ -170,8 +168,36 @@ console.log(JSON.stringify({inputs, blocked}));
 
 
 @pytest.mark.integration
-def test_rejection_text_matches_the_host_copy():
-    assert run_probe([])["rejection"] == pi_launch.DETACH_REJECTION
+def test_detach_rejection_only_suggests_the_active_bash_option():
+    probe = """
+const m = await import(process.argv[1]);
+async function reject(active, properties) {
+  let handler;
+  m.default({
+    on: (name, callback) => { handler = callback; },
+    getActiveTools: () => active ? ['bash'] : [],
+    getAllTools: () => [{name: 'bash', parameters: {type: 'object', properties}}],
+  });
+  return await handler({toolName: 'bash', input: {command: 'sleep 1 &'}});
+}
+const command = {type: 'string'};
+const background = {type: 'boolean'};
+console.log(JSON.stringify({
+  stock: await reject(true, {command}),
+  extended: await reject(true, {command, background}),
+  inactive: await reject(false, {command, background}),
+}));
+"""
+    result = run_probe([], probe)
+    assert all(row["block"] for row in result.values())
+    assert "foreground" in result["stock"]["reason"]
+    assert "background: true" not in result["stock"]["reason"]
+    assert "background: true" in result["extended"]["reason"]
+    assert "background: true" not in result["inactive"]["reason"]
+
+
+@pytest.mark.integration
+def test_extension_has_no_runtime_imports():
     # The extension must stay loadable from its read-only mount: no runtime imports.
     imports = re.findall(r"^import .*$", EXTENSION.read_text(), flags=re.M)
     assert imports == ['import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";']

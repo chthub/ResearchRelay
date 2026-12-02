@@ -13,16 +13,6 @@ PROJECT = PACKAGE_ROOT.parents[1]
 BUILTIN_EXTENSIONS = {"codemode", "tool_search"}
 # The assembled task goes into Pi's system prompt from this read-only file.
 TASK_IN_SANDBOX = "/task.md"
-# Host copies of the extension's fixed tool errors (REJECTION and WAIT_REJECTION in its index.ts).
-DETACH_REJECTION = (
-    "Rejected: nohup, setsid, disown and a background `&` start processes that this tool does not "
-    "track; they are killed when the run ends and their output never reaches you. Run the command "
-    "with the bash tool's background: true instead (`a & b & wait` inside one command is allowed)."
-)
-WAIT_REJECTION = (
-    "Rejected: waiting with sleep. Results of background jobs arrive automatically as "
-    "messages; do other work or end your turn."
-)
 
 
 def resource_path(relative: str) -> Path:
