@@ -9,47 +9,35 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from ..requests import read_request
+from ..runfiles import experiment_number, lineage_runs, read_json, read_jsonl
+from ..runfiles import session_files as locate_sessions
 
 
 def read(path: Path) -> dict:
-    return json.loads(path.read_text()) if path.is_file() else {}
+    return read_json(path, strict=True)
 
 
-def records(path: Path, cache: dict | None = None, warnings: list | None = None):
-    if cache is not None:
+def records(path: Path, cache: dict | None = None):
+    if cache is None:
+        yield from read_jsonl(path, strict=True)
+    else:
         key = path.resolve()
         if key not in cache:
-            cache[key] = list(records(path, warnings=cache.setdefault("_warnings", [])))
+            cache[key] = list(
+                read_jsonl(path, strict=True, warnings=cache.setdefault("_warnings", []))
+            )
         yield from cache[key]
-    elif path.is_file():
-        with path.open() as stream:
-            for line, raw in enumerate(stream, 1):
-                if raw.strip():
-                    try:
-                        yield line, json.loads(raw)
-                    except ValueError as error:
-                        if not raw.endswith("\n"):
-                            if warnings is not None:
-                                warnings.append(
-                                    {
-                                        "path": str(path),
-                                        "line": line,
-                                        "reason": "Truncated final JSONL record ignored",
-                                    }
-                                )
-                            continue
-                        raise ValueError(f"Malformed audit input {path}:{line}") from error
 
 
 def session_files(run: Path):
     """Read native histories by their owning role directory."""
-    for path in sorted((run / "sessions").glob("*/*.jsonl")):
+    for path in sorted(locate_sessions(run)):
         name = path.parent.name
         if name in {"planner", "finish_reviewer"}:
             yield path, name, None
-        elif match := re.fullmatch(r"worker_reviewer(\d+)-(worker|reviewer)", name):
-            role = "worker" if match[2] == "worker" else "experiment_reviewer"
-            yield path, role, int(match[1])
+        elif (number := experiment_number(name)) is not None and name.startswith("worker_reviewer"):
+            if name.endswith(("-worker", "-reviewer")):
+                yield path, "worker" if name.endswith("-worker") else "experiment_reviewer", number
 
 
 def request(agent: Path) -> dict:
@@ -57,19 +45,7 @@ def request(agent: Path) -> dict:
 
 
 def source_runs(run: Path) -> list[Path]:
-    """Oldest first; missing sources remain a reported gap, never guessed elsewhere."""
-    chain = []
-    while run not in chain and run.is_dir():
-        chain.append(run)
-        result = read(run / "result.json") or read(run / "state.json")
-        source = (result.get("continuation") or {}).get("source")
-        if not source:
-            break
-        source = Path(source)
-        if not source.is_absolute():
-            break
-        run = source.resolve()
-    return list(reversed(chain))
+    return [*reversed(lineage_runs(run)), run]
 
 
 def mount_snapshots(run: Path) -> list[dict]:
@@ -348,7 +324,11 @@ def combine(segments: list[tuple[Path, dict]]) -> dict:
                 {
                     k: data[k]
                     for k in (
-                        "requests", "success", "failed", "unfinished_requests", "expected_nonzero"
+                        "requests",
+                        "success",
+                        "failed",
+                        "unfinished_requests",
+                        "expected_nonzero",
                     )
                 }
             )

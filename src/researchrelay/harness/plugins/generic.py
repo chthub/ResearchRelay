@@ -8,13 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from ..events import event_intervals, intervals_summary, seconds
+from ..runfiles import UsageCollector, read_json
 from . import closeout, mechanical
-from .usage import UsageCollector
-from .usage import markdown as usage_markdown
-
-
-def read(path: Path) -> dict:
-    return json.loads(path.read_text()) if path.is_file() else {}
 
 
 def records(path: Path, cache: dict | None = None):
@@ -46,7 +41,7 @@ def _agents(
     model_seen = set()
     tool_seen = set()
     for agent in sorted((run / "agents").glob("*")):
-        role = read(agent / "host/role.json").get("role", "unknown")
+        role = read_json(agent / "host/role.json", strict=True).get("role", "unknown")
         req = mechanical.request(agent)
         proc: dict[str, Any] = {
             "instance": agent.name,
@@ -140,15 +135,18 @@ def _agents(
 
 
 def _segment(run_dir: Path, out_dir: Path, record_cache: dict) -> dict:
-    result = read(run_dir / "result.json") or read(run_dir / "state.json")
+    result = read_json(run_dir / "result.json", strict=True) or read_json(
+        run_dir / "state.json", strict=True
+    )
     candidates = ([result["baseline"]] if result.get("baseline") else []) + result.get(
         "history", []
     )
     known = {c["number"] for c in candidates}
     for pending in result.get("pending_experiments", []):
         if pending["number"] not in known:
-            evaluation = read(
-                run_dir / "work" / f"worker_reviewer{pending['number']}" / "evaluation.json"
+            evaluation = read_json(
+                run_dir / "work" / f"worker_reviewer{pending['number']}" / "evaluation.json",
+                strict=True,
             )
             candidates.append(
                 {**pending, "accepted": None, "evaluation": evaluation, "pending": True}
@@ -251,6 +249,40 @@ def _segment(run_dir: Path, out_dir: Path, record_cache: dict) -> dict:
     lines += usage_markdown(report["usage"])
     (out_dir / "report.md").write_text("\n".join(lines) + "\n")
     return report
+
+
+def usage_markdown(report: dict) -> list[str]:
+    lines = ["", "## Tokens, cache and API-equivalent cost", "", report["note"], ""]
+    for title, groups in (
+        ("Total", {"all": report["totals"]}),
+        ("Role", report["by_role"]),
+        ("Experiment", report["by_experiment"]),
+        ("Model", report["by_model"]),
+    ):
+        lines += [
+            f"### {title}",
+            "",
+            "| Group | Requests | Usage / cost records | Input | Output | Cache read | "
+            "Cache write | Reasoning | Cache read / all input | USD |",
+            "|---|---:|---|---:|---:|---:|---:|---:|---|---:|",
+        ]
+        for name, row in groups.items():
+            t, cost = row["tokens"], row["cost_usd"]
+            rate = (
+                f"{100 * row['cache_hit_rate']:.2f}%"
+                if row["cache_hit_rate"] is not None
+                else "unknown"
+            )
+            usd = f"{cost['total']:.6f}" if cost is not None else "unknown"
+            lines.append(
+                f"| {name} | {row['requests']} | "
+                f"{row['usage_requests']} / {row['cost_requests']} | "
+                f"{t['input']} | {t['output']} | {t['cacheRead']} | "
+                f"{t['cacheWrite']} | {t['reasoning']} | "
+                f"{row['cache_hit_numerator']} / {row['cache_hit_denominator']} ({rate}) | {usd} |"
+            )
+        lines.append("")
+    return lines
 
 
 def audit(

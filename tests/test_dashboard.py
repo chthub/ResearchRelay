@@ -253,14 +253,14 @@ def test_live_refresh_groups_events_once(tmp_path, monkeypatch):
     run.facts()
     append_dashboard_event(run, {"type": "model_request", "experiment": 1})
     calls = 0
-    original = facts.event_number
+    original = facts.experiment_number
 
     def count(event):
         nonlocal calls
         calls += 1
         return original(event)
 
-    monkeypatch.setattr(facts, "event_number", count)
+    monkeypatch.setattr(facts, "experiment_number", count)
     run.facts()
     assert calls <= 161
 

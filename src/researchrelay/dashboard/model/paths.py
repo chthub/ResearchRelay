@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from .records import read_json
+from ...harness.runfiles import read_json
 
 
 def role_paths(run, row: dict, config: dict) -> dict:

@@ -1,11 +1,128 @@
-"""Stored Pi usage/cost aggregation; no pricing lookup or provider calls."""
+"""Read stored run files without executing a run or importing its audit."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+
+
+def read_json(path: Path, *, strict: bool = False) -> dict:
+    try:
+        value = json.loads(path.read_text("utf-8"))
+        if isinstance(value, dict):
+            return value
+        if strict:
+            raise ValueError(f"Expected a JSON object in {path}")
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        if strict:
+            raise
+    return {}
+
+
+def read_jsonl(
+    path: Path, *, strict: bool = False, warnings: list[dict] | None = None
+) -> Iterator[tuple[int, dict]]:
+    """Yield line numbers; strict readers tolerate only a truncated final line."""
+    try:
+        with path.open("rb") as stream:
+            for line, raw in enumerate(stream, 1):
+                if not raw.strip():
+                    continue
+                try:
+                    value = json.loads(raw.decode("utf-8"))
+                    if not isinstance(value, dict):
+                        raise ValueError("Expected a JSON object")
+                except ValueError as error:
+                    if strict:
+                        if raw.endswith(b"\n"):
+                            raise ValueError(f"Malformed audit input {path}:{line}") from error
+                        if warnings is not None:
+                            warnings.append(
+                                {
+                                    "path": str(path),
+                                    "line": line,
+                                    "reason": "Truncated final JSONL record ignored",
+                                }
+                            )
+                    continue
+                yield line, value
+    except FileNotFoundError:
+        pass
+    except OSError:
+        if strict:
+            raise
+
+
+def experiment_number(source: str | Path | dict) -> int | None:
+    if isinstance(source, dict):
+        selected = source.get("selection") if "selection" in source else source.get("best")
+        for number in (
+            source.get("experiment"),
+            source.get("number"),
+            (source.get("latest") or {}).get("number"),
+            (selected or {}).get("number"),
+        ):
+            if isinstance(number, int):
+                return number
+        source = str(source.get("candidate", ""))
+    path = Path(source)
+    for part in path.parts:
+        if match := re.fullmatch(r"worker_reviewer(\d+)(?:-(?:worker|reviewer))?", part):
+            return int(match[1])
+    match = re.match(r"(\d+)-", path.name)
+    return int(match[1]) if match else None
+
+
+def continuation_source(path: Path, *, legacy: bool = False) -> Path | None:
+    first, second = ("state.json", "result.json") if legacy else ("result.json", "state.json")
+    state = read_json(path / first, strict=not legacy) or read_json(
+        path / second, strict=not legacy
+    )
+    source = (state.get("continuation") or {}).get("source")
+    if not source or not isinstance(source, str):
+        return None
+    source = Path(source)
+    if legacy and (source / "run").is_dir():
+        source /= "run"
+    if (legacy or source.is_absolute()) and source.is_dir():
+        return source.resolve()
+    return None
+
+
+def lineage_runs(path: Path, *, legacy: bool = False) -> list[Path]:
+    """Follow continuation sources, newest source first, excluding the current run."""
+    sources = []
+    seen = {path.resolve()}
+    while (source := continuation_source(path, legacy=legacy)) is not None and source not in seen:
+        seen.add(source)
+        sources.append(source)
+        path = source
+    return sources
+
+
+def session_files(run: Path, directory: Path | None = None, pattern: str = "*.jsonl") -> list[Path]:
+    """Locate native sessions under the run, or under a specific role's session directory."""
+    root = run.resolve()
+    paths = (
+        directory.glob(pattern)
+        if directory is not None
+        else (root / "sessions").glob("*/" + pattern)
+    )
+    files = []
+    for path in paths:
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_relative_to(root) and resolved.is_file():
+            files.append(resolved)
+    return list(dict.fromkeys(files))
+
 
 TOKEN_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens")
 COST_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "total")
@@ -17,10 +134,6 @@ NOTE = (
     "Missing usage/cost stays unknown. "
     "Scope: this run directory only; continuation source runs are not implicitly added."
 )
-
-
-def _read(path: Path) -> dict:
-    return json.loads(path.read_text()) if path.is_file() else {}
 
 
 class UsageCollector:
@@ -129,10 +242,10 @@ class UsageCollector:
         instance = record["instance"]
         if instance not in self.catalogs:
             path = self.run / "agents" / instance / "pi-home/models.json"
-            self.catalogs[instance] = _read(path)
+            self.catalogs[instance] = read_json(path, strict=True)
         provider, model = record.get("provider"), record.get("model")
         if provider is None or model is None:
-            role = _read(self.run / "agents" / instance / "host/role.json")
+            role = read_json(self.run / "agents" / instance / "host/role.json", strict=True)
             provider, model = role.get("provider", "unknown"), role.get("model", "unknown")
             record.update(provider=provider, model=model)
         prices = record.get("prices")
@@ -179,9 +292,7 @@ def usage_totals(records: list[dict]) -> dict:
         "cache_hit_numerator": tokens["cacheRead"],
         "cache_hit_denominator": denominator,
         "cache_hit_rate": tokens["cacheRead"] / denominator if denominator else None,
-        "cost_usd": {
-            key: sum(r["cost"].get(key, 0) or 0 for r in priced) for key in COST_FIELDS
-        }
+        "cost_usd": {key: sum(r["cost"].get(key, 0) or 0 for r in priced) for key in COST_FIELDS}
         if priced
         else None,
         "sources": dict(Counter(r.get("source", "missing") for r in records)),
@@ -201,37 +312,3 @@ def summarize_usage(rows: list[dict], summarize: Callable[[list[dict]], dict]) -
         "by_experiment": {key: summarize(value) for key, value in sorted(experiments.items())},
         "by_model": {key: summarize(value) for key, value in sorted(models.items())},
     }
-
-
-def markdown(report: dict) -> list[str]:
-    lines = ["", "## Tokens, cache and API-equivalent cost", "", report["note"], ""]
-    for title, groups in (
-        ("Total", {"all": report["totals"]}),
-        ("Role", report["by_role"]),
-        ("Experiment", report["by_experiment"]),
-        ("Model", report["by_model"]),
-    ):
-        lines += [
-            f"### {title}",
-            "",
-            "| Group | Requests | Usage / cost records | Input | Output | Cache read | "
-            "Cache write | Reasoning | Cache read / all input | USD |",
-            "|---|---:|---|---:|---:|---:|---:|---:|---|---:|",
-        ]
-        for name, row in groups.items():
-            t, cost = row["tokens"], row["cost_usd"]
-            rate = (
-                f"{100 * row['cache_hit_rate']:.2f}%"
-                if row["cache_hit_rate"] is not None
-                else "unknown"
-            )
-            usd = f"{cost['total']:.6f}" if cost is not None else "unknown"
-            lines.append(
-                f"| {name} | {row['requests']} | "
-                f"{row['usage_requests']} / {row['cost_requests']} | "
-                f"{t['input']} | {t['output']} | {t['cacheRead']} | "
-                f"{t['cacheWrite']} | {t['reasoning']} | "
-                f"{row['cache_hit_numerator']} / {row['cache_hit_denominator']} ({rate}) | {usd} |"
-            )
-        lines.append("")
-    return lines

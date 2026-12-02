@@ -8,16 +8,14 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from ...harness.runfiles import continuation_source, lineage_runs, read_json
 from ..profile import lookup
 from ..slurm import job_state
 from . import gpu
 from .facts import (
     ENDED_STATUS,
-    continuation_source,
     lineage_roles,
-    lineage_runs,
     path_profile,
-    read_json,
     runtime_config,
     stamp,
 )
@@ -102,7 +100,7 @@ def elapsed_of(state: dict, ended: bool, run) -> float | None:
         value += max(0.0, time.time() - stamp(run.path / "state.json"))
     if run.segments:
         # The latest state already includes its ancestors; add only other branches.
-        lineage = {run.path, *lineage_runs(run.path)}
+        lineage = {run.path, *lineage_runs(run.path, legacy=True)}
         for part in run.segments:
             if part.path in lineage:
                 continue
@@ -278,7 +276,7 @@ def attention(summary: dict, stats: dict, facts: dict) -> list[dict]:
 
 def segment_rows(run) -> list[dict]:
     parts = run.segments
-    parents = {part.path: continuation_source(part.path) for part in parts}
+    parents = {part.path: continuation_source(part.path, legacy=True) for part in parts}
     names = {part.path: part.name for part in parts}
     rows = []
     for part in parts:
@@ -523,7 +521,7 @@ def timeline(run, profiles) -> dict:
     facts = run.facts()
     profile = profiles.for_run(run, str(facts["task"].get("name") or ""))
     visible_roles = (
-        lineage_roles(facts["roles"], set(lineage_runs(run.path)))
+        lineage_roles(facts["roles"], set(lineage_runs(run.path, legacy=True)))
         if run.segments
         else facts["roles"]
     )
