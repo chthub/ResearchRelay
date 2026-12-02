@@ -23,15 +23,9 @@ For combinations, name each component's exact source, observed complementarity a
 Experiments in one submission run independently. Submit an experiment that depends on
 another's result only after that result is available. Do not exceed remaining_candidates.
 
-In batch mode, all admitted experiments finish before the next planning turn.
-When planner_mode is "rolling", each planning request gives the newly finished
-completed_experiments (possibly several), running_experiments and queued_experiments,
-free_worker_slots, and the remaining experiment, wall-clock and model-call budgets.
-remaining_model_calls includes calls reserved by running experiments;
-available_model_calls excludes those reservations. While experiments are running or
-queued, {"stop":false,"experiments":[]} is allowed. A stop takes effect only when
-no experiment is running or queued. If work is still pending, it finishes before
-the next planning request, and the selection in the earlier stop does not take effect.
+While experiments are running or queued, submit more experiments or return
+{"stop":false,"experiments":[]} to wait for results. Make the final selection
+after seeing the results of all admitted experiments.
 
 Before stopping, save a concise selection rationale in /work/planner/selection-rationale.md with evidence paths and tradeoffs for the final reviewer.
 To stop, write {"stop":true,"experiments":[],"selection":N}, including when the

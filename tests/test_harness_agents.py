@@ -333,7 +333,7 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
     )
     assert "You are the worker" not in prompts[0]["message"]
     assert "Implement request.instruction" in prompts[0]["message"]
-    assert "Read the last line of /materials/host/request.jsonl" in prompts[0]["message"]
+    assert "Apply field updates from /materials/host/request.jsonl" in prompts[0]["message"]
     assert "worker-response.json" in prompts[0]["message"]
     if fake:
         assert len(prompts) == 2
@@ -476,7 +476,7 @@ def test_worker_repair_reopens_original_session_or_starts_fresh(
             "Address the review findings in /work/worker_reviewer1/review.json: "
             "Fix the off-by-one implementation; preserve the design.\n"
             "The evaluation is at /work/worker_reviewer1/evaluation.json; "
-            "read request.evaluation in the last line of "
+            "read request.evaluation from "
             "/materials/host/request.jsonl for the previous result. "
             "Fix the implementation in the same /work/worker_reviewer1/output "
             "without changing the hypothesis. "
@@ -871,17 +871,15 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
         shared_probe={
             "read": [
                 "/pi/web-search.json",
-                f"{agent_home}/web-search.json",
                 f"{agent_home}/lsp/lsp.lock.json",
             ],
-            "write": [f"{agent_home}/lsp/logs/probe"],
+            "write": [f"{agent_home}/lsp/logs/probe", "/pi/web-search.json"],
             "hidden": [],
         },
     )
     reads = result["shared_reads"]
-    assert json.loads(reads["/pi/web-search.json"]) == json.loads(
-        reads[f"{agent_home}/web-search.json"]
-    )
+    assert json.loads(reads["/pi/web-search.json"])
+    assert result["shared_writes"]["/pi/web-search.json"] == "EROFS"
     assert reads[f"{agent_home}/lsp/lsp.lock.json"] == "{}"
     assert result["shared_writes"][f"{agent_home}/lsp/logs/probe"] is True
     assert not (workspace / "home").exists()
@@ -933,7 +931,6 @@ def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remo
             agent_home = home / "home/.pi/agent"
             inside = ("/pi/home" if reviewer else f"/work/{workspace.name}/home") + "/.pi/agent"
             if attempt and remove_extra:
-                (agent_home / "web-search.json").unlink()
                 shutil.rmtree(agent_home / "lsp/bin")
             reads = act(
                 runner,
@@ -942,7 +939,6 @@ def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remo
                 shared_probe={
                     "read": [
                         "/pi/web-search.json",
-                        f"{inside}/web-search.json",
                         f"{inside}/lsp/lsp.lock.json",
                         f"{inside}/lsp/bin/server",
                     ],
@@ -951,10 +947,15 @@ def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remo
                 },
             )["shared_reads"]
             assert json.loads(reads["/pi/web-search.json"])["marker"] == role
-            assert reads[f"{inside}/web-search.json"] == reads["/pi/web-search.json"]
+            assert not (agent_home / "web-search.json").exists()
             assert reads[f"{inside}/lsp/lsp.lock.json"] == reads[f"{inside}/lsp/bin/server"] == role
         runner.begin_worker_batch(1)  # Force the next planner turn to reopen Pi too.
     assert len(released) == 2 * len(workspaces)
+    host = runner.root / "worker_reviewer1-worker/host"
+    first = json.loads((host / "launches/1.json").read_text())
+    second = json.loads((host / "launches/2.json").read_text())
+    assert first["instance_id"] != second["instance_id"]
+    assert json.loads((host / "paths.json").read_text()) == second
 
 
 @pytest.mark.parametrize("fake", ["planner_stop_only_once", "planner_empty_once"])
@@ -1876,6 +1877,7 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
             }
         },
     )
+    checked_env = {"OPENAI_API_KEY"}
     if provider == codex.NAME:
         write_json(
             host_file,
@@ -1899,6 +1901,7 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
         key_envs = {key_env}
         if api is not glm:
             key_envs.add("ANTHROPIC_API_KEY" if api is claude else "DEEPSEEK_API_KEY")
+        checked_env = key_envs | {key_file_env}
         monkeypatch.setenv(key_file_env, str(host_file))
         for env in key_envs:
             monkeypatch.setenv(env, real)
@@ -1915,10 +1918,8 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
         auth = visible["auth"][provider]
         assert auth["access"].endswith(".placeholder") and not auth["refresh"]
         assert result["account_id"] == "fake-account"
-        assert "OPENAI_API_KEY" not in visible["env"]
     else:
         assert saved["apiKey"] == api.PLACEHOLDER_KEY and not visible["auth"]
-        assert not (key_envs | {key_file_env}).intersection(visible["env"])
         if api is glm:
             base_url += "/v1"
             events = runner.root.parent / "events.jsonl"
@@ -1927,6 +1928,7 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
                 if path.is_file():
                     assert real.encode() not in path.read_bytes(), path
     assert saved["baseUrl"] == saved["models"][0]["baseUrl"] == base_url
+    assert not checked_env.intersection(visible["env"])
     paths = json.loads(next(runner.root.glob("*-worker/host/paths.json")).read_text())["paths"]
     assert "/run/relay-model.sock" in {entry["target"] for entry in paths}
 
