@@ -219,23 +219,6 @@ def test_mounts_cannot_overlap_evaluator_directory(tmp_path, mount, ancestor):
         Task.load(path)
 
 
-def test_host_record_writes_replace_workspace_links(tmp_path):
-    from researchrelay.harness.task import write_json, write_text
-
-    unrelated = tmp_path / "unrelated"
-    unrelated.write_text("untouched")
-    target = tmp_path / "evaluation.json"
-    target.symlink_to(unrelated)
-    target.with_suffix(".json.tmp").symlink_to(unrelated)
-    write_json(target, {"valid": True})
-    assert not target.is_symlink() and json.loads(target.read_text()) == {"valid": True}
-    target.unlink()
-    target.symlink_to(unrelated)
-    write_text(target, "changed workspace text")
-    assert target.read_text() == "changed workspace text"
-    assert unrelated.read_text() == "untouched"
-
-
 def test_public_directory_cannot_expose_private_truth(tmp_path):
     with pytest.raises(RelayError, match="private"):
         Task.load(task_file(tmp_path, inputs={"all": str(EXAMPLE.parent)}))

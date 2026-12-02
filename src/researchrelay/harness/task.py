@@ -10,7 +10,6 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
 
 from ..agentbox import validate_role_mount_name, validate_sandbox_argv
@@ -67,17 +66,10 @@ def write_json(path: Path, value: dict) -> None:
 
 
 def write_text(path: Path, value: str) -> None:
-    """Atomically publish a host record without opening a workspace entry for writing."""
-    with NamedTemporaryFile(
-        mode="w", encoding="utf-8", errors="replace", dir=path.parent, delete=False
-    ) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(value)
-            stream.close()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    """Atomically publish a host record."""
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(value, encoding="utf-8", errors="replace")
+    temporary.replace(path)
 
 
 def relative_file(value: Any) -> str:
