@@ -549,6 +549,7 @@ def test_rolling_resume_keeps_out_of_order_results_and_pending_experiments(tmp_p
     config = {"planner_mode": "rolling"}
     write_json(source.directory / "runtime-config.json", config)
     write_json(source.directory / "task-view.json", source.task.public_view())
+    write_json(source.directory / "evaluation-contract.json", source.task.evaluation_contract())
     resume = load_resume(source.directory, source.task, config, source.limits)
     assert {1, 4} <= set(resume.restart_workers) <= {1, 4, 5}
     assert not (source.directory / "work/worker_reviewer6").exists()

@@ -271,7 +271,7 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
 
     source, task, config, limits = source_run(tmp_path)
     (source / "work/worker_reviewer1/worker-response.json").unlink()
-    session = source / "agents/worker_reviewer1-worker/pi-home/sessions/old.jsonl"
+    session = source / "sessions/worker_reviewer1-worker/worker.jsonl"
     session.parent.mkdir(parents=True)
     session.write_text(
         '{"type":"session","version":3,"id":"old","cwd":"/work/worker_reviewer1"}\n'
@@ -1364,9 +1364,9 @@ def test_shared_work_is_readable_but_only_own_directory_is_writable(setup, tmp_p
     assert not list(shared.rglob("auth.json"))
 
 
-@pytest.mark.parametrize("resume_layout", [None, "split", "legacy"])
+@pytest.mark.parametrize("resume_run", [False, True], ids=["same-run", "continued"])
 def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
-    setup, tmp_path, monkeypatch, resume_layout
+    setup, tmp_path, monkeypatch, resume_run
 ):
     from test_harness_resume import source_run
 
@@ -1426,20 +1426,8 @@ def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
     assert first["response_path"] == "/pi/review.json"
     assert not (workspace / "review.json").exists()  # Only the engine publishes the review.
     write_json(workspace / "review.json", first)
-    if resume_layout:
+    if resume_run:
         runner.close()
-        sessions = source / "sessions"
-        if resume_layout == "legacy":
-            # Recreate the old shared host directory, without changing the session headers.
-            pair = sessions / workspace.name
-            pair.mkdir()
-            for suffix in ("worker", "reviewer"):
-                name = f"{workspace.name}-{suffix}"
-                for path in (sessions / name).glob("*.jsonl"):
-                    path.rename(pair / path.name)
-                link = runner.root / name / "pi-home/sessions"
-                link.unlink()
-                link.symlink_to(pair, target_is_directory=True)
         for suffix, path in (("worker", worker_session), ("reviewer", reviewer_session)):
             assert [
                 p.name
@@ -1482,7 +1470,7 @@ def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
     )
     assert second["shared_reads"][target] == "repaired output"
     assert first["private_auth_verified"] and second["private_auth_verified"]
-    if not resume_layout:
+    if not resume_run:
         assert first["instance_id"] != second["instance_id"]
     assert all(first["hidden_paths"].values()) and all(second["hidden_paths"].values())
     assert second["shared_writes"][worker_session] == "ENOENT"

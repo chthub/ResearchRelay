@@ -264,12 +264,12 @@ installation and global configuration untouched.
   a file lock.
 - **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): an
   interrupted run can continue in a *new* directory without modifying the source if it wrote
-  a closed `result.json` at a supported checkpoint before selection. Ctrl-C, SIGTERM, and
-  reaching the time budget can close a run; a host killed outright by SIGKILL or a node
-  failure cannot be resumed from `state.json`. Interrupted repairs are unsupported; an
-  initial delivery execution failure can return to selection. Sessions, request history,
-  evaluations and budgets are carried over. Evaluation reuse checks the candidate fingerprint
-  when present; legacy records may lack one. Resumed roles get a fixed interruption message
+  a closed `result.json` at a supported checkpoint before selection and its host-only
+  `evaluation-contract.json` matches the current task. Ctrl-C, SIGTERM, and reaching the
+  time budget can close a run; a host killed outright by SIGKILL or a node failure cannot
+  be resumed from `state.json`. Interrupted repairs are unsupported. Sessions, request history,
+  evaluations and budgets are carried over. Recorded candidate fingerprints are checked
+  before reuse. Resumed roles get a fixed interruption message
   before their normal pending notification. A rolling run keeps queued work and acknowledged
   experiment IDs. Time extensions are recorded cumulatively in `state.json`.
 
@@ -330,7 +330,7 @@ with host paths removed, which is how the screenshots in the README were made.
 | `state.json`, `result.json` | status, history, selection, budgets, quota waits |
 | `events.jsonl` | typed lifecycle events |
 | `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
-| `evaluation-contract.json` | host-only evaluator settings and input paths checked on resume; older runs may lack it |
+| `evaluation-contract.json` | host-only evaluator settings and input paths required for resume |
 | `work/` | the shared research tree above |
 | `experiments/NNN/attempt-K/` | per-attempt links to task, evaluation, review; `snapshot/` copy before each formal repair |
 | `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |

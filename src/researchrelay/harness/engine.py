@@ -943,7 +943,7 @@ class Harness:
                     restore_gpu(resume.source)
                 self.history = restored["history"]
                 baseline = restored.get("baseline")
-                self.baseline = {"attempt": 0, **baseline} if baseline is not None else None
+                self.baseline = dict(baseline) if baseline is not None else None
                 self._restore_evaluations()
                 self.admitted, self.notified = resume.admitted, resume.notified
                 if self.rolling:

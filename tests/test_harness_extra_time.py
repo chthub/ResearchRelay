@@ -84,6 +84,7 @@ def test_engine_persists_extension_event_and_inherits_next_resume(tmp_path):
     update_state(output, status="interrupted", selection=None, delivered=False, elapsed_seconds=125)
     (output / "runtime-config.json").write_text(json.dumps(config))
     (output / "task-view.json").write_text(json.dumps(task.public_view()))
+    (output / "evaluation-contract.json").write_text(json.dumps(task.evaluation_contract()))
     second = load_resume(output, task, config, limits, extra_seconds=30)
     assert second.effective_seconds(limits) == 150
     assert [item["seconds"] for item in second.state["time_extensions"]] == [20, 30]

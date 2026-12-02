@@ -74,35 +74,29 @@ class Resume:
 
     def copy_to(self, destination: Path) -> dict:
         skipped = {f"worker_reviewer{number}" for number in self.restart_workers}
+        skipped_workers = {name + "-worker" for name in skipped}
 
         def ignore(directory: str, names: list[str]) -> set[str]:
-            # Skip only direct work children, never similarly named nested folders.
-            return skipped.intersection(names) if Path(directory) == self.source / "work" else set()
+            # Restart with neither the partial workspace nor its unusable session.
+            if Path(directory) == self.source / "work":
+                return skipped.intersection(names)
+            if Path(directory) == self.source / "sessions":
+                return skipped_workers.intersection(names)
+            return set()
 
         for name in ("work", "sessions"):
             source = self.source / name
             if source.exists():
                 shutil.copytree(source, destination / name, symlinks=True, ignore=ignore)
-        sessions = destination / "sessions"
-        # Split native Pi files from older runs without mounting their shared directory.
-        for pair in sessions.glob("worker_reviewer*"):
-            if not pair.is_dir() or not pair.name.removeprefix("worker_reviewer").isdigit():
-                continue
-            for path in [pair / "worker.jsonl", *pair.glob("*_reviewer.jsonl")]:
-                if path.is_file() and not path.is_symlink():
-                    role = "worker" if path.name == "worker.jsonl" else "reviewer"
-                    private = sessions / f"{pair.name}-{role}"
-                    private.mkdir(exist_ok=True)
-                    path.rename(private / path.name)
         # Carry request context with continued conversations, never copy credentials/logs.
         for request in (self.source / "agents").glob("*/host/request.jsonl"):
-            if request.parents[1].name in {name + "-worker" for name in skipped}:
+            if request.parents[1].name in skipped_workers:
                 continue
             target = destination / request.relative_to(self.source)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(request, target)
         for number, session in self.continue_workers.items():
-            target = sessions / f"worker_reviewer{number}-worker" / "worker.jsonl"
+            target = destination / "sessions" / f"worker_reviewer{number}-worker" / "worker.jsonl"
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(session, target)
         # Only host paths in completed candidate records change. Scores, reviews,
@@ -118,11 +112,9 @@ class Resume:
         return state
 
 
-def _worker_session(request: Path) -> Path | None:
+def _worker_session(directory: Path) -> Path | None:
     """Discover a parseable native session without opening or repairing the source."""
-    for path in sorted((request.parents[1] / "pi-home/sessions").rglob("*.jsonl"), reverse=True):
-        if path.name.endswith("_reviewer.jsonl"):  # Old pair directories held both roles.
-            continue
+    for path in sorted(directory.rglob("*.jsonl"), reverse=True):
         try:
             entries = []
             for line in path.read_text().split("\n"):
@@ -255,10 +247,12 @@ def load_resume(
             "Resume requires a closed interrupted research run, before selection "
             "or after an initial candidate delivery execution failure"
         )
-    contract = source / "evaluation-contract.json"
-    if contract.exists() and json.dumps(read_json(contract), sort_keys=True) != json.dumps(
-        task.evaluation_contract(), sort_keys=True
-    ):
+    try:
+        contract = read_json(source / "evaluation-contract.json")
+    except FileNotFoundError as error:
+        raise RelayError("Cannot resume: source run has no evaluation-contract.json") from error
+    expected_contract = json.dumps(task.evaluation_contract(), sort_keys=True)
+    if json.dumps(contract, sort_keys=True) != expected_contract:
         raise RelayError("Resume evaluator differs from the source evaluator")
     if read_json(source / "task-view.json") != task.public_view():
         raise RelayError("Resume task differs from the source task")
@@ -312,7 +306,8 @@ def load_resume(
     for item in pending:
         number = item["number"]
         pair = source / "work" / f"worker_reviewer{number}"
-        path = source / "agents" / f"worker_reviewer{number}-worker/host/request.jsonl"
+        worker = f"{pair.name}-worker"
+        path = source / "agents" / worker / "host/request.jsonl"
         request = read_request(path)
         context = path.with_name("context.json")
         if context.is_file():
@@ -322,7 +317,7 @@ def load_resume(
             raise RelayError("Resume of an interrupted worker repair is not supported")
         response = pair / "worker-response.json"
         if requests and not response.is_file():
-            session = _worker_session(requests[0][0])
+            session = _worker_session(source / "sessions" / worker)
             if session is not None:
                 continuing[number] = session
             else:

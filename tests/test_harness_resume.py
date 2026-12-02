@@ -50,10 +50,18 @@ def source_run(tmp_path, task=None):
     for name, value in (
         ("result.json", state),
         ("task-view.json", task.public_view()),
+        ("evaluation-contract.json", task.evaluation_contract()),
         ("runtime-config.json", config),
     ):
         (source / name).write_text(json.dumps(value))
     return source, task, config, limits
+
+
+def test_resume_requires_evaluation_contract(tmp_path):
+    source, task, config, limits = source_run(tmp_path)
+    (source / "evaluation-contract.json").unlink()
+    with pytest.raises(RelayError, match="source run has no evaluation-contract.json"):
+        load_resume(source, task, config, limits)
 
 
 @pytest.fixture
@@ -152,7 +160,11 @@ def test_resume_old_delivery_failure_reselects_without_research_or_rescoring(
         deadline=time.monotonic() + 30,
     ).run()
     assert first["status"] == "interrupted" and first["selection"]["number"] == 2
-    for name, value in (("task-view.json", task.public_view()), ("runtime-config.json", config)):
+    for name, value in (
+        ("task-view.json", task.public_view()),
+        ("evaluation-contract.json", task.evaluation_contract()),
+        ("runtime-config.json", config),
+    ):
         (source / name).write_text(json.dumps(value))
     original = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
     if delivery_attempt:
@@ -280,7 +292,7 @@ def test_incomplete_worker_keeps_pair_and_native_session(tmp_path, tail):
     pair = source / "work/worker_reviewer1"
     (pair / "worker-response.json").unlink()
     (pair / "unfinished.txt").write_text("work in progress")
-    session = source / "agents/worker_reviewer1-worker/pi-home/sessions/old_id.jsonl"
+    session = source / "sessions/worker_reviewer1-worker/worker.jsonl"
     session.parent.mkdir(parents=True)
     session.write_text(
         '{"type":"session","version":3,"id":"old","cwd":"/work/worker_reviewer1"}\n'
@@ -308,7 +320,7 @@ def test_incomplete_worker_keeps_pair_and_native_session(tmp_path, tail):
 def test_unparseable_worker_session_falls_back_to_empty_restart(tmp_path, content):
     source, task, config, limits = source_run(tmp_path)
     (source / "work/worker_reviewer1/worker-response.json").unlink()
-    session = source / "agents/worker_reviewer1-worker/pi-home/sessions/bad.jsonl"
+    session = source / "sessions/worker_reviewer1-worker/worker.jsonl"
     session.parent.mkdir(parents=True)
     session.write_text(content)
     resume = load_resume(source, task, config, limits)
@@ -325,7 +337,7 @@ def test_unparseable_worker_session_falls_back_to_empty_restart(tmp_path, conten
 )
 def test_reject_unsupported_or_unsafe_recovery(tmp_path, change):
     source, task, config, limits = source_run(tmp_path)
-    session = source / "agents/worker_reviewer1-worker/pi-home/sessions/old.jsonl"
+    session = source / "sessions/worker_reviewer1-worker/worker.jsonl"
     session.parent.mkdir(parents=True)
     session.write_text('{"type":"session","version":3,"id":"old"}\n')
     (source / "work/worker_reviewer1/worker-response.json").unlink()
@@ -624,7 +636,6 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
     if fingerprint == "legacy":
         for record in [*first["history"], first["baseline"]]:
             record.pop("evaluation_fingerprint")
-        first["baseline"].pop("attempt", None)
         (source / "result.json").write_text(json.dumps(first))
     elif fingerprint == "changed":
         (Path(chosen["candidate"]) / "answer.txt").write_text("999\n")
@@ -670,7 +681,7 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
         assert (args.out / "delivery/answer.txt").read_text().strip() == "42"
         assert not corrections
     assert not [event for event in trail if event["type"] == "scoring_start"]
-    assert result["baseline"]["attempt"] == 0
+    assert result["baseline"]["attempt"] == first["baseline"]["attempt"] == 0
     assert baseline_file.read_bytes() == baseline_before
     assert original == {
         p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()
