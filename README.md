@@ -72,7 +72,7 @@ baseline and whether the reviewer found its claimed contribution supported</summ
 | **Paired comparison against a fixed baseline** — identical seeds for candidate and baseline; on T1 a gain whose 95% interval includes zero is scored as no gain | Differences within seed-to-seed variation on T1 do not count as progress | task evaluators, e.g. `examples/vec/t1_score.py` |
 | **Separated roles with independent review** — planner, workers, per-experiment reviewer, finish reviewer | Every accepted result has a second model checking source, method and claims | `src/researchrelay/harness/agents.py`, role instructions |
 | **Relay across runs** — the best reviewed result becomes the next baseline; closeout findings become task notes | Progress compounds over dozens of runs instead of restarting | baseline packages, task notes |
-| **Built to run unattended** — quota-aware account rotation, token refresh, resume after crashes or network loss | 18–36 h runs on consumer subscriptions | `src/researchrelay/harness/agents.py`, `src/researchrelay/providers/` |
+| **Built to run unattended** — quota-aware account rotation, token refresh, resume from closed checkpoints | 18–36 h runs on consumer subscriptions | `src/researchrelay/harness/agents.py`, `src/researchrelay/providers/` |
 | **Task-agnostic core** — a task is inputs + evaluator + role instructions | Same engine ran three different biology tasks; a toy task is included | `examples/toy`, `examples/vec` |
 | **Sandboxed and auditable** — bubblewrap isolation, host-only Codex, DeepSeek and Anthropic credentials, logged network traffic, redacted evidence export | Results can be verified by a third party | `src/researchrelay/agentbox.py`, `modelrelay.py`, `netproxy.py`, `evidence.py` |
 | **Cost accounting** — tokens and API-equivalent cost per role, experiment and model | You know what each idea cost | `pi-extensions/`, `src/researchrelay/harness/plugins/generic.py` |
@@ -105,8 +105,10 @@ What the combination adds:
   nearest analogue in the papers above.)
 - **Development and hidden-test scores are reported side by side** for every official
   submission, including the ones that transferred badly.
-- **It runs on consumer subscriptions**, rotating accounts on quota limits and resuming
-  after crashes, so a single person can operate it.
+- **It runs on consumer subscriptions**, rotating accounts on quota limits. You can resume
+  an interrupted run that closed before selection after Ctrl-C, SIGTERM, or reaching its
+  time budget (use `--extra-seconds` to extend that budget). A host killed outright by
+  SIGKILL or a node failure leaves no closed checkpoint to resume.
 
 ## Quick start
 

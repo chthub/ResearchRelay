@@ -351,6 +351,16 @@ def test_reject_unsupported_or_unsafe_recovery(tmp_path, change):
         load_resume(source, task, config, limits)
 
 
+def test_resume_reports_source_killed_before_closing(tmp_path):
+    source, task, config, limits = source_run(tmp_path)
+    state = json.loads((source / "result.json").read_text())
+    state.update(status="running", phase="researching", shutdown_confirmed=False)
+    (source / "state.json").write_text(json.dumps(state))
+    (source / "result.json").unlink()
+    with pytest.raises(RelayError, match="killed before it could close and cannot be resumed"):
+        load_resume(source, task, config, limits)
+
+
 def test_resume_ignores_primary_and_fallback_accounts_and_retains_quota_stats(tmp_path):
     source, task, config, limits = source_run(tmp_path)
     prior = config | {

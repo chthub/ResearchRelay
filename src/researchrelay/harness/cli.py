@@ -316,7 +316,7 @@ def dispatch(args: argparse.Namespace) -> dict:
     harness = Harness(
         task, directory, agents=agents, evaluator=evaluator, limits=limits, deadline=deadline
     )
-    if "gpu" not in config or threading.current_thread() is not threading.main_thread():
+    if threading.current_thread() is not threading.main_thread():
         return harness.run(resume=resume)
 
     def terminate(_signum, _frame):

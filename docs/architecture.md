@@ -247,13 +247,16 @@ installation and global configuration untouched.
   account file and restarts the role once in its native session. When the token cannot cover
   the remaining budget, a minimal host-side Pi call (no tools, no session) refreshes it under
   a file lock.
-- **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): a closed
-  or interrupted run continues in a *new* directory; the source is never modified. Sessions,
-  request history, evaluations and budgets are carried over. Evaluations are reused only when
-  the candidate fingerprint still matches. Resumed roles get one fixed message that the job
-  was interrupted, then their normal pending notification. A rolling run keeps queued work
-  and records which completed experiment IDs the planner has acknowledged. Time extensions
-  are recorded cumulatively in `state.json`.
+- **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): an
+  interrupted run can continue in a *new* directory without modifying the source if it wrote
+  a closed `result.json` at a supported checkpoint before selection. Ctrl-C, SIGTERM, and
+  reaching the time budget can close a run; a host killed outright by SIGKILL or a node
+  failure cannot be resumed from `state.json`. Interrupted repairs are unsupported; an
+  initial delivery execution failure can return to selection. Sessions, request history,
+  evaluations and budgets are carried over. Evaluation reuse checks the candidate fingerprint
+  when present; legacy records may lack one. Resumed roles get a fixed interruption message
+  before their normal pending notification. A rolling run keeps queued work and acknowledged
+  experiment IDs. Time extensions are recorded cumulatively in `state.json`.
 
 ## Relay across runs
 

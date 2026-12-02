@@ -1,9 +1,11 @@
 """Generic entry points keep offline preparation separate from execution."""
 
 import json
+import signal
 from pathlib import Path
 
 import pytest
+from test_harness_engine import FakeEvaluator, ScriptedAgents
 
 from researchrelay.common import RelayError
 from researchrelay.harness import cli
@@ -68,12 +70,20 @@ def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(ru
 def test_gpu_runtime_check_and_prepare_are_offline(runtime):
     config = json.loads(runtime.read_text())
     config["gpu"] = {
-        "backend": "slurm", "roles": ["worker"],
-        "max_gpus_per_job": 1, "max_minutes_per_job": 30,
-        "max_running_jobs_per_experiment": 1, "max_jobs_per_experiment": 8,
+        "backend": "slurm",
+        "roles": ["worker"],
+        "max_gpus_per_job": 1,
+        "max_minutes_per_job": 30,
+        "max_running_jobs_per_experiment": 1,
+        "max_jobs_per_experiment": 8,
         "max_gpu_hours": 40,
-        "slurm": {"account": "project", "partition": "batch", "gpu_type": "a100",
-                  "cpus_per_gpu": 32, "memory_per_gpu": "80G"},
+        "slurm": {
+            "account": "project",
+            "partition": "batch",
+            "gpu_type": "a100",
+            "cpus_per_gpu": 32,
+            "memory_per_gpu": "80G",
+        },
     }
     runtime.write_text(json.dumps(config))
     args = ["--task", str(EXAMPLE), "--runtime", str(runtime)]
@@ -116,8 +126,12 @@ def test_offline_commands_validate_anthropic_thinking(runtime, model, supported,
     snapshot = runtime.parent / "planner.json"
     claude.snapshot(claude.CATALOG, snapshot, model)
     config["roles"] = {
-        "planner": {"provider": claude.NAME, "model": model, "models": snapshot.name,
-                    "thinking": thinking},
+        "planner": {
+            "provider": claude.NAME,
+            "model": model,
+            "models": snapshot.name,
+            "thinking": thinking,
+        },
     }
     runtime.write_text(json.dumps(config))
 
@@ -205,6 +219,33 @@ def test_run_refuses_existing_directory(runtime, tmp_path):
         cli.dispatch(args)
 
 
+def test_cpu_run_closes_on_sigterm(runtime, tmp_path, monkeypatch):
+    from researchrelay.harness import agents, evaluator
+
+    out = tmp_path / "new-run"
+    options = ["--task", str(EXAMPLE), "--runtime", str(runtime)]
+    args = cli.parser().parse_args(["run", *options, "--out", str(out), "--approve"])
+    monkeypatch.setattr(agents, "PiAgents", lambda *_args, **_kwargs: ScriptedAgents())
+    monkeypatch.setattr(evaluator, "EvaluatorRunner", lambda *_args, **_kwargs: FakeEvaluator())
+    monkeypatch.setattr(cli.Harness, "_research", lambda _self: signal.raise_signal(signal.SIGTERM))
+    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        with pytest.raises(KeyboardInterrupt, match="SIGTERM"):
+            cli.dispatch(args)
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    result = json.loads((out / "result.json").read_text())
+    assert result["status"] == "interrupted"
+    assert result["phase"] == "closed" and result["shutdown_confirmed"]
+    assert (
+        "Continuation"
+        in cli.dispatch(cli.parser().parse_args(["prepare", *options, "--resume-from", str(out)]))[
+            "plan"
+        ]
+    )
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -249,5 +290,3 @@ def test_cli_exit_reports_execution_separately_from_goal():
     )
     assert cli.exit_code(args, {"status": "incomplete", "shutdown_confirmed": True}) == 1
     assert cli.exit_code(args, {"status": "completed", "shutdown_confirmed": False}) == 1
-
-

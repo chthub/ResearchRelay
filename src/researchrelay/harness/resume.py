@@ -221,7 +221,14 @@ def load_resume(
     source = source.resolve(strict=True)
     if any((source / "agents").glob("*/host/request.json")):
         raise RelayError("Resume of legacy request.json runs is not supported")
-    state = read_json(source / "result.json")
+    try:
+        state = read_json(source / "result.json")
+    except FileNotFoundError as error:
+        if (source / "state.json").is_file():
+            raise RelayError(
+                "The source run was killed before it could close and cannot be resumed"
+            ) from error
+        raise
     if (
         state.get("status") != "interrupted"
         or not (
