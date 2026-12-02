@@ -11,5 +11,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .mid { color: var(--ink-2); }
 /* The page width cap keeps tables and charts in proportion on wide screens; it is not a text line length. */
 .shell { max-width: 1480px; margin: 0 auto; padding: 0 var(--sp-6); }
-@media (max-width: 720px) { .shell { padding: 0 var(--sp-4); } }
+/* Bottom page margin, so the last panel of a view (session log, tables, path tree) does not touch the page edge. */
+main.shell { padding-bottom: var(--sp-6); }
+@media (max-width: 720px) { .shell { padding: 0 var(--sp-4); } main.shell { padding-bottom: var(--sp-4); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
