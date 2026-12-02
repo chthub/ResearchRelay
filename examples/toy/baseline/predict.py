@@ -7,10 +7,7 @@ import csv
 import json
 import sys
 from pathlib import Path
-
-import numpy as np
-
-DEGREE = 1
+from statistics import linear_regression
 
 
 def column(path: str, name: str) -> list[float]:
@@ -20,8 +17,8 @@ def column(path: str, name: str) -> list[float]:
 
 request = json.loads(Path(sys.argv[1]).read_text())
 inputs = request["inputs"]
-coefficients = np.polyfit(column(inputs["train"], "x"), column(inputs["train"], "y"), DEGREE)
-predictions = np.polyval(coefficients, column(inputs["query"], "x"))
+slope, intercept = linear_regression(column(inputs["train"], "x"), column(inputs["train"], "y"))
+predictions = (slope * x + intercept for x in column(inputs["query"], "x"))
 with open(Path(sys.argv[2]) / "predictions.csv", "w", newline="") as handle:
     writer = csv.writer(handle)
     writer.writerow(["y"])

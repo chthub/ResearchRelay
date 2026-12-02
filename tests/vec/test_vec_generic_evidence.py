@@ -11,7 +11,7 @@ import pytest
 from researchrelay.common import RelayError, sha256
 
 SPEC = importlib.util.spec_from_file_location(
-    "vec_generic_evidence", Path(__file__).parents[1] / "examples/vec/evidence.py"
+    "vec_generic_evidence", Path(__file__).parents[2] / "examples/vec/evidence.py"
 )
 assert SPEC and SPEC.loader
 EVIDENCE = importlib.util.module_from_spec(SPEC)

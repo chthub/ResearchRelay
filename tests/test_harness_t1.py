@@ -18,7 +18,6 @@ import pandas as pd
 import pytest
 from scipy import sparse
 from threadpoolctl import threadpool_limits
-from vec_tools.validation_score import build_protocol
 
 from researchrelay.agentbox import RestrictedMount
 from researchrelay.common import RelayError
@@ -508,6 +507,8 @@ def test_variable_seed_gate_and_shuffled_rows_match(module):
 
 @pytest.fixture
 def data(tmp_path, module):
+    build_protocol = importlib.import_module("vec_tools.validation_score").build_protocol
+
     genes = [f"gene_{i}" for i in range(40)]
     rng = np.random.default_rng(81)
     reference = rng.uniform(0.5, 2.5, (600, 40)).astype(np.float32)

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/vec"
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples/vec"
 
 
 def default_root(monkeypatch) -> Path:

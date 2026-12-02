@@ -668,7 +668,12 @@ wheels = [
 name = "researchrelay"
 version = "0.1.0"
 source = { editable = "." }
-dependencies = [
+
+[package.optional-dependencies]
+gpu = [
+    { name = "torch" },
+]
+scoring = [
     { name = "anndata" },
     { name = "h5py" },
     { name = "numpy" },
@@ -676,13 +681,6 @@ dependencies = [
     { name = "requests" },
     { name = "requests-toolbelt" },
     { name = "scipy" },
-]
-
-[package.optional-dependencies]
-gpu = [
-    { name = "torch" },
-]
-scoring = [
     { name = "veckit" },
 ]
 
@@ -693,13 +691,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anndata", specifier = "==0.12.4" },
-    { name = "h5py", specifier = "==3.14.0" },
-    { name = "numpy", specifier = "==2.2.6" },
-    { name = "pandas", specifier = "==2.2.3" },
-    { name = "requests", specifier = "==2.32.5" },
-    { name = "requests-toolbelt", specifier = "==1.0.0" },
-    { name = "scipy", specifier = "==1.15.3" },
+    { name = "anndata", marker = "extra == 'scoring'", specifier = "==0.12.4" },
+    { name = "h5py", marker = "extra == 'scoring'", specifier = "==3.14.0" },
+    { name = "numpy", marker = "extra == 'scoring'", specifier = "==2.2.6" },
+    { name = "pandas", marker = "extra == 'scoring'", specifier = "==2.2.3" },
+    { name = "requests", marker = "extra == 'scoring'", specifier = "==2.32.5" },
+    { name = "requests-toolbelt", marker = "extra == 'scoring'", specifier = "==1.0.0" },
+    { name = "scipy", marker = "extra == 'scoring'", specifier = "==1.15.3" },
     { name = "torch", marker = "extra == 'gpu'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "researchrelay", extra = "gpu" } },
     { name = "veckit", marker = "extra == 'scoring'", git = "https://github.com/aristoteleo/veckit.git?rev=cc3859ab2a2305efc4544815d3f44f660efa77d4" },
 ]

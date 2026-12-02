@@ -102,7 +102,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     } else response = {stop: false, experiments: parallel ? [
       {parent: 0, instruction: 'Compute the sum independently as experiment A.'},
       {parent: 0, instruction: 'Compute the sum independently as experiment B.'}
-    ] : [{parent: 0, instruction: toy ? 'Raise the baseline polynomial degree to 5.'
+    ] : [{parent: 0, instruction: toy ? 'Fit a sinusoidal curve with a linear trend.'
       : 'Implement the public sum task.'}]};
   } else if (role === 'worker') {
     if (asks) {
@@ -147,10 +147,11 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     }
     if (toy) {
       const source = fs.readFileSync(request.parent_output_directory + '/predict.py', 'utf8');
-      if (!source.includes('\nDEGREE = 1\n')) throw Error('Unexpected toy baseline');
+      const line = 'slope * x + intercept';
+      if (!source.includes(line)) throw Error('Unexpected toy baseline');
       fs.writeFileSync(path.join(request.output_directory, 'predict.py'),
-        source.replace('\nDEGREE = 1\n', '\nDEGREE = 5\n'));
-      fs.writeFileSync(path.join(request.output_directory, 'METHOD.md'), 'Degree-5 fit.\n');
+        'import math\n' + source.replace(line, 'math.sin(2 * x) + x / 2'));
+      fs.writeFileSync(path.join(request.output_directory, 'METHOD.md'), 'Sine plus linear trend.\n');
     } else if (request.task.outputs.includes('solve.py')) {
       fs.writeFileSync(path.join(request.output_directory, 'solve.py'), candidateProgram(request.repair ? 0 : 1));
     } else {

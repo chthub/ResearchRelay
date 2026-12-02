@@ -1,7 +1,8 @@
 """Primary-parent declarations and descriptive SD labels use stored evidence only."""
 
 import pytest
-from test_closeout_plugins import candidate, load, put
+
+from .test_vec_closeout_plugins import candidate, load, put
 
 
 @pytest.mark.parametrize(

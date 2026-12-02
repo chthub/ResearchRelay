@@ -1,8 +1,9 @@
 """Minimal planner declarations and static multi-file candidate comparisons."""
 
 import pytest
-from test_closeout_plugins import candidate, load, put
-from test_spatial_closeout_plugins import config, score_candidate
+
+from .test_spatial_closeout_plugins import config, score_candidate
+from .test_vec_closeout_plugins import candidate, load, put
 
 
 @pytest.mark.parametrize(
