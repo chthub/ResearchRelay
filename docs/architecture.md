@@ -329,7 +329,8 @@ installation and global configuration untouched.
   by relative path and contents. It skips Python bytecode and does not hash data inputs.
   Ctrl-C, SIGTERM, and reaching the time budget can close a run; a host killed outright by
   SIGKILL or a node failure cannot be resumed from `state.json`. Interrupted repairs are
-  unsupported. After selection, continuation reuses the verified selection and retries
+  unsupported. An interrupted run with a recorded selection must pass selection
+  verification before a continuation directory is created. The continuation then retries
   initial delivery and finish review without replanning. If the initial baseline evaluation
   did not finish, it is retried before planning. Sessions, request history, evaluations and
   budgets are carried over. A candidate without a matching evaluation fingerprint

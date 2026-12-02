@@ -115,6 +115,43 @@ def test_resume_retries_first_finish_review_without_planning_or_scoring(tmp_path
     assert not (source / "delivery").exists()
 
 
+@pytest.mark.parametrize("change", ["content", "symlink", "after_preflight"])
+def test_resume_rejects_changed_selection_without_checkpoint(tmp_path, change):
+    class InterruptedFinish(ScriptedAgents):
+        def act(self, role, request, **kwargs):
+            if role == "finish_reviewer":
+                raise RelayError("Finish reviewer exited")
+            return super().act(role, request, **kwargs)
+
+    source, task, config, limits = source_run(tmp_path)
+    limits = replace(limits, candidates=1)
+    deadline = time.monotonic() + limits.seconds
+    original = Harness(
+        task, source, agents=InterruptedFinish(), evaluator=FakeEvaluator(),
+        limits=limits, deadline=deadline,
+    ).run()
+    assert original["status"] == "interrupted" and original["admitted"] == 1
+    resume = load_resume(source, task, config, limits) if change == "after_preflight" else None
+    candidate = Path(original["selection"]["candidate"])
+    if change == "symlink":
+        (candidate / "optional.txt").symlink_to("answer.txt")
+    else:
+        (candidate / "answer.txt").write_text("99")
+    if resume is None:
+        with pytest.raises(RelayError, match="Selection 1 is not deliverable"):
+            load_resume(source, task, config, limits)
+    else:
+        continuation = tmp_path / "continued"
+        result = Harness(
+            task, continuation, agents=ScriptedAgents(), evaluator=FakeEvaluator(),
+            limits=limits, deadline=deadline,
+        ).run(resume=resume)
+        assert result["status"] == "interrupted"
+        assert "Selection 1 is not deliverable" in result["error"]["message"]
+        assert not (continuation / "result.json").exists()
+    assert json.loads((source / "result.json").read_text()) == original
+
+
 def test_resume_requires_evaluation_contract(tmp_path):
     source, task, config, limits = source_run(tmp_path)
     (source / "evaluation-contract.json").unlink()

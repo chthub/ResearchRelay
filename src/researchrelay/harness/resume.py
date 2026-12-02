@@ -15,9 +15,9 @@ from pathlib import Path
 
 from ..common import RelayError
 from .engine import Limits
-from .evaluator import check_outputs
+from .evaluator import check_outputs, verify_evaluation
 from .requests import read_request, read_response
-from .task import Task, read_json, validate_worker_response
+from .task import Task, read_json, selected_result, validate_worker_response
 
 
 @dataclass
@@ -228,6 +228,13 @@ def load_resume(
     ):
         raise RelayError("Source run has exhausted its model or active-time budget")
     history = state["history"]
+    if state.get("selection") is not None:
+        number = state["selection"]["number"]
+        record = selected_result({"selection": number}, baseline, history)
+        try:
+            verify_evaluation(task, record)
+        except (OSError, RelayError) as error:
+            raise RelayError(f"Selection {number} is not deliverable: {error}") from error
     if any(item.get("evaluation_stale") for item in history):
         raise RelayError("Resume of an interrupted implementation repair is not supported")
     admitted = state["admitted"]

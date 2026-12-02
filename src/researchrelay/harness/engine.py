@@ -1035,7 +1035,9 @@ class Harness:
                     close_error=self.state.get("close_error"),
                 )
             self._record("closed")
-            write_json(self.directory / "result.json", self.state)
+            # A failed continuation setup has not restored a resumable checkpoint.
+            if resume is None or "continuation" in self.state:
+                write_json(self.directory / "result.json", self.state)
         if isinstance(error, (KeyboardInterrupt, SystemExit)):
             raise error
         return self.state
