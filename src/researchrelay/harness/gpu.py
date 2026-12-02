@@ -44,7 +44,7 @@ _MANIFEST_SKIP = {
 
 def _write(path: Path, value: dict) -> None:
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    temporary.write_text(json.dumps(value, indent=2) + "\n")
     temporary.replace(path)
 
 
@@ -219,22 +219,6 @@ class GPUJobs:
         argv = args.get("args", [])
         if not isinstance(argv, list) or any(not isinstance(a, str) for a in argv):
             raise RelayError("args must be an argv list of strings")
-        for field, value in [
-            ("script", args.get("script")),
-            ("interpreter", args.get("interpreter")),
-            *((f"args[{index}]", arg) for index, arg in enumerate(argv)),
-        ]:
-            if not isinstance(value, str):
-                continue
-            try:
-                value.encode("utf-8")
-                os.fsencode(value)
-                if "\0" in value:
-                    raise ValueError
-            except ValueError:
-                raise RelayError(
-                    f"run_gpu {field} contains a character the launcher cannot pass"
-                ) from None
         interpreter = _interpreter(self.runtime_env, args.get("interpreter"))
         script, digest = _script(workspace, args.get("script"))
         with self.changed:
