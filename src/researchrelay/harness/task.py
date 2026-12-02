@@ -32,6 +32,22 @@ def validate_implementation(value: Any) -> None:
         )
 
 
+def validate_worker_response(response: dict) -> None:
+    if not isinstance(response.get("summary"), str):
+        raise RelayError("Worker response must contain a text summary")
+
+
+def validate_review(response: dict, *, finish: bool) -> None:
+    if response.get("verdict") not in ("approve", "revise") or not isinstance(
+        response.get("feedback"), str
+    ):
+        raise RelayError("Reviewer must return verdict=approve/revise and text feedback")
+    if not finish:
+        validate_implementation(response.get("implementation"))
+    elif "goal_met" in response and type(response["goal_met"]) is not bool:
+        raise RelayError("Final review goal_met must be a boolean")
+
+
 def read_json(path: Path) -> dict:
     def reject_constant(value: str) -> None:
         raise RelayError(f"Non-finite JSON number: {value}")
@@ -103,8 +119,11 @@ def parse_experiments(
     """One planner response parser, used for correction and owner-side admission."""
     if type(proposal.get("stop")) is not bool:
         raise RelayError("Planner must return a boolean stop")
+    values = proposal.get("experiments")
+    if not isinstance(values, list):
+        raise RelayError("Planner must return an experiments list")
     if proposal["stop"]:
-        if proposal.get("experiments"):
+        if values:
             raise RelayError("A stopped planner cannot also submit experiments")
         if type(proposal.get("selection")) is not int or proposal["selection"] < 0:
             raise RelayError(
@@ -113,8 +132,7 @@ def parse_experiments(
         return []
     if "selection" in proposal:
         raise RelayError("Select a delivery only when stop is true")
-    values = proposal.get("experiments")
-    if not isinstance(values, list) or (not values and not allow_empty):
+    if not values and not allow_empty:
         raise RelayError("Planner must submit a nonempty experiments list")
     if remaining is not None and len(values) > remaining:
         raise RelayError("Planner batch exceeds the remaining candidate budget")

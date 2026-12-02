@@ -948,6 +948,41 @@ def test_planner_stop_requires_an_integer_selection(setup, tmp_path, invalid_sel
     assert json.loads(prompts[1]["response_before"])["selection"] == invalid_selection
 
 
+@pytest.mark.parametrize(
+    ("role", "field", "invalid"),
+    [
+        ("planner", "experiments", ""),
+        ("worker", "summary", []),
+        ("experiment_reviewer", "verdict", []),
+        ("experiment_reviewer", "verdict", "accept"),
+        ("experiment_reviewer", "feedback", False),
+        ("finish_reviewer", "verdict", []),
+        ("finish_reviewer", "feedback", {}),
+    ],
+)
+def test_invalid_response_field_gets_one_same_session_correction(
+    setup, tmp_path, role, field, invalid
+):
+    make, _ = setup
+    runner = make()
+    workspace = tmp_path / "shared" / role
+    extra = (
+        {"response": {"stop": True, "experiments": [], "selection": 0}}
+        if role == "planner"
+        else {}
+    )
+    result = act(
+        runner,
+        workspace,
+        role,
+        fake="invalid_field_once",
+        invalid_fields={field: invalid},
+        **extra,
+    )
+    assert result[field] != invalid
+    assert result["prompts"] == runner.model_calls == 2
+
+
 def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, tmp_path):
     make, _ = setup
     runner = make()

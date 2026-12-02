@@ -27,7 +27,8 @@ from .task import (
     Task,
     parse_experiments,
     selected_result,
-    validate_implementation,
+    validate_review,
+    validate_worker_response,
     write_json,
 )
 
@@ -332,12 +333,7 @@ class Harness:
         result = self._act(
             role, {"scope": scope, **request}, materials=materials, workspace=workspace
         )
-        if result.get("verdict") not in {"approve", "revise"} or not isinstance(
-            result.get("feedback"), str
-        ):
-            raise RelayError("Reviewer must return verdict=approve/revise and text feedback")
-        if role == "experiment_reviewer":
-            validate_implementation(result.get("implementation"))
+        validate_review(result, finish=scope == "finish")
         workspace = workspace or self.directory / "work" / role
         write_json(workspace / ("review.json" if scope == "result" else "response.json"), result)
         return result
@@ -543,8 +539,7 @@ class Harness:
         repair_round: int,
         prior_findings: dict | None,
     ) -> dict:
-        if not isinstance(response.get("summary"), str):
-            raise RelayError("Worker response must contain a text summary")
+        validate_worker_response(response)
         candidate = job.workspace / "output"
         candidate.mkdir(exist_ok=True)
         self._browse(job.number, "candidate", candidate, attempt=job.attempt)
@@ -900,8 +895,6 @@ class Harness:
                         **generation_materials,
                     },
                 )
-            if "goal_met" in review and type(review["goal_met"]) is not bool:
-                raise RelayError("Final review goal_met must be a boolean")
             if review["verdict"] == "approve":
                 self.state["goal_met"] = review.get(
                     "goal_met", self.selection["evaluation"]["passed"]

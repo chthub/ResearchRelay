@@ -44,7 +44,7 @@ from .pi_launch import (
 from .requests import HOST_FIELDS, append_request, response_path
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
 from .task import RESPONSE_FIELDS as REQUIRED
-from .task import parse_experiments, selected_result, validate_implementation
+from .task import parse_experiments, selected_result, validate_review, validate_worker_response
 from .worker_resources import worker_resource_message
 
 
@@ -1592,10 +1592,10 @@ class PiAgents:
                                     selected_result(
                                         value, request.get("baseline"), request.get("history", [])
                                     )
-                        if role == "experiment_reviewer":
-                            validate_implementation(value.get("implementation"))
-                        if role == "finish_reviewer" and type(value.get("goal_met")) is not bool:
-                            raise ValueError("Final reviewer goal_met must be a boolean")
+                        elif role == "worker":
+                            validate_worker_response(value)
+                        else:
+                            validate_review(value, finish=role == "finish_reviewer")
                     except (OSError, ValueError, RelayError) as error:
                         if attempt:
                             raise AgentError(

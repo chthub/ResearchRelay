@@ -215,7 +215,7 @@ experiment's worker and reviewer keep their own sessions across repair rounds. E
 only its own directory from `sessions/worker_reviewerN-worker/` or
 `sessions/worker_reviewerN-reviewer/` at `/pi/shared-sessions`. Resume copies the sessions
 into the new run (`resume.Resume.copy_to`).
-A response with missing fields or files gets exactly one format correction in the same
+A response with missing or invalid fields or missing files gets one format correction in the same
 session, separate from formal repairs.
 
 The `harness-accounting` Pi extension also rewrites the generic Pi system-prompt preamble

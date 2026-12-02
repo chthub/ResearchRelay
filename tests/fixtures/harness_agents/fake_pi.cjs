@@ -180,6 +180,8 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     if (request.initial_parent === 'missing') delete value.experiments[0].parent;
     else value.experiments[0].parent = request.initial_parent;
     fs.writeFileSync(responsePath, JSON.stringify(value));
+  } else if (request.fake === 'invalid_field_once' && prompts === 1) {
+    fs.writeFileSync(responsePath, JSON.stringify({...request.response, ...request.invalid_fields}));
   } else if (request.fake === 'implementation_once' && prompts === 1) {
     const value = {...request.response};
     if (request.initial_implementation === 'missing') delete value.implementation;

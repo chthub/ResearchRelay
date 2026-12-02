@@ -237,7 +237,7 @@ def test_planner_explicit_selection_and_new_tasks_are_separate():
     assert parse_experiments({"stop": True, "experiments": [], "selection": 3}) == []
     with pytest.raises(RelayError, match="only when stop"):
         parse_experiments({"stop": False, "selection": 1, "experiments": []})
-    with pytest.raises(RelayError, match="nonempty"):
+    with pytest.raises(RelayError, match="must return an experiments list"):
         parse_experiments({"stop": False, "instruction": "old implicit task"})
 
 
