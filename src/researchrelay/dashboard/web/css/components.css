@@ -186,13 +186,14 @@ details > summary { cursor: pointer; font-size: var(--fs-13); color: var(--ink-2
 .inst.on { background: var(--run-bg); color: var(--run); font-weight: 600; }
 .inst .sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
 .inst .tail { margin-left: auto; font-size: var(--fs-12); color: var(--ink-3); font-weight: 400; white-space: nowrap; }
-.viewer { min-width: 0; }
+/* The viewer is as tall as the role list when that is the taller one, so the session box and the list end on the same line. */
+.viewer { min-width: 0; align-self: stretch; display: flex; flex-direction: column; }
 .vhead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
 .vhead h2 { margin: 0; font-size: var(--fs-16); font-weight: 600; }
 .vhead .seg { margin-left: auto; display: flex; gap: var(--sp-1); }
 .vtools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-12); color: var(--ink-3); margin-bottom: var(--sp-2); }
 .vtools label { display: inline-flex; gap: var(--sp-1); align-items: center; cursor: pointer; }
-.log { border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); padding: var(--sp-3) var(--sp-4); height: calc(100dvh - 300px); min-height: 360px; overflow-y: auto; font-size: var(--fs-13); line-height: 1.6; overflow-wrap: anywhere; }
+.log { border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); padding: var(--sp-3) var(--sp-4); flex: 1 1 0; min-height: max(360px, calc(100dvh - 300px)); overflow-y: auto; font-size: var(--fs-13); line-height: 1.6; overflow-wrap: anywhere; }
 .log .ts { color: var(--ink-3); font-size: var(--fs-12); margin-right: var(--sp-2); font-variant-numeric: tabular-nums; }
 .log .meta { color: var(--ink-3); font-size: var(--fs-12); margin: 2px 0; }
 .log .user { margin: var(--sp-3) 0; padding: var(--sp-2) var(--sp-3); background: var(--run-bg); border-radius: var(--r-s); white-space: pre-wrap; }
@@ -218,7 +219,7 @@ details > summary { cursor: pointer; font-size: var(--fs-13); color: var(--ink-2
 .sec .ds { color: var(--ink-3); font-size: var(--fs-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .sec .ln { color: var(--ink-3); font-size: var(--fs-12); white-space: nowrap; }
 .sec pre { margin-top: var(--sp-2); }
-@media (max-width: 960px) { .sess { grid-template-columns: minmax(0, 1fr); } .inst-list { position: static; max-height: 200px; } .log { height: 60dvh; } }
+@media (max-width: 960px) { .sess { grid-template-columns: minmax(0, 1fr); } .inst-list { position: static; max-height: 200px; } .log { flex: none; height: 60dvh; min-height: 0; } }
 
 /* Config: path tree */
 .tree { font: var(--fs-12)/1.8 var(--font-mono); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-s); padding: var(--sp-2) var(--sp-3); background: var(--surface); }
