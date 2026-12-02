@@ -177,6 +177,12 @@ every role in real sandboxes:
 PYTHONPATH=src:tests python -m pytest tests/test_toy_example.py --full-suite
 ```
 
+When an experiment starts, the worker's opening message reports the CPU count for
+its sandbox and the configured parallel worker limit. Concurrent experiments get
+disjoint CPU subsets. The message also reports the smallest readable cgroup memory
+limit shared by experiments in the run, or the host's physical memory if there is no
+readable cgroup limit.
+
 ### Worker GPU jobs
 
 Add a top-level `gpu` section to give workers access to NVIDIA GPUs. The worker can
@@ -206,6 +212,8 @@ to deliver predictions or trained artifacts.
 }
 ```
 
+- `max_gpus_per_job` and `max_minutes_per_job` are required. Each of the three caps
+  below is optional; omit a key to leave that cap unset.
 - `max_running_jobs_per_experiment` limits unfinished jobs (queued or running).
   `max_jobs_per_experiment` limits admitted jobs, including failed and cancelled jobs,
   across all repairs. Both limits carry across resume.

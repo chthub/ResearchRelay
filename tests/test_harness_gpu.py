@@ -148,6 +148,38 @@ def test_limits_evidence_and_cancellation(managed):
         manager.submit(1, workspace, (), command)
 
 
+@pytest.mark.parametrize(
+    "key", ["max_jobs_per_experiment", "max_running_jobs_per_experiment", "max_gpu_hours"]
+)
+def test_gpu_cap_can_be_omitted_but_must_be_positive_if_present(key, tmp_path):
+    assert key not in validate_gpu({k: v for k, v in GPU.items() if k != key}, tmp_path)
+    for invalid in (None, 0, -1, True):
+        with pytest.raises(RelayError, match=rf"gpu\.{key}"):
+            validate_gpu(GPU | {key: invalid}, tmp_path)
+
+
+@pytest.mark.parametrize("key", ["max_gpus_per_job", "max_minutes_per_job"])
+def test_gpu_per_job_limits_are_required(key, tmp_path):
+    with pytest.raises(RelayError, match=rf"gpu\.{key}"):
+        validate_gpu({k: v for k, v in GPU.items() if k != key}, tmp_path)
+
+
+def test_gpu_admits_jobs_without_optional_caps(tmp_path):
+    optional = {"max_jobs_per_experiment", "max_running_jobs_per_experiment", "max_gpu_hours"}
+    config = validate_gpu({k: v for k, v in GPU.items() if k not in optional}, tmp_path)
+    workspace = workspace_at(tmp_path)
+    manager = GPUJobs(tmp_path, config, Path(sys.prefix), backend=FakeBackend())
+    try:
+        command = {"interpreter": "python", "script": "script.py", "minutes": 3}
+        identifiers = {manager.submit(1, workspace, (), command)["job_id"] for _ in range(3)}
+        status = manager.status(1, {}, deadline=time.monotonic())
+        assert set(status) == {"jobs"}
+        assert {job["job_id"] for job in status["jobs"] if job["state"] == "queued"} == identifiers
+        assert len(identifiers) == 3
+    finally:
+        manager.close()
+
+
 def test_resume_reattaches_saved_handle_and_marks_missing_job_lost(managed, tmp_path):
     manager, workspace, backend = managed
     identifier = manager.submit(

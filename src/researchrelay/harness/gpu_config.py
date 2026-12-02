@@ -8,12 +8,8 @@ from pathlib import Path
 
 from ..common import RelayError
 
-LIMITS = (
-    "max_gpus_per_job",
-    "max_minutes_per_job",
-    "max_running_jobs_per_experiment",
-    "max_jobs_per_experiment",
-)
+REQUIRED_LIMITS = ("max_gpus_per_job", "max_minutes_per_job")
+OPTIONAL_JOB_LIMITS = ("max_running_jobs_per_experiment", "max_jobs_per_experiment")
 TOOLS = ("run_gpu", "gpu_status", "gpu_cancel")
 
 
@@ -40,15 +36,19 @@ def validate_gpu(value: object, base: Path) -> dict:
         raise RelayError("gpu.backend must be 'slurm' or 'local'")
     if value.get("roles") != ["worker"]:
         raise RelayError("gpu.roles must be ['worker']; other roles cannot run GPU jobs")
-    for key in LIMITS:
+    for key in REQUIRED_LIMITS:
         positive_int(value.get(key), f"gpu.{key}")
-    hours = value.get("max_gpu_hours")
-    if (
-        not isinstance(hours, (int, float))
-        or isinstance(hours, bool)
-        or not 0 < hours <= sys.float_info.max / 3600
-    ):
-        raise RelayError("gpu.max_gpu_hours must be finite and positive")
+    for key in OPTIONAL_JOB_LIMITS:
+        if key in value:
+            positive_int(value[key], f"gpu.{key}")
+    if "max_gpu_hours" in value:
+        hours = value["max_gpu_hours"]
+        if (
+            not isinstance(hours, (int, float))
+            or isinstance(hours, bool)
+            or not 0 < hours <= sys.float_info.max / 3600
+        ):
+            raise RelayError("gpu.max_gpu_hours must be finite and positive")
     settings = value.get(backend)
     if not isinstance(settings, dict):
         raise RelayError(f"gpu.{backend} must be an object")
@@ -74,6 +74,10 @@ def validate_gpu(value: object, base: Path) -> dict:
 def gpu_plan(config: dict) -> str:
     backend = config["backend"]
     settings = config[backend]
-    fields = "; ".join(f"{key}={config[key]}" for key in (*LIMITS, "max_gpu_hours"))
+    fields = "; ".join(
+        f"{key}={config[key]}"
+        for key in (*REQUIRED_LIMITS, *OPTIONAL_JOB_LIMITS, "max_gpu_hours")
+        if key in config
+    )
     resources = "; ".join(f"{key}={value}" for key, value in settings.items())
     return f"{backend}; roles=worker; {fields}; {resources}"

@@ -39,6 +39,7 @@ from .requests import HOST_FIELDS, append_request
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
 from .task import RESPONSE_FIELDS as REQUIRED
 from .task import parse_experiments, selected_result, validate_implementation
+from .worker_resources import worker_resource_message
 
 PROJECT = Path(__file__).resolve().parents[3]
 
@@ -123,6 +124,7 @@ class _Session:
     questions: deque[dict] = field(default_factory=deque)
     question_ends: dict[str, bool] = field(default_factory=dict)
     gpu_requests: deque[dict] = field(default_factory=deque)
+    worker_resources: str = ""
 
 
 QUOTA_RESTART_NOTE = (
@@ -908,6 +910,11 @@ class PiAgents:
             original_affinity = os.sched_getaffinity(0)
             try:
                 os.sched_setaffinity(0, reservation.cpus)
+                worker_resources = (
+                    worker_resource_message(self.config.get("max_workers", 1))
+                    if role == "worker"
+                    else ""
+                )
                 handle = RuntimeRegistry().launch(
                     {
                         "id": instance,
@@ -929,6 +936,7 @@ class PiAgents:
                 reservation,
                 resources,
                 interrupted=interrupted,
+                worker_resources=worker_resources,
             )
             with self._lock:
                 self._sessions.append(session)
@@ -1406,6 +1414,8 @@ class PiAgents:
                             "continue the current "
                             "assignment.\n\n" + message
                         )
+                if session.worker_resources:
+                    message += "\n\n" + session.worker_resources
                 provider_retried = False
                 quota_retried = False
                 if account_restart:

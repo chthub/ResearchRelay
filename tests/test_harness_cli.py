@@ -82,6 +82,16 @@ def test_gpu_runtime_check_and_prepare_are_offline(runtime):
     assert "max_gpu_hours=40" in plan and "memory_per_gpu=80G" in plan
     roles = [line for line in plan.splitlines() if "run_gpu" in line]
     assert len(roles) == 1 and roles[0].startswith("| worker |")
+    optional = ("max_running_jobs_per_experiment", "max_jobs_per_experiment", "max_gpu_hours")
+    for key in optional:
+        del config["gpu"][key]
+    runtime.write_text(json.dumps(config))
+    assert cli.dispatch(cli.parser().parse_args(["check", *args]))["task_valid"]
+    plan = cli.dispatch(cli.parser().parse_args(["prepare", *args]))["plan"]
+    gpu_row = next(line for line in plan.splitlines() if line.startswith("| GPU jobs |"))
+    assert all(key not in gpu_row for key in optional)
+    assert "None" not in gpu_row
+    assert "max_gpus_per_job=1" in gpu_row and "max_minutes_per_job=30" in gpu_row
     config["gpu"]["roles"] = ["planner"]
     runtime.write_text(json.dumps(config))
     for command in ("check", "prepare"):
