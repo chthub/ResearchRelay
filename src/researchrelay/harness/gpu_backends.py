@@ -53,11 +53,36 @@ class JobStatus:
 
 class GPUBackend(Protocol):
     poll_seconds: float
+    cpu_limit: int | None
+    resource_note: str
 
     def submit(self, spec: JobSpec) -> str: ...
     def poll(self, handles: list[str]) -> dict[str, JobStatus]: ...
     # None means cancellation was requested; poll until the job becomes terminal.
     def cancel(self, handle: str) -> JobStatus | None: ...
+
+
+def positive_int(value: object, field: str) -> int:
+    if type(value) is not int or value < 1:
+        raise RelayError(f"{field} must be a positive integer")
+    return value
+
+
+def memory_mib(value: object, field: str) -> int:
+    match = re.fullmatch(r"([1-9][0-9]*)([MGT])", value) if isinstance(value, str) else None
+    if match:
+        return int(match[1]) * {"M": 1, "G": 1024, "T": 1024**2}[match[2]]
+    if type(value) is int and value > 0:
+        return value
+    raise RelayError(f"{field} must be a positive integer in MiB or a size such as '80G'")
+
+
+def _validate_resources(settings: object, backend: str) -> dict:
+    if not isinstance(settings, dict):
+        raise RelayError(f"gpu.{backend} must be an object")
+    positive_int(settings.get("cpus_per_gpu"), f"gpu.{backend}.cpus_per_gpu")
+    memory_mib(settings.get("memory_per_gpu"), f"gpu.{backend}.memory_per_gpu")
+    return settings
 
 
 SLURM_SCRIPT = """#!/bin/bash
@@ -105,12 +130,25 @@ def _slurm_state(value: str) -> str:
     )
 
 
-class SlurmSubmissionUnknown(RelayError):
-    """sbatch did not provide a job ID or a definite rejection."""
+class SubmissionUnknown(RelayError):
+    """The backend could not confirm submission or rejection."""
 
 
 class SlurmBackend:
     poll_seconds = 15.0
+    cpu_limit: int | None = None
+    resource_note = (
+        "GPU jobs get their own CPUs and memory from the scheduler: they do not use this "
+        "experiment's CPUs or the run's shared memory, and several can run at the same time."
+    )
+
+    @staticmethod
+    def validate_settings(value: object) -> None:
+        settings = _validate_resources(value, "slurm")
+        for key in ("account", "partition", "gpu_type"):
+            raw = settings.get(key)
+            if not isinstance(raw, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", raw):
+                raise RelayError(f"gpu.slurm.{key} must be a nonempty Slurm name")
 
     def __init__(self, settings: dict):
         self.settings = settings
@@ -129,14 +167,14 @@ class SlurmBackend:
                 [tool, *args], env=env, capture_output=True, text=True, errors="replace", timeout=20
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            error_type = SlurmSubmissionUnknown if tool == "sbatch" else RelayError
+            error_type = SubmissionUnknown if tool == "sbatch" else RelayError
             raise error_type(f"{tool}: {error}") from error
         if result.returncode:
             message = result.stderr.strip() or result.stdout.strip()
             if allow_missing and "Invalid job id specified" in message:
                 return ""
             if tool == "sbatch" and (not message or result.returncode < 0):
-                raise SlurmSubmissionUnknown(f"sbatch: {message or f'exit {result.returncode}'}")
+                raise SubmissionUnknown(f"sbatch: {message or f'exit {result.returncode}'}")
             raise RelayError(f"{tool}: {message or f'exit {result.returncode}'}")
         return result.stdout
 
@@ -174,7 +212,7 @@ class SlurmBackend:
         output = self._run("sbatch", "--parsable", str(script)).strip()
         match = re.fullmatch(r"([0-9]+)(?:;[\w.-]+)?", output)
         if not match:
-            raise SlurmSubmissionUnknown(f"sbatch: unexpected job ID: {output!r}")
+            raise SubmissionUnknown(f"sbatch: unexpected job ID: {output!r}")
         return match[1]
 
     def lookup(self, name: str, submitted: float) -> str | None:
@@ -260,8 +298,14 @@ class SlurmBackend:
 
 class LocalBackend:
     poll_seconds = 0.2
+    resource_note = "GPU jobs run on this machine and use the run's shared CPUs and memory."
 
-    def __init__(self):
+    @staticmethod
+    def validate_settings(value: object) -> None:
+        _validate_resources(value, "local")
+
+    def __init__(self, _settings: dict):
+        self.cpu_limit: int | None = len(os.sched_getaffinity(0))
         self._devices: tuple[tuple[str, int], ...] | None = None
         self._children: dict[str, subprocess.Popen] = {}
         self._unpublished: dict[str, tuple[dict, str]] = {}
@@ -436,5 +480,9 @@ class LocalBackend:
         return JobStatus("cancelled", started=data["started"])
 
 
+BACKENDS = {"slurm": SlurmBackend, "local": LocalBackend}
+
+
 def make_backend(config: dict) -> GPUBackend:
-    return SlurmBackend(config["slurm"]) if config["backend"] == "slurm" else LocalBackend()
+    name = config["backend"]
+    return BACKENDS[name](config[name])

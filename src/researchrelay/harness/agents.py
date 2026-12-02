@@ -929,8 +929,7 @@ class PiAgents:
                 worker_resource_message(
                     sandbox_resources["cpus"],
                     self.config.get("max_workers", 1),
-                    self.gpu.config if self.gpu is not None else None,
-                    local_gpu_cpus=self.gpu.local_cpus if self.gpu is not None else None,
+                    gpu_note=self.gpu.resource_message() if self.gpu is not None else "",
                 )
                 if role == "worker"
                 else ""

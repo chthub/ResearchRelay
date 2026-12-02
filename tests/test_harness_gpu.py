@@ -44,6 +44,8 @@ GPU = {
 
 class FakeBackend:
     poll_seconds = 0.01
+    cpu_limit: int | None = None
+    resource_note = "Test GPU backend."
 
     def __init__(self):
         self.specs: dict[str, JobSpec] = {}
@@ -94,13 +96,18 @@ def managed(tmp_path):
 def test_local_admission_uses_manager_affinity(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(4)))
     workspace = workspace_at(tmp_path)
-    config = GPU | {"backend": "local", "local": {"cpus_per_gpu": 4, "memory_per_gpu": "8G"}}
-    manager = GPUJobs(tmp_path, config, Path(sys.prefix), backend=FakeBackend())
+    config = GPU | {"backend": "local", "local": {"cpus_per_gpu": 5, "memory_per_gpu": "8G"}}
+    backend = LocalBackend(config["local"])
+    fake = FakeBackend()
+    for method in ("submit", "poll", "cancel"):
+        monkeypatch.setattr(backend, method, getattr(fake, method))
+    manager = GPUJobs(tmp_path, config, Path(sys.prefix), backend=backend)
     try:
         monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0})
-        receipt = manager.submit(1, workspace, (), {
-            "interpreter": "python", "script": "script.py", "minutes": 1,
-        })
+        request = {"interpreter": "python", "script": "script.py", "minutes": 1}
+        with pytest.raises(RelayError, match="local CPU limit of 4"):
+            manager.submit(1, workspace, (), request)
+        receipt = manager.submit(1, workspace, (), request | {"cpus": 4})
         assert manager.jobs[receipt["job_id"]]["cpus"] == 4
     finally:
         manager.close()
@@ -793,7 +800,7 @@ def test_discovery_failure_writes_nvidia_smi_stderr(tmp_path, monkeypatch, fake_
     assert gpu_runner.main() == 1
     assert diagnostic in capsys.readouterr().err
 
-    backend = LocalBackend()
+    backend = LocalBackend({})
     handle = backend.submit(spec)
     status = backend.poll([handle])[handle]
     assert status.state == "failed" and status.never_started
@@ -802,7 +809,7 @@ def test_discovery_failure_writes_nvidia_smi_stderr(tmp_path, monkeypatch, fake_
 
 @pytest.mark.integration
 def test_local_launch_record_failure_kills_and_reaps_child(tmp_path, monkeypatch):
-    backend = LocalBackend()
+    backend = LocalBackend({})
     backend._devices = ((ASSIGNED_UUID, 1),)
     popen = subprocess.Popen
     children = []
@@ -835,7 +842,7 @@ def test_local_launch_record_failure_kills_and_reaps_child(tmp_path, monkeypatch
 
 
 def test_local_cancel_waits_for_group_after_leader_exit(tmp_path, monkeypatch):
-    backend = LocalBackend()
+    backend = LocalBackend({})
     handle = str(tmp_path)
     pid = 12345
     (tmp_path / "local-state.json").write_text(
@@ -876,7 +883,7 @@ def test_local_cancel_waits_for_group_after_leader_exit(tmp_path, monkeypatch):
 def test_local_queue_assigns_each_gpu_once_and_releases_on_cancel(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setattr(gpu_backends, "process_status", lambda _pid: None)
-    backend = LocalBackend()
+    backend = LocalBackend({})
     starts = []
     live_groups = set()
 
@@ -921,4 +928,4 @@ def test_local_queue_assigns_each_gpu_once_and_releases_on_cancel(tmp_path, monk
     backend.cancel(one)
     assert set(backend.poll([two])) == {two}
     assert starts == [[ASSIGNED_UUID], [ASSIGNED_UUID]] and signals == [(1, signal.SIGTERM)]
-    assert LocalBackend().poll([two])[two].state == "running"
+    assert LocalBackend({}).poll([two])[two].state == "running"

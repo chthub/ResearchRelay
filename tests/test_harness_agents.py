@@ -20,7 +20,7 @@ import pytest
 from researchrelay.common import write_json
 from researchrelay.harness import agents, pi_launch, worker_resources
 from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, AgentError, PiAgents
-from researchrelay.harness.gpu_backends import JobSpec, JobStatus
+from researchrelay.harness.gpu_backends import JobSpec, JobStatus, LocalBackend
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
 from researchrelay.modelrelay import ModelRelay
 from researchrelay.providers import claude, claude_spend, codex, deepseek, glm
@@ -177,8 +177,7 @@ def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
 
 @pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs distinct worker and GPU masks")
 def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch):
-    class Backend:
-        poll_seconds = 0.2
+    class Backend(LocalBackend):
         ticks = 0
         jobs: dict[str, JobSpec] = {}
         cancelled: list[str] = []
@@ -205,13 +204,13 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
             self.cancelled.append(handle)
             return JobStatus("cancelled")
 
-    backend = Backend()
-    monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _: backend)
     make, _ = setup
     original_affinity = os.sched_getaffinity(0)
     pool = sorted(original_affinity)[:2]
     try:
         os.sched_setaffinity(0, pool)
+        backend = Backend({})
+        monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _: backend)
         runner = make(
             gpu={
                 "backend": "local",

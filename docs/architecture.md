@@ -115,10 +115,11 @@ workers only. The Pi extension appends a tool request; the host answers the pend
 call through a native command, outside model accounting. Admission creates a record
 and returns a job ID; a run-wide background manager submits and tracks the job through
 `GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
-Slurm submits one single-node job per request and groups jobs with known IDs into one
+The `BACKENDS` registry in `harness/gpu_backends.py` selects a backend for validation and
+execution. Slurm submits one single-node job per request and groups jobs with known IDs into one
 status query no more often than every 15 s. If `sbatch` returns neither a job ID nor a
-definite rejection, the manager looks up the recorded Slurm job name in the queue and
-accounting. The job remains active with state `unknown` until the manager recovers its ID
+definite rejection, the manager calls the backend's optional `lookup`; Slurm searches the
+queue and accounting by job name. The job remains active with state `unknown` until the manager recovers its ID
 or both queries report it absent after the accounting grace period. The local backend
 queues work until the current run's GPUs are free. Local CPU admission and launch use
 the GPU manager's CPU affinity, which is shared with the run. If launch recording fails, the backend
@@ -127,8 +128,8 @@ escalating from SIGTERM to SIGKILL if needed, before releasing the GPUs.
 
 Both backends require `max_gpus_per_job` and `max_minutes_per_job` and cap requested CPUs
 and host RAM according to `cpus_per_gpu` and `memory_per_gpu`. The worker's startup message
-(`harness/worker_resources.py`) reports these per-request limits from the active backend's
-configuration, plus the GPU manager's CPU cap if it further restricts a local request. Three
+combines the CPU and memory summary (`harness/worker_resources.py`) with the limits and
+resource note provided by the GPU manager and active backend. Three
 admission caps are independently optional: `max_gpu_hours` for the whole run,
 `max_jobs_per_experiment` for total admitted jobs per experiment, and
 `max_running_jobs_per_experiment` for unfinished jobs per experiment. Omitting a key

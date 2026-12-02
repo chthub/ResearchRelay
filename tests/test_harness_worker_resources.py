@@ -1,11 +1,14 @@
 """Worker start facts from synthetic proc and cgroup files."""
 
+import os
 from functools import partial
+from pathlib import Path
 
 import pytest
 
 from researchrelay import memguard
 from researchrelay.harness import worker_resources
+from researchrelay.harness.gpu import GPUJobs
 
 
 @pytest.fixture
@@ -66,14 +69,21 @@ def test_worker_omits_memory_when_neither_source_is_readable(host_files):
         ("local", "GPU jobs run on this machine and use the run's shared CPUs and memory."),
     ],
 )
-def test_worker_is_told_gpu_resources_and_request_limits(backend, expected):
+def test_worker_is_told_gpu_resources_and_request_limits(backend, expected, tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(5)))
     gpu = {
         "backend": backend,
         "max_gpus_per_job": 2,
         "max_minutes_per_job": 50,
         backend: {"cpus_per_gpu": 4, "memory_per_gpu": "70G"},
     }
-    message = worker_resources.worker_resource_message(2, 3, gpu, local_gpu_cpus=5)
+    manager = GPUJobs(tmp_path, gpu, Path("."))
+    try:
+        message = worker_resources.worker_resource_message(
+            2, 3, gpu_note=manager.resource_message()
+        )
+    finally:
+        manager.close()
     assert expected in message
     assert (
         "run_gpu limits per job: GPU count 2, time 50 minutes. "
