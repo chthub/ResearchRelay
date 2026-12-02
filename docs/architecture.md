@@ -361,8 +361,9 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
   and validation logs. Evaluator code outside the export is copied into the task directory
   with executables still runnable and in-tree symlinks pointing into the copy. Freeze rejects
-  links out of the copied evaluator and package paths inside a tree being copied. The copied
-  baseline may not contain symlinks. External inputs can remain path references. Declared
+  links out of the copied evaluator. The copied baseline may not contain symlinks.
+  `--reuse` reads deployment settings from the reused package's `deployment.json`.
+  External inputs can remain path references. Declared
   public input roots are resolved before validation, as in direct runs. Small Markdown and
   JSON files under those directories are archived by declared input name, skipping symlink
   entries and avoiding a separate copy of nested inputs. Freeze never submits a job or

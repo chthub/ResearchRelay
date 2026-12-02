@@ -489,7 +489,7 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package, exec
                 path.chmod(0o700)
 
 
-@pytest.mark.parametrize("case", ["external-link", "nested-output", "public-descendant"])
+@pytest.mark.parametrize("case", ["external-link", "public-descendant"])
 def test_freeze_rejects_invalid_scorer_paths(offline_package, monkeypatch, case):
     root, _ = offline_package
     scorer = root / "scorer"
@@ -503,9 +503,6 @@ def test_freeze_rejects_invalid_scorer_paths(offline_package, monkeypatch, case)
         note.write_text("author note")
         (scorer / "note").symlink_to(note)
         error = "Evaluator symlink.*outside"
-    elif case == "nested-output":
-        out = scorer / "package"
-        error = "Package directory.*inside.*evaluator"
     else:
         public = scorer / "files"
         public.mkdir()
@@ -731,19 +728,6 @@ def test_validation_failure_keeps_logs_unsealed(tmp_path, monkeypatch):
         package.validate(tmp_path, checks)
     assert len(read_json(tmp_path / "validation/checks.json")["checks"]) == 2
     assert (tmp_path / "validation/startup-check.log").read_text() == "failed"
-
-
-def test_inherit_slurm_settings(tmp_path):
-    (tmp_path / "old.sbatch").write_text(
-        "#SBATCH --account=PROJ0000\n#SBATCH --time=14:00:00\n"
-        "#SBATCH --cpus-per-task=24\n#SBATCH --mem=64G\n"
-    )
-    assert package.slurm_settings(tmp_path) == {
-        "account": "PROJ0000",
-        "time": "14:00:00",
-        "cpus": 24,
-        "mem": "64G",
-    }
 
 
 def test_smoke_public_stages_and_no_launch(tmp_path, monkeypatch):
