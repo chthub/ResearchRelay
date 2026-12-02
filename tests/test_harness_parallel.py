@@ -14,6 +14,7 @@ from typing import Callable
 import pytest
 
 from researchrelay.harness import agents as agent_module
+from researchrelay.harness import pi_launch
 from researchrelay.harness.agents import PiAgents
 from researchrelay.harness.engine import Harness, Limits
 from researchrelay.harness.resume import load_resume
@@ -175,12 +176,14 @@ def harness(
     workers: int,
     planner_mode: str = "batch",
 ) -> Harness:
+    evaluator_directory = tmp_path / "evaluator"  # apart from the run: resume hashes its files
+    evaluator_directory.mkdir(parents=True, exist_ok=True)
     task = Task(
         "parallel",
         "Synthetic scheduling",
         {},
         ("answer.txt",),
-        Evaluator(tmp_path, ("/unused/trusted-scorer",)),
+        Evaluator(evaluator_directory, ("/unused/trusted-scorer",)),
     )
     instance = Harness(
         task,
@@ -699,8 +702,7 @@ def native_backend(tmp_path: Path, monkeypatch):
     for relative in (
         "pi-extensions/harness-accounting/index.ts",
         "pi-extensions/research-tools/accounting.ts",
-        "src/researchrelay/netfwd.py",
-        "src/researchrelay/harness/pi_boot.py",
+        "pi-extensions/no-detach/index.ts",
     ):
         target = project / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -718,7 +720,7 @@ def native_backend(tmp_path: Path, monkeypatch):
         finally:
             released.append(run)
 
-    monkeypatch.setattr(agent_module, "PROJECT", project)
+    monkeypatch.setattr(pi_launch, "PROJECT", project)
     monkeypatch.setattr(agent_module, "provider_runtime", provider)
     backend = PiAgents(
         tmp_path / "native-roles",

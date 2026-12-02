@@ -20,6 +20,9 @@ URL = f"http://127.0.0.1:{MODEL_PORT}{BASE_PATH}"
 TARGET = ("127.0.0.1", MODEL_PORT)
 COMPLETIONS_PATH = f"{BASE_PATH}/chat/completions"
 PLACEHOLDER_KEY = "model-relay-placeholder"
+# Descriptors name this variable, as freeze requires; it is never set. The role copy gets
+# PLACEHOLDER_KEY and the host relay adds the real token.
+KEY_ENV = "RELAY_GLM_TOKEN"
 TOKEN_FILE_ENV = "RELAY_GLM_TOKEN_FILE"
 DEFAULT_TOKEN_FILE = "~/.config/glm/gateway-token"
 
@@ -29,7 +32,7 @@ def glm_token() -> str:
 
 
 def snapshot(profile: Path, output: Path) -> dict:
-    """Copy the local GLM descriptor with a placeholder key for the relay."""
+    """Copy the local GLM descriptor; the key becomes an unset env reference."""
     provider = load_json(profile / "models.json").get("providers", {}).get(NAME)
     if not provider or provider.get("baseUrl") != URL:
         raise RelayError("Local GLM provider missing or not on the reviewed loopback tunnel")
@@ -45,7 +48,7 @@ def snapshot(profile: Path, output: Path) -> dict:
                 NAME: {
                     "baseUrl": URL,
                     "api": provider["api"],
-                    "apiKey": PLACEHOLDER_KEY,
+                    "apiKey": "$" + KEY_ENV,
                     "compat": provider.get("compat", {}),
                     "models": [copy.deepcopy(candidates[0])],
                 }

@@ -87,7 +87,7 @@ def test_glm_snapshot_replaces_key_with_placeholder(tmp_path):
     result = snapshot_glm(profile, tmp_path / "glm.json")
     assert result["model_called"] is False and result["credentials_copied"] is False
     saved = load_json(tmp_path / "glm.json")["providers"]["glm-local"]
-    assert saved["apiKey"] == "model-relay-placeholder"
+    assert saved["apiKey"] == "$RELAY_GLM_TOKEN"
     assert provider["apiKey"] not in (tmp_path / "glm.json").read_text()
     provider["baseUrl"] = "http://10.0.0.5:18080/v1"
     write_json(profile / "models.json", {"providers": {"glm-local": provider}}, exclusive=False)
