@@ -13,6 +13,7 @@ import pytest
 from scipy import sparse
 
 from researchrelay.harness.audit import run_audit
+from researchrelay.harness.plugins import closeout
 from researchrelay.harness.plugins.generic import audit
 
 
@@ -133,6 +134,45 @@ def test_generic_lifecycle_tools_and_denominators(tmp_path):
     assert row["sleep_bash_calls"] == 1 and row["sleep_seconds"] == 2
     assert report["configuration"]["status"] == "unknown"
     assert before == {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
+
+
+def test_audit_separates_expected_bash_nonzero_exits(tmp_path):
+    root, out = tmp_path / "run", tmp_path / "audit"
+    out.mkdir()
+    put(root / "result.json", {"history": []})
+    agent = root / "agents/worker"
+    put(agent / "host/role.json", {"role": "worker"})
+    cases = [
+        ("diff a b", 1),
+        ("cd '/work/worker 1'&&cmp a b", 1),
+        ("LC_ALL=C grep needle file", 1),
+        ("cd /work && FOO='a b' timeout 5s rg needle", 1),
+        ("test -e absent", 1),
+        ("[ -e absent ]", None),  # Pi can report the status in the result text.
+        ("grep needle file", 2),
+        ("false", 1),
+        ("rg needle", None),  # A tool error without an exit status is still an error.
+    ]
+    events = []
+    for i, (command, code) in enumerate(cases):
+        start, end = tool(str(i), "bash", {"command": command}, error=True)
+        if code is not None:
+            end["result"] = {"structuredContent": {"exit_code": code}}
+        elif i == 5:
+            end["result"] = {"content": [{"type": "text", "text": "Command exited with code 1"}]}
+        events.extend((start, end))
+    jsonl(agent / "logs/trajectory.jsonl", events)
+
+    report = audit(root, out)
+    assert report["totals"]["tool_calls"] == len(cases)
+    assert report["totals"]["tool_errors"] == 3
+    assert report["totals"]["expected_nonzero"] == 6
+    assert report["tool_review"]["worker"]["expected_nonzero"] == 6
+    assert report["accounting"]["tool_review"]["worker"]["expected_nonzero"] == 6
+    assert "Expected non-zero: 6" in (out / "report.md").read_text()
+    assert [call["expected_nonzero"] for call in closeout.tool_calls(root)] == (
+        [True] * 6 + [False] * 3
+    )
 
 
 def test_typed_correction_and_cumulative_resume(tmp_path):

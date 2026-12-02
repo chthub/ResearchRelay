@@ -323,7 +323,9 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   current-format run evidence and leaves missing measurements unavailable. The generic
   plugin reports per-experiment scores and repairs, stage timings and concurrency, model
   latency, provider-error classes, tool usage, writes outside a role's workspace and
-  continuation accounting. Task plugins add domain statistics; `examples/vec/vec_audit.py`
+  continuation accounting. Bash status 1 from `diff`, `cmp`, `grep`, `rg`, `test` or `[`
+  is listed separately from errors, including after a leading `cd ... &&`, environment
+  assignments or `timeout N`. Task plugins add domain statistics; `examples/vec/vec_audit.py`
   adds paired-seed gains, parent lineage, source diffs and checks on whether reviewers ran
   the candidate.
 - **Evidence export** (`evidence.py`, `examples/vec/evidence.py`): secret scanning and redaction

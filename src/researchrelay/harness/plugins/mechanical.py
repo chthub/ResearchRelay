@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -212,6 +213,45 @@ def configuration(run: Path, options: dict, mounts: list[dict]) -> dict:
     }
 
 
+def _expected_bash_command(command: str) -> bool:
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="&")
+    lexer.whitespace_split = True
+    try:
+        words = list(lexer)
+    except ValueError:
+        return False
+    while words:
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        elif words[0] == "cd" and "&&" in words:
+            words = words[words.index("&&") + 1 :]
+        elif (
+            words[0] == "timeout"
+            and len(words) > 1
+            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", words[1])
+        ):
+            words = words[2:]
+        else:
+            return words[0] in {"diff", "cmp", "grep", "rg", "test", "["}
+    return False
+
+
+def tool_outcome(event: dict, args: dict) -> str:
+    if event.get("toolName") == "bash" and isinstance(command := args.get("command"), str):
+        result = event.get("result") or {}
+        code = (result.get("structuredContent") or {}).get("exit_code")
+        if code is None and event.get("isError"):
+            # Some Pi bash results carry the exit status only as a trailing status line.
+            content = result.get("content") or []
+            if content and content[-1].get("type") == "text":
+                text = content[-1].get("text", "").rstrip()
+                if text.rpartition("\n")[2] == "Command exited with code 1":
+                    code = 1
+        if type(code) is int and code == 1 and _expected_bash_command(command):
+            return "expected_nonzero"
+    return "error" if event.get("isError") else "success"
+
+
 def snapshot(
     run: Path,
     report: dict,
@@ -274,7 +314,14 @@ def snapshot(
             } or tool.startswith("lsp_"):
                 group["queries"][tool] += 1
                 signature = (launches, tool, json.dumps(args, sort_keys=True))
-                queries[signature].append({"line": line, "is_error": bool(event.get("isError"))})
+                outcome = tool_outcome(event, args)
+                queries[signature].append(
+                    {
+                        "line": line,
+                        "is_error": outcome == "error",
+                        "expected_nonzero": outcome == "expected_nonzero",
+                    }
+                )
         group["role_launches"] += launch_count
         for (_, tool, signature), calls in queries.items():
             if len(calls) > 1:
@@ -328,6 +375,7 @@ def snapshot(
             "experiment_denominator": experiment_denominator,
             "tools": data["tools"],
             "errors": data["errors"],
+            "expected_nonzero": data["expected_nonzero"],
             "tool_call_denominator": sum(data["tools"].values()),
             "bash_jobs": dict(group["bash_jobs"]),
             "query_denominator": sum(group["queries"].values()),
@@ -393,7 +441,12 @@ def combine(segments: list[tuple[Path, dict]]) -> dict:
             tools[role].update(data["tools"])
             errors[role].update(data["errors"])
             role_counts[role].update(
-                {k: data[k] for k in ("requests", "success", "failed", "unfinished_requests")}
+                {
+                    k: data[k]
+                    for k in (
+                        "requests", "success", "failed", "unfinished_requests", "expected_nonzero"
+                    )
+                }
             )
         for key in ("format_corrections", "auto_retries"):
             lifecycle[key].extend(report["lifecycle"][key])
@@ -425,6 +478,7 @@ def combine(segments: list[tuple[Path, dict]]) -> dict:
             "tool_call_denominator": sum(tools[role].values()),
             "tools": dict(tools[role]),
             "errors": dict(errors[role]),
+            "expected_nonzero": role_counts[role]["expected_nonzero"],
             "bash_jobs": dict(jobs),
             "queries": dict(queries),
             "query_denominator": sum(queries.values()),
@@ -487,15 +541,15 @@ def markdown(report: dict) -> list[str]:
         f"Configuration: {report['configuration']['status']}; "
         f"private mounts: {report['private_mount_check']['status']}.",
         "",
-        "| Role | Tools / directories / launches / experiments | Errors | bash_jobs | "
-        "Repeated queries / queries | Unused |",
-        "|---|---|---:|---|---|---|",
+        "| Role | Tools / directories / launches / experiments | Errors | Expected non-zero | "
+        "bash_jobs | Repeated queries / queries | Unused |",
+        "|---|---|---:|---:|---|---|---|",
     ]
     for role, row in report["tool_review"].items():
         lines.append(
             f"| {role} | {row['tool_call_denominator']} / {row['instances']} / "
             f"{row['role_launches']} / {row['experiment_denominator']} | "
-            f"{sum(row['errors'].values())} | {row['bash_jobs']} | "
+            f"{sum(row['errors'].values())} | {row['expected_nonzero']} | {row['bash_jobs']} | "
             f"{row['repeat_extra_calls']} / {row['query_denominator']} | {row['unused_tools']} |"
         )
     return lines
