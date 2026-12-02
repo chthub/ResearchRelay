@@ -16,7 +16,7 @@ from .facts import (
     continuation_source,
     lineage_roles,
     lineage_runs,
-    path_profiles,
+    path_profile,
     read_json,
     runtime_config,
     stamp,
@@ -198,7 +198,6 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
                 "duration_s": end - start if start and end else None,
                 "extra": extra,
                 "issue": bool(e["issue"]),
-                "stale_evaluation": False,
                 "gpu": gpu.totals(jobs[e["n"]]),
             }
         )
@@ -625,6 +624,7 @@ def config_view(run, profiles) -> dict:
             "cpus": config.get("cpus"),
             "model_calls": config.get("model_calls"),
             "seconds": facts["state"].get("effective_seconds", facts["runtime"].get("seconds")),
+            "planner_mode": facts["runtime"].get("planner_mode"),
         },
         "baseline": _short(config.get("baseline")),
         "references": profile["references"],
@@ -664,7 +664,7 @@ def paths_view(run, picks: dict[str, str]) -> dict:
         rows.sort(key=lambda r: r["request_time"])
         usual = [r for r in rows if r["scope"] != "design"] or rows
         row = next((r for r in rows if r["id"] == picks.get(name)), usual[-1])
-        profile = path_profiles(run, row, facts["config"])[-1]
+        profile = path_profile(run, row, facts["config"])
         roles.append(
             {
                 "role": name,
@@ -755,7 +755,7 @@ def session_view(run, inst: str, name: str | None, start: int) -> dict:
 
 
 def prompt_view(run, inst: str, base: Path) -> dict:
-    """Sections as sent to the model, following the rewrite this run's source applied."""
+    """Reconstruct sections from the saved session and available extension source."""
     prompt = ""
     try:
         prompt = (base / "host/prompt.md").read_text("utf-8", errors="replace")

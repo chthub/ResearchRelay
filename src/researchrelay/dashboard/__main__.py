@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import secrets
 import sys
-import threading
+import tempfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from .profile import Profiles
-from .registry import Registry
+from .registry import Registry, resolve_run
 from .server import Handler
 from .snapshot import write_snapshot
 
@@ -41,21 +43,41 @@ def main() -> int:
             parser.error("--job takes RUN_NAME=NUMERIC_JOB_ID")
         registry.jobs[name] = job
     profiles = Profiles(args.profile)
+    try:
+        runs = registry.scan()
+    except ValueError as error:
+        parser.error(str(error))
     if args.snapshot:
-        wanted = {path.name for path in args.extra}
-        runs = [run for run in registry.scan() if not wanted or run.name in wanted]
+        wanted = {resolve_run(path).resolve() for path in args.extra}
+        if wanted:
+            runs = [
+                run for run in runs if any(part.path in wanted for part in run.segments or (run,))
+            ]
+        if not runs:
+            parser.error("No runs matched the snapshot paths")
         page = write_snapshot(args.snapshot, runs, profiles, args.keep_paths)
         print(f"Snapshot written: {page} ({len(runs)} runs)")
         return 0
-    Handler.registry, Handler.profiles = registry, profiles
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    server.daemon_threads = True
-    threading.Thread(target=registry.scan, daemon=True).start()
-    print(f"Dashboard: http://127.0.0.1:{args.port}/", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nStopped; runs are unaffected.")
+
+    class LiveHandler(Handler):
+        pass
+
+    password = secrets.token_urlsafe(24)
+    LiveHandler.registry, LiveHandler.profiles = registry, profiles
+    LiveHandler.authorization = b"Basic " + base64.b64encode(f"relay:{password}".encode())
+    with (
+        tempfile.TemporaryDirectory(prefix="researchrelay-dashboard-") as directory,
+        ThreadingHTTPServer(("127.0.0.1", args.port), LiveHandler) as server,
+    ):
+        password_file = Path(directory) / "password"
+        password_file.touch(mode=0o600)
+        password_file.write_text(password + "\n")
+        print(f"Dashboard: http://127.0.0.1:{server.server_port}/", flush=True)
+        print(f"Sign in as relay; password file: {password_file}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nStopped; runs are unaffected.")
     return 0
 
 

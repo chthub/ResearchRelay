@@ -142,10 +142,14 @@ class Registry:
                 return list(self.runs.values())
             candidates = [c for d in self.runs_dirs for c in sorted(d.glob("*")) if c.is_dir()]
             found: dict[Path, Run] = {}
+            names: dict[str, Path] = {}
 
             def add(path: Path) -> Run:
                 path = resolve_run(path).resolve()
                 name = path.parent.name if path.name == "run" else path.name
+                other = names.setdefault(name, path)
+                if other != path:
+                    raise ValueError(f"Duplicate dashboard run name {name!r}: {other} and {path}")
                 match = re.search(r"-(\d{5,})$", name)
                 job = self.jobs.get(name) or (match[1] if match else None)
                 run = self.segments.get(name)

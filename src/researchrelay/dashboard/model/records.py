@@ -25,9 +25,9 @@ STAGES = (
 )
 
 
-def read(path: Path) -> dict:
+def read_json(path: Path) -> dict:
     try:
-        value = json.loads(path.read_text())
+        value = json.loads(path.read_text("utf-8"))
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -226,15 +226,15 @@ def usage_records(run: Path, trail: list[dict]) -> list[dict]:
             outcome(event.get("instance"), event.get("data", {}))
     typed_outcomes = dict(outcomes)
     for agent in sorted((run / "agents").glob("*")):
-        role = read(agent / "host/role.json")
+        role = read_json(agent / "host/role.json")
         request_path = role_request_path(agent)
         request = {}
         if request_path.suffix == ".jsonl":
             for _, item in records(request_path):
                 request.update(item)
         else:
-            request = read(request_path)
-        request.update(read(agent / "host/context.json"))
+            request = read_json(request_path)
+        request.update(read_json(agent / "host/context.json"))
         current = None
         for line, event in records(agent / "logs/trajectory.jsonl"):
             entry = event.get("entry", {})

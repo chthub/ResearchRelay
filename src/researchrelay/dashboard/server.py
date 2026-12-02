@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from hmac import compare_digest
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from typing import Any
@@ -37,6 +38,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "dashboard"
     registry: Any = None
     profiles: Any = None
+    authorization: bytes | None = None
 
     def log_message(self, format: str, *args: Any) -> None:
         pass
@@ -70,6 +72,15 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         query = {k: v[-1] for k, v in parse_qs(url.query).items()}
         try:
+            if self.authorization is not None and not compare_digest(
+                self.headers.get("Authorization", "").encode(), self.authorization
+            ):
+                self.send_response(HTTPStatus.UNAUTHORIZED)
+                self.send_header("WWW-Authenticate", 'Basic realm="ResearchRelay"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             self._route(url.path, query)
         except (BrokenPipeError, ConnectionResetError):
             pass

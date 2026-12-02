@@ -2,23 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 from pathlib import Path
 
-
-def load(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text())
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
+from .records import read_json
 
 
 def role_paths(run, row: dict, config: dict) -> dict:
     base = (run.role_root / row["id"]).absolute()
     root = run.path.absolute()
-    recorded = load(base / "host/paths.json")
+    recorded = read_json(base / "host/paths.json")
     if isinstance(recorded.get("paths"), list):
         return {"paths": recorded["paths"], "path_source": "recorded"}
     paths = []
@@ -161,7 +154,7 @@ def role_paths(run, row: dict, config: dict) -> dict:
                 p
                 for p in root.glob("evaluations/execution_*/request")
                 if p.stat().st_mtime <= row["request_time"]
-                and load(p / "request.json").get("phase") == "delivery"
+                and read_json(p / "request.json").get("phase") == "delivery"
             ]
             add(
                 "/materials/generation_request",

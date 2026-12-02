@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -220,6 +222,26 @@ def view_entry(index: int, entry: dict) -> dict | None:
     return {**base, "k": "custom", "ctype": role, **_cap(json.dumps(message, ensure_ascii=False))}
 
 
+def open_session(path: Path):
+    """Open a regular file without following a replaced session entry."""
+    directory = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    finally:
+        os.close(directory)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Session entry is not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 class SessionFile:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -249,16 +271,16 @@ class SessionFile:
     def update(self) -> None:
         with self.lock:
             try:
-                size = self.path.stat().st_size
-            except OSError:
+                with open_session(self.path) as handle:
+                    size = os.fstat(handle.fileno()).st_size
+                    if size < self.offset:
+                        self.__init__(self.path)  # type: ignore[misc]
+                    if size == self.offset:
+                        return
+                    handle.seek(self.offset)
+                    data = handle.read(size - self.offset)
+            except FileNotFoundError:
                 return
-            if size < self.offset:
-                self.__init__(self.path)  # type: ignore[misc]
-            if size == self.offset:
-                return
-            with self.path.open("rb") as handle:
-                handle.seek(self.offset)
-                data = handle.read(size - self.offset)
             pos = self.offset
             for raw in data.split(b"\n")[:-1]:  # last piece is partial or empty
                 start = pos
@@ -336,7 +358,7 @@ class SessionFile:
             turns[-1][2] = False
 
     def full_text(self, index: int, block: int | None) -> str:
-        with self.path.open("rb") as handle:
+        with open_session(self.path) as handle:
             handle.seek(self.offsets[index])
             entry = json.loads(handle.readline())
         message = as_dict(entry.get("message"))

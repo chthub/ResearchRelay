@@ -13,7 +13,8 @@ function ComboChart(s, t) {
 function renderScorePanel(el, s, t) {
   const g = ganttScale(t), body = el.parentElement, track = body.querySelector(".g-track");
   if (!g || !track) return;
-  const base = s.result.baseline, target = s.result.target?.score, top = s.result.best;
+  const base = s.result.baseline, top = s.result.best;
+  const goal = s.result.target?.score, target = Number.isFinite(goal) ? goal : null;
   const scores = Object.fromEntries(s.experiments.map(e => [e.n, e]));
   const pts = t.experiments.filter(e => e.score != null && e.score_at).map(e => ({...e, selected: scores[e.n]?.selected})).sort((a, b) => a.score_at - b.score_at);
   const L = track.getBoundingClientRect().left - body.getBoundingClientRect().left, TW = track.clientWidth, W = L + TW;

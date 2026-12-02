@@ -9,9 +9,12 @@ from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
+from researchrelay.harness.requests import role_request_path
+
 from . import gpu
 from .paths import role_paths
-from .records import timing
+from .records import read_json, timing
+from .sessions import open_session
 
 ENDED_STATUS = {"completed", "failed", "interrupted", "incomplete"}
 
@@ -23,14 +26,6 @@ def plan_markdown(run) -> str:
         except OSError:
             continue
     return ""
-
-
-def read_json(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text("utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
 
 
 def stamp(path: Path) -> float:
@@ -57,7 +52,9 @@ def events(path: Path) -> list[dict]:
 
 
 def runtime_config(run) -> dict:
-    return read_json(run.path / "runtime-config.json")
+    return read_json(run.path / "runtime-config.json") or read_json(
+        run.metadata_root / "runtime.json"
+    )
 
 
 def configuration(markdown: str, runtime: dict | None = None) -> dict:
@@ -122,14 +119,6 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
                 "context_window": model.get("contextWindow"),
             }
     return config
-
-
-def role_request_path(base: Path) -> Path:
-    for name in ("host/request.jsonl", "host/request.json", "evidence/request.json"):
-        path = base / name
-        if path.is_file():
-            return path
-    return base / "host/request.jsonl"
 
 
 def role_request(base: Path, path: Path | None = None, cache: dict | None = None) -> dict:
@@ -212,7 +201,7 @@ def role_directory(run, inst: str) -> Path:
 
 def session_header(path: Path) -> dict:
     try:
-        with path.open() as stream:
+        with open_session(path) as stream:
             value = json.loads(stream.readline())
         return value if isinstance(value, dict) and value.get("type") == "session" else {}
     except (OSError, ValueError):
@@ -231,25 +220,34 @@ def _session_files(
     base: Path, current: bool, role: str | None, request: dict | None = None
 ) -> list[Path]:
     root = base.parent.parent
+
+    def sessions(directory: Path, pattern: str = "*.jsonl") -> list[Path]:
+        try:
+            directory = directory.resolve()
+        except (OSError, RuntimeError):
+            return []
+        if not directory.is_relative_to(root.resolve()):
+            return []
+        return [p for p in directory.glob(pattern) if not p.is_symlink() and p.is_file()]
+
     if current and role in {"worker", "experiment_reviewer"}:
         directory = root / "sessions" / base.name
         if directory.is_dir():
-            return sorted(directory.glob("*.jsonl"), key=stamp)
+            return sorted(sessions(directory), key=stamp)
         # Finished runs may have one shared session directory for the pair.
         suffix = "-worker" if role == "worker" else "-reviewer"
         shared = directory.with_name(base.name.removesuffix(suffix))
         if role == "worker":
-            worker = shared / "worker.jsonl"
-            return [worker] if worker.is_file() else []
+            return sessions(shared, "worker.jsonl")
         return sorted(
-            (p for p in shared.glob("*.jsonl") if session_header(p).get("id") == "reviewer"),
+            (p for p in sessions(shared) if session_header(p).get("id") == "reviewer"),
             key=stamp,
         )
-    files = list((base / "pi-home" / "sessions").glob("*.jsonl"))
+    files = sessions(base / "pi-home" / "sessions")
     if current:
         return sorted((p for p in files if session_header(p).get("id") == role), key=stamp)
     if not files and base.name.startswith("planner_"):
-        files = list((base / "work" / ".planner-session").glob("*.jsonl"))
+        files = sessions(base / "work" / ".planner-session")
     if request is None:
         request = role_request(base)
     if not files and request.get("scope") == "result":
@@ -262,7 +260,7 @@ def _session_files(
                     directory = (
                         root / "roles" / match.group(1) / "result-review/work/.review-session"
                     )
-                    files = list(directory.glob("*.jsonl"))
+                    files = sessions(directory)
                 break
     return sorted(files, key=stamp)
 
@@ -293,7 +291,7 @@ def role_rows(run, ended: bool) -> list[dict]:
         current = request_path.suffix == ".jsonl" and request_path.is_file()
         files = _session_files(base, current, role.get("role"), request)
         handles = [run.session(p) for p in files]
-        native_paths = [str(p.resolve()) for p in files]
+        native_paths = [str(p) for p in files]
         if native_paths:
             session_handles[identifier] = dict(zip(native_paths, handles))
             session_keys[identifier] = {
@@ -743,48 +741,18 @@ def collect(run) -> dict:
     }
 
 
-def path_profiles(run, role: dict, config: dict) -> list[dict]:
-    """Mount trees are large, so they are built only when one role is opened."""
-    profiles = []
-    for instance_id in role.get("aliases", [role["id"]]):
-        base = role_directory(run, instance_id)
-        request_path = role_request_path(base)
-        request = role_request(base) or role["request"]
-        workspace = base / "work"
-        instance = {
-            **role,
-            "id": instance_id,
-            "request": request,
-            "request_time": stamp(request_path) or role["request_time"],
-            "workspace": str(workspace.resolve()) if workspace.exists() else role.get("workspace"),
-        }
-        profiles.append(
-            {
-                "id": instance_id,
-                "request_time": instance["request_time"],
-                "scope": request.get("scope"),
-                "experiment": next(
-                    (
-                        n
-                        for n in (
-                            request.get("number"),
-                            request.get("experiment"),
-                            request.get("selection", {}).get("number"),
-                            candidate_number(str(request.get("evaluation_path", ""))),
-                            role.get("assumption"),
-                        )
-                        if n is not None
-                    ),
-                    None,
-                ),
-                "attempt": request.get("attempt"),
-                "repair_round": request.get("repair_round", 0),
-                "mode": request.get("mode"),
-                **role_paths(
-                    SimpleNamespace(path=base.parent.parent, role_root=base.parent),
-                    {**instance, "id": base.name},
-                    config,
-                ),
-            }
-        )
-    return profiles
+def path_profile(run, role: dict, config: dict) -> dict:
+    """Build the mount tree for the latest instance of the selected role."""
+    instance_id = role.get("aliases", [role["id"]])[-1]
+    base = role_directory(run, instance_id)
+    request = role_request(base) or role["request"]
+    workspace = base / "work"
+    instance = {
+        **role,
+        "id": base.name,
+        "request": request,
+        "workspace": str(workspace.resolve()) if workspace.exists() else role.get("workspace"),
+    }
+    return role_paths(
+        SimpleNamespace(path=base.parent.parent, role_root=base.parent), instance, config
+    )
