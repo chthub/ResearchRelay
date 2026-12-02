@@ -306,9 +306,9 @@ installation and global configuration untouched.
   the model snapshot and appends it to the host-only ledger (`RELAY_CLAUDE_SPEND_FILE`,
   default `<key file>.spend.jsonl`).
   The relay refuses new requests once the recorded total reaches the cap. In-flight
-  requests can still finish and take the total over the cap. Terminal SSE usage counts
-  even if delivery to Pi fails. Unreadable usage and requests lost before a ledger append
-  do not count toward the total.
+  requests can still finish and take the total over the cap. After a downstream write
+  fails, the relay reads the upstream SSE for up to five more seconds to collect
+  terminal usage. Unreadable or missing terminal usage does not count toward the total.
 - **Token refresh** (`providers/codex.py`): the relay reads the current access token from the
   active account file for every request. On an authentication failure the host rereads the
   account file and restarts the role once in its native session. When the token cannot cover
