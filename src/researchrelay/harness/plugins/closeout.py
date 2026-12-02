@@ -113,14 +113,13 @@ def native_requests(run: Path, cache: dict) -> dict:
                     and data.get("phase") == "start"
                 ):
                     own.add(data.get("call_id"))
-        if own:
-            completed = [c for c in completed if c["call_id"] in own]
-            starts = {k: v for k, v in starts.items() if v["call_id"] in own}
-            cutoff = min((c["start"] for c in completed + list(starts.values())), default=None)
-            if cutoff is not None:
-                errors = [
-                    e for e in errors if e.get("timestamp") and stamp(e["timestamp"]) >= cutoff
-                ]
+        completed = [c for c in completed if c["call_id"] in own]
+        starts = {k: v for k, v in starts.items() if v["call_id"] in own}
+        cutoff = min((c["start"] for c in completed + list(starts.values())), default=None)
+        errors = [
+            e for e in errors
+            if cutoff is not None and e.get("timestamp") and stamp(e["timestamp"]) >= cutoff
+        ]
     return {"requests": completed, "unpaired_starts": list(starts.values()), "errors": errors}
 
 
@@ -366,11 +365,17 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
             "sleep_evidence": [],
         }
     )
+    all_gpu = Counter()
     for call in calls:
         experiment = call.get("experiment")
         args = call["arguments"]
-        if call["tool"] == "bash_jobs" and args.get("action") == "status":
-            jobs[(experiment, call["instance"], call.get("launch"), args.get("job_id"))] += 1
+        tool = call["tool"]
+        job_id = args.get("job_id")
+        if tool == "gpu_status" and not job_id:
+            all_gpu[experiment] += 1
+        elif tool == "gpu_status" or (tool == "bash_jobs" and args.get("action") == "status"):
+            launch = None if tool == "gpu_status" else call.get("launch")
+            jobs[(experiment, call["instance"], launch, job_id, tool)] += 1
         if call["tool"] == "bash" and re.search(r"\bsleep\s+", args.get("command", "")):
             group = waiting[experiment]
             group["sleep_bash_calls"] += 1
@@ -381,9 +386,13 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
                 group["sleep_prefix_bash_calls"] += 1
                 group["sleep_prefix_seconds"] += call.get("duration_seconds") or 0
     experiments = []
-    for n in sorted(set(waiting) | {key[0] for key in jobs}, key=lambda n: -1 if n is None else n):
+    for n in sorted(
+        set(waiting) | set(all_gpu) | {key[0] for key in jobs},
+        key=lambda n: -1 if n is None else n,
+    ):
         selected = [
-            {"instance": key[1], "launch": key[2], "job_id": key[3], "status_calls": count}
+            {"instance": key[1], "launch": key[2], "job_id": key[3], "tool": key[4],
+             "status_calls": count}
             for key, count in jobs.items()
             if key[0] == n
         ]
@@ -392,6 +401,7 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
                 "number": n,
                 **waiting[n],
                 "jobs": selected,
+                "all_gpu_status_calls": all_gpu[n],
                 "max_job_status_calls": max((j["status_calls"] for j in selected), default=0),
             }
         )
@@ -451,6 +461,7 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
             "status": "available" if calls else "unavailable",
             "experiments": experiments,
             "max_job_status_calls": max(jobs.values(), default=0),
+            "all_gpu_status_calls": sum(all_gpu.values()),
             "sleep_bash_calls": sum(e["sleep_bash_calls"] for e in experiments),
             "sleep_seconds": sum(e["sleep_seconds"] for e in experiments),
             "sleep_duration_unavailable": sum(e["sleep_duration_unavailable"] for e in experiments),
@@ -510,6 +521,7 @@ def markdown(report: dict) -> list[str]:
         report["waiting"]["note"],
         f"Status: {report['waiting']['status']}; "
         f"max same-job status={report['waiting']['max_job_status_calls']}; "
+        f"all-GPU status calls={report['waiting']['all_gpu_status_calls']}; "
         f"sleep bash={report['waiting']['sleep_bash_calls']}, "
         f"tool seconds={report['waiting']['sleep_seconds']}",
     ]
