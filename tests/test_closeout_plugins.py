@@ -354,7 +354,9 @@ def test_t1_pairing_parent_lineage_components_and_windows(tmp_path, monkeypatch)
     }
 
 
-@pytest.mark.parametrize("problem", ["duplicate", "missing", "nan", "unknown_parent"])
+@pytest.mark.parametrize(
+    "problem", ["duplicate", "missing", "nan", "unknown_parent", "both_missing", "both_wrong_seed"]
+)
 def test_t1_incomplete_pairing_and_unknown_parent(tmp_path, problem):
     root, out = tmp_path / "run", tmp_path / "out"
     out.mkdir()
@@ -366,6 +368,12 @@ def test_t1_incomplete_pairing_and_unknown_parent(tmp_path, problem):
         rows.pop()
     elif problem == "nan":
         rows[0]["metric"] = float("nan")
+    elif problem == "both_missing":
+        baseline["evaluation"]["metrics"]["rows"].pop()
+        rows.pop()
+    elif problem == "both_wrong_seed":
+        baseline["evaluation"]["metrics"]["rows"][0]["scorer_seed"] = 9000
+        rows[0]["scorer_seed"] = 9000
     else:
         entry["instruction"] = "No parent or change information"
     put(root / "result.json", {"baseline": baseline, "history": [entry]})

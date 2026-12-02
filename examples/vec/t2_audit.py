@@ -320,8 +320,9 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
     }
     config = parameters(run)
     cases = config.get("cases", [])
+    declared_boards = [case["board"] for case in cases]
     boards = sorted(
-        {
+        set(declared_boards) or {
             r["board"]
             for c in candidates.values()
             for r in c.get("evaluation", {}).get("metrics", {}).get("rows", [])
@@ -350,7 +351,6 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
                 issues[n].append(f"Duplicate board/seed: {key}")
             rows[n][key] = row
     declared_seeds = config.get("sampling", {}).get("seeds", [])
-    declared_boards = [case["board"] for case in cases]
     expected = {(b, s) for b in declared_boards for s in declared_seeds}
     if expected:
         for n, data in rows.items():
@@ -439,6 +439,7 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
             ownkeys = {k for k in rows[n] if k[0] == board}
             parentkeys = {k for k in rows.get(p, {}) if k[0] == board}
             equal = sum(rows[n][k] == rows[p][k] for k in ownkeys & parentkeys)
+            parent_gain = compare(n, p, [board])
             names = sorted({m for r in matching for m in r.get("skills", {})})
 
             def mean(field, metric):
@@ -465,12 +466,11 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
                 "mean": summary["score_mean"],
                 "board_summary": summary,
                 "fixed_gain": compare(n, 0, [board]),
-                "parent_gain": compare(n, p, [board]),
+                "parent_gain": parent_gain,
                 "compared_rows": len(ownkeys & parentkeys),
                 "equal_rows": equal,
-                "parent_rows_exact": bool(ownkeys)
-                and ownkeys == parentkeys
-                and equal == len(ownkeys),
+                "expected_rows": len(declared_seeds) or max(len(ownkeys), len(parentkeys)),
+                "parent_rows_exact": parent_gain["complete_pairing"] and equal == len(ownkeys),
             }
             for label, key in (("fixed", "fixed_gain"), ("parent", "parent_gain")):
                 data[board]["weighted_" + label] = {
@@ -481,6 +481,7 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
             "fixed_gain": compare(n, 0, boards),
             "parent_gain": compare(n, parents[n], boards),
         }
+        delivery_rows = [row for (b, _), row in rows[n].items() if b in delivery_boards]
         experiments.append(
             {
                 "number": n,
@@ -493,9 +494,15 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
                 "boards": data,
                 "overall": overall,
                 "delivery_related": {
-                    "mean": statistics.mean(data[b]["mean"] for b in delivery_boards)
-                    if delivery_boards and all(data[b]["mean"] is not None for b in delivery_boards)
-                    else None,
+                    "mean": (
+                        statistics.fmean(
+                            (row["score"] for row in delivery_rows),
+                            weights=(row.get("weight", 1) for row in delivery_rows),
+                        )
+                        if delivery_rows and not issues[n]
+                        and all(data[b]["mean"] is not None for b in delivery_boards)
+                        else None
+                    ),
                     "fixed_gain": compare(n, 0, delivery_boards),
                     "parent_gain": compare(n, parents[n], delivery_boards),
                 },
@@ -506,7 +513,9 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
     ]
     best = max(accepted, key=lambda e: e["score"], default=None)
     lineage = []
-    for e in accepted:
+    for e in experiments:
+        if not e["accepted"]:
+            continue
         n = e["number"]
         chain = [n]
         while chain[-1] != 0:
@@ -648,35 +657,3 @@ def artifacts(out: Path, report: dict):
         )
     with (out / "report.md").open("a") as stream:
         stream.write("\n".join(lines) + "\n")
-
-
-def enrich(run: Path, out: Path, report: dict, options: dict, excerpt) -> dict:
-    analysis = analyze(run, "T2", options, excerpt)
-    report["task"] = "T2"
-    enhanced = {e["number"]: e for e in analysis["experiments"]}
-    for legacy in report["experiments"]:
-        new = enhanced[legacy["number"]]
-        legacy["resolved_parent"] = new["parent"]
-        legacy["implementation"] = new["implementation"]
-        for scope in ["overall", *legacy["boards"]]:
-            prior = legacy["overall"] if scope == "overall" else legacy["boards"][scope]
-            current = new["overall"] if scope == "overall" else new["boards"][scope]
-            for tag in ("fixed_gain", "parent_gain"):
-                extra = (
-                    current[tag]
-                    if tag == "fixed_gain" or legacy["parent"] == new["parent"]
-                    else stats([], False)
-                )
-                for key, value in extra.items():
-                    prior[tag].setdefault(key, value)
-        legacy["delivery_related"] = new["delivery_related"]
-        legacy["row_problems"] = new["row_problems"]
-    report.update(
-        {
-            "paired_experiments": analysis["experiments"],
-            "resolved_lineage": analysis["candidate_lineage"],
-            **{k: v for k, v in analysis.items() if k not in {"experiments", "candidate_lineage"}},
-        }
-    )
-    artifacts(out, analysis)
-    return report

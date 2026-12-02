@@ -45,7 +45,7 @@ def test_outcomes_exact_rows_pending_and_declarations(tmp_path):
     assert "repair" not in result["experiments"][1]
 
 
-def test_vec_public_entry_adds_labels_for_t1(tmp_path):
+def test_vec_public_entry_does_not_label_partial_t1_rows(tmp_path):
     run, out = tmp_path / "run", tmp_path / "out"
     out.mkdir()
     row = {
@@ -64,7 +64,7 @@ def test_vec_public_entry_adds_labels_for_t1(tmp_path):
     }
     put(run / "result.json", {"task": "vec_t1", "baseline": base, "history": [candidate]})
     report = load("examples/vec/vec_audit.py").audit(run, out)
-    assert report["experiment_outcomes"]["counts"]["same_as_parent"] == 1
+    assert report["experiment_outcomes"]["counts"]["unavailable"] == 1
     assert report["reviewer_execution"]["status"] == "unavailable"
 
 
