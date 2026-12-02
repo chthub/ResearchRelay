@@ -1,7 +1,7 @@
 """Host-side logged proxy for sandboxed tools. Public hosts only; every connection recorded.
 
 The sandbox has no route of its own. Tools use this proxy on a Unix socket.
-HTTPS is logged by host and port, plain HTTP by URL.
+HTTPS is logged by host and port, plain HTTP by URL without user info or query.
 """
 
 from __future__ import annotations
@@ -113,8 +113,11 @@ class Handler(socketserver.BaseRequestHandler):
                 if parts.scheme != "http" or not parts.hostname:
                     raise Blocked("only CONNECT and absolute http:// requests are supported")
                 host, port = parts.hostname, parts.port or 80
-                entry.update(host=host, port=port, url=target)
-                path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+                authority = f"[{host}]" if ":" in host else host
+                path = parts.path or "/"
+                entry.update(host=host, port=port, url=f"http://{authority}:{port}{path}")
+                if parts.query:
+                    path += f"?{parts.query}"
                 kept = [
                     h for h in headers if h.split(b":", 1)[0].strip().lower() not in HOP_HEADERS
                 ]

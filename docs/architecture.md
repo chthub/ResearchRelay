@@ -235,8 +235,9 @@ installation and global configuration untouched.
   reach public hosts through a separate proxy when `network: "logged_proxy"` (the default)
   is enabled.
   `network_allowlist` restricts the proxy's destinations. The proxy and credential relay
-  share the role's `logs/network.jsonl`. Model relay records include upstream host, time
-  and body byte counts, without headers or payloads.
+  share the role's `logs/network.jsonl`. Plain HTTP proxy URLs contain only the scheme,
+  host, port and path. Model relay records include upstream host, time and body byte
+  counts, without headers or payloads.
 - **Credentials**: All built-in providers keep credentials on the host. Pi gets placeholders
   in its private `/pi` config, outside the shared `/work` tree. The relay inserts the real
   credential when forwarding each request: `Authorization` with a Bearer token for Codex,
