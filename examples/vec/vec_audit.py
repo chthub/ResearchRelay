@@ -169,7 +169,7 @@ def _audit(run_dir: Path, out_dir: Path, options: dict | None = None) -> dict:
     analysis = resolver.analyze(run_dir, "T2", options or {}, _change_excerpt)
     parameters = resolver.parameters(run_dir)
     definitions = {c["number"]: c for c in candidates}
-    equal = total = 0
+    equal = total = unavailable = 0
     experiments = []
     for e in analysis["experiments"]:
         n = e["number"]
@@ -189,6 +189,7 @@ def _audit(run_dir: Path, out_dir: Path, options: dict | None = None) -> dict:
             if unchanged:
                 equal += data["equal_rows"]
                 total += data["expected_rows"]
+                unavailable += data["unavailable_rows"]
         experiments.append(
             {**e, "resolved_parent": e["parent"], "changed_boards": changed,
              "scope_source": scope_source}
@@ -224,7 +225,7 @@ def _audit(run_dir: Path, out_dir: Path, options: dict | None = None) -> dict:
         "paired_experiments": experiments,
         "candidate_lineage": {**lineage, "candidates": entries},
         "resolved_lineage": lineage,
-        "unchanged_rows": {"equal": equal, "total": total},
+        "unchanged_rows": {"equal": equal, "total": total, "unavailable": unavailable},
         "deliveries": _delivery(run_dir, parameters, parameters.get("cases", [])),
         "parent_note": (
             "Stored parent takes priority; legacy records use exact-parent text before donors. "
@@ -240,7 +241,8 @@ def _audit(run_dir: Path, out_dir: Path, options: dict | None = None) -> dict:
         report["scope"],
         report["parent_note"],
         "",
-        f"Declared unchanged board rows equal to parent / expected rows: {equal}/{total}.",
+        f"Declared unchanged board rows equal to parent / expected rows: {equal}/{total} "
+        f"({unavailable} unavailable for comparison).",
         "",
         "| Experiment | Parent | Resolved parent | Implementation | Score | "
         "Baseline paired gain (sample SD; n seeds) |",
