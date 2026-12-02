@@ -388,8 +388,10 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   prompt in `system_prompt`. Those records and the role trajectory describe the context for
   each role turn. Pi's native system sections and request-time extension edits are separate.
   Event writing is best-effort and never changes a run's outcome.
-- **Accounting**: each completed model request logs Pi's usage (input, output, cache read and
-  write, reasoning), cost and the runtime's price table. `harness audit` sums them per role,
+- **Accounting** (`pi-extensions/harness-accounting/accounting.ts`): the host supplies the
+  selected model's Pi API in `role.json`. The extension loads the API's stream implementation
+  and logs Pi's usage (input, output, cache read and write, reasoning), cost and the runtime's
+  price table for each completed model request. `harness audit` sums them per role,
   experiment and model, using the responding model and its prices when a fallback is
   recorded. Cache hit rate is `cacheRead / (input + cacheRead + cacheWrite)` over measured
   requests. When no usage was recorded for a group, the dashboard shows unknown token totals;

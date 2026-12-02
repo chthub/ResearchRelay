@@ -38,7 +38,10 @@ def descriptor_model(descriptor: dict, config: dict) -> dict:
         raise KeyError(model_id)
     if len(matches) != 1:
         raise ValueError("Expected one selected model")
-    return matches[0] | provider.get("modelOverrides", {}).get(model_id, {})
+    model = matches[0] | provider.get("modelOverrides", {}).get(model_id, {})
+    if model.get("api") is None and "api" in provider:
+        model["api"] = provider["api"]
+    return model
 
 
 def resource_path(relative: str) -> Path:

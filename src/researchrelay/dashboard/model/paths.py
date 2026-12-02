@@ -75,9 +75,6 @@ def role_paths(run, row: dict, config: dict) -> dict:
     fixed = {
         "/materials/host/role.json": base / "host/role.json",
         "/materials/host/harness-accounting": "pi-extensions/harness-accounting",
-        "/materials/host/research-tools/accounting.ts": (
-            "pi-extensions/research-tools/accounting.ts"
-        ),
         "/materials/host/netfwd.py": "src/researchrelay/netfwd.py",
         "/materials/host/boot.py": "src/researchrelay/harness/pi_boot.py",
         "/opt/relay/ext/no-detach": "pi-extensions/no-detach",
@@ -88,6 +85,10 @@ def role_paths(run, row: dict, config: dict) -> dict:
             target.replace("/materials/host/", "/opt/harness/"): source
             for target, source in fixed.items()
         }
+    else:
+        # Older runs lacking a mount snapshot used a separate accounting file.
+        legacy = "research-tools/accounting.ts"
+        fixed[f"/materials/host/{legacy}"] = f"pi-extensions/{legacy}"
     for target, source in fixed.items():
         host = (
             source

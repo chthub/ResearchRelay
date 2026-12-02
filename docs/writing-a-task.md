@@ -371,7 +371,6 @@ The built-in providers show the range:
   append can leave a request unrecorded. The cap tracks relays configured to use this ledger.
 
 Register a new provider by adding it to `_register_builtins` in `providers/__init__.py`, or
-by calling `providers.register(MyProvider())` before the CLI runs. Add its name to the provider
-type in `pi-extensions/research-tools/accounting.ts`. In the same file, select the matching Pi
-API module and its `streamSimple` delegate (the default branch uses OpenAI completions).
-Python registration alone does not add a Pi stream implementation for a new API protocol.
+by calling `providers.register(MyProvider())` before the CLI runs. Set the Pi `api` in the
+provider or model descriptor. The accounting extension uses that API's bundled Pi
+`streamSimple` implementation. A new API protocol needs a corresponding Pi implementation.
