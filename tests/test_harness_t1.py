@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import math
@@ -102,6 +103,10 @@ def test_prepare_embeds_shared_and_t1_role_guidance(tmp_path, monkeypatch, capsy
             {
                 "name": "selected_method",
                 "source_dir": "source",
+                "source_files": {
+                    p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in source.parent.iterdir()
+                },
                 "entrypoint": "predict.py",
                 "conditions": {
                     "metric_protocol_ref": "local-protocol",
@@ -118,6 +123,17 @@ def test_prepare_embeds_shared_and_t1_role_guidance(tmp_path, monkeypatch, capsy
             }
         )
     )
+    if selection == "default":
+        helper = source.parent / SUPPORT_FILES[0]
+        original = helper.read_bytes()
+        helper.chmod(0o600)
+        helper.write_bytes(original + b"# edited")
+        rejected = tmp_path / "mismatched"
+        with pytest.raises(ValueError, match="T1 cached baseline scores require source matching"):
+            prepare_module.prepare(root, rejected)
+        assert not rejected.exists()
+        helper.write_bytes(original)
+        helper.chmod(0o400)
     guidance_dir = EXAMPLE / "role-instructions"
     guidance_arg = None
     if selection.startswith("custom"):
@@ -559,6 +575,29 @@ def data(tmp_path, module):
         "protocol_path": protocol_path,
         "baseline": baseline_path,
     }
+
+
+def test_corrupt_t1_prediction_is_invalid_but_corrupt_truth_is_fatal(module, data):
+    request = {
+        "candidate": str(data["candidate"]),
+        "inputs": {k: str(data[k]) for k in ("panels", "reference")},
+        "private_inputs": {
+            "baseline": str(data["baseline"]),
+            "protocol": str(data["protocol_path"]),
+            "truth": str(data["truth"]),
+        },
+        "parameters": {},
+    }
+    prediction = data["candidate"] / "r1.h5ad"
+    valid_bytes = prediction.read_bytes()
+    prediction.write_bytes(b"not an HDF5 file")
+    evaluation = module.evaluate(request)
+    assert not evaluation["valid"] and evaluation["score"] is None
+    assert "Cannot read T1 prediction r1.h5ad" in evaluation["feedback"]
+    prediction.write_bytes(valid_bytes)
+    data["truth"].write_bytes(b"not an HDF5 file")
+    with pytest.raises(OSError):
+        module.evaluate(request)
 
 
 def test_loader_avoids_identity_copy_and_still_reorders_genes(module, data, monkeypatch):

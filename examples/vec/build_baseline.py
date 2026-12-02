@@ -343,6 +343,8 @@ def rewritten_build(build: dict, directory: Path | None, original_source: Path) 
         replacement = directory / relative
         if not replacement.is_file():
             continue
+        if replacement.suffix != ".py" and relative not in {"METHOD.md", "README.md"}:
+            continue
         data = replacement.read_bytes()
         if replacement.suffix == ".py":
             require(
@@ -490,29 +492,29 @@ def plan(args: argparse.Namespace) -> dict:
         strict=True
     )
     conditions = package_conditions(previous, task)
-    # A resumed run keeps its history, but each evaluation stays in the run that scored it.
+    # Equal scores from other candidates do not identify the segment that did the scoring.
     evaluated_in = run
     while True:
+        evaluated = evaluated_in / source.relative_to(run)
         matches = [
-            path.parent.parent
-            for path in (evaluated_in / "evaluations").glob("*/work/result.json")
-            if read_json(path) == evaluation
+            path
+            for path in executions(evaluated_in, evaluated, "development", True)
+            if (path / "work/result.json").is_file()
+            and read_json(path / "work/result.json") == evaluation
+            and (
+                args.scoring_execution is None or path.name == f"execution_{args.scoring_execution}"
+            )
         ]
+        if matches:
+            break
         evaluated_result = evaluated_in / "result.json"
         continuation = (
             read_json(evaluated_result).get("continuation") if evaluated_result.is_file() else None
         )
-        if matches or not continuation:
-            break
+        if not continuation:
+            raise ValueError("No matching scoring execution linked to this candidate")
         evaluated_in = Path(continuation["source"])
-    evaluated = evaluated_in / source.relative_to(run)
-    linked_scores = executions(evaluated_in, evaluated, "development", True)
-    scoring = choose(
-        [path for path in linked_scores if path in matches] if linked_scores else matches,
-        args.scoring_execution,
-        evaluated_in,
-        "scoring",
-    )
+    scoring = choose(matches, None, evaluated_in, "scoring")
     require(read_json(scoring / "work/result.json") == evaluation, "Scoring result differs")
     dev = choose(
         executions(evaluated_in, evaluated, "development", False),

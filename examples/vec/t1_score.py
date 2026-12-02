@@ -301,7 +301,14 @@ def evaluate(request: dict) -> dict:
             path = root / (rep["replicate_id"] + ".h5ad")
             if path.is_symlink() or not path.is_file():
                 raise InvalidPrediction("Missing or symlinked T1 prediction")
-            loaded = load_matrix(path, genes, prediction=True)
+            try:
+                loaded = load_matrix(path, genes, prediction=True)
+            except InvalidPrediction:
+                raise
+            except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
+                raise InvalidPrediction(
+                    f"Cannot read T1 prediction {path.name}: {error}"
+                ) from error
             if not panel["min_cells"] <= loaded[0].shape[0] <= panel["max_cells"]:
                 raise InvalidPrediction("Prediction cells outside T1:val limits")
             predictions.append(loaded)

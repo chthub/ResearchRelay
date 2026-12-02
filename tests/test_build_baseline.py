@@ -193,9 +193,30 @@ def test_dry_run_then_sealed_build(module, fixture, monkeypatch, capsys):
         module.plan(args)
 
 
-def test_legacy_requires_generation_id(module, fixture):
+def test_equal_result_from_another_experiment_does_not_hide_source_segment(module, fixture):
+    args, source, result, _ = fixture
+    original = args.run
+    child = original.parent / "continued"
+    shutil.copytree(original, child)
+    copied = child / source.relative_to(original)
+    result["history"][0]["candidate"] = str(copied)
+    result.update(continuation={"source": str(original)}, selection=None, delivered=False)
+    put(child / "result.json", result)
+    events = child / "events.jsonl"
+    unrelated = str(child / "work/worker_reviewer2/output")
+    events.write_text(events.read_text().replace(str(source), unrelated))
+    args.run = child
+    args.scoring_execution = 2
+    build = module.plan(args)
+    generation = build["copies"]["evidence/origin-development-request.json"]
+    assert generation.is_relative_to(original)
+
+
+def test_missing_generation_link_requires_explicit_id(module, fixture):
     args, _, _, _ = fixture
-    (args.run / "events.jsonl").unlink()
+    events = args.run / "events.jsonl"
+    events.write_text("".join(line + "\n" for line in events.read_text().splitlines()
+                              if json.loads(line)["type"] == "scoring_end"))
     with pytest.raises(ValueError, match="--development-execution"):
         module.plan(args)
     args.development_execution = 1
@@ -491,6 +512,7 @@ def test_rewrite_existing_package(module, tmp_path, legacy_t3):
     (rewritten / "helpers").mkdir(parents=True)
     (rewritten / "predict.py").write_text('"""method"""\nraise RuntimeError("never execute")\n')
     (rewritten / "helpers/model.py").write_text('# new\n"""helper"""\nVALUE = 1\n')
+    (rewritten / "factors.json").write_text('{"factor": 7}')
     args = module.parser().parse_args(
         [
             "--from-package",

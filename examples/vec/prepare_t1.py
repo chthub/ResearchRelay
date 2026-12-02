@@ -7,6 +7,7 @@ scorer execution, input updates or dependency installation.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -85,24 +86,31 @@ def prepare(
     ]
     if package["conditions"]["replications"] != expected:
         raise ValueError("Baseline does not use the locked T1 seeds")
+    source = {
+        path.relative_to(source_dir): path.read_bytes()
+        for path in source_dir.rglob("*")
+        if path.is_file() and "__pycache__" not in path.relative_to(source_dir).parts
+    }
+    hashes = {name.as_posix(): hashlib.sha256(data).hexdigest() for name, data in source.items()}
+    if "predict.py" not in hashes or package.get("source_files") != hashes:
+        raise ValueError(
+            "T1 cached baseline scores require source matching the package's SHA-256 manifest"
+        )
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     baseline = output / "baseline"
     baseline.mkdir()
-    for path in source_dir.rglob("*"):
-        relative = path.relative_to(source_dir)
-        if path.is_file() and "__pycache__" not in relative.parts:
-            target = baseline / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # copyfile leaves the new candidate writable even when the package is sealed.
-            shutil.copyfile(path, target)
+    for relative, data in source.items():
+        target = baseline / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
     inputs_root = Path(manifest["stage_files"]["E9.5"]["path"]).parents[2]
     # Public task-owned companion notes, keyed to the selected baseline package.
     # Never expose the package's private scoring/host evidence directory.
     if package.get("name"):
         companions = inputs_root / "T1/baseline" / package["name"]
         for filename in ("METHOD.md", "sources.json"):
-            if (companions / filename).is_file():
+            if (companions / filename).is_file() and not (baseline / filename).exists():
                 shutil.copyfile(companions / filename, baseline / filename)
     examples = Path(__file__).resolve().parent
     guidance = role_instructions_dir or examples / "role-instructions"
