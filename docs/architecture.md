@@ -300,8 +300,9 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   changes a run's outcome.
 - **Accounting**: each completed model request logs Pi's usage (input, output, cache read and
   write, reasoning), cost and the runtime's price table. `harness audit` sums them per role,
-  experiment and model. Cache hit rate is `cacheRead / (input + cacheRead + cacheWrite)` over
-  measured requests; missing usage is reported as unknown, never as zero. Costs are API-
+  experiment and model, using the responding model and its prices when a fallback is
+  recorded. Cache hit rate is `cacheRead / (input + cacheRead + cacheWrite)` over measured
+  requests; missing usage is reported as unknown, never as zero. Costs are API-
   equivalent list prices, which subscription accounts do not actually pay.
 - <a id="offline-audit"></a>**Offline audit** (`harness/audit.py`, `harness/plugins/generic.py`):
   `python -m researchrelay.harness audit --run RUN [--plugin FILE ...]` writes a new

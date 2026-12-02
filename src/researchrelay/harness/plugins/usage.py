@@ -71,7 +71,8 @@ class UsageCollector:
         ):
             record.update(
                 provider=data.get("provider"),
-                model=data.get("model"),
+                model=data.get("response_model") or data.get("model"),
+                requested_model=data.get("model"),
                 usage=data["usage"],
                 cost=data.get("cost", data["usage"].get("cost")),
                 source=source,

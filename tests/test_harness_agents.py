@@ -508,6 +508,14 @@ def test_host_records_usage_and_cost_without_double_counting(setup, tmp_path, us
     assert len(saved) == 1
     event = saved[0]
     assert event["type"] == ("model_request" if usage_on_entry else "model_usage")
+    (start,) = [
+        row["data"]
+        for row in events
+        if row["type"] == "model_request" and row["data"]["phase"] == "start"
+    ]
+    completion = event["data"] if usage_on_entry else event
+    assert completion["instance_id"] == start["instance_id"]
+    assert completion["call_id"] == start["call_id"]
     assert event["usage"] == usage and event["cost"] == usage["cost"]
     assert event["role"] == "worker" and event["experiment"] == 3
     assert event["provider"] == "openai-codex" and event["model"] == "gpt-6.1-sol"

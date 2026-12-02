@@ -4,7 +4,9 @@ import json
 
 import pytest
 
+from researchrelay.dashboard.model.records import usage_records, usage_report
 from researchrelay.harness.plugins.generic import audit
+from researchrelay.harness.plugins.usage import UsageCollector
 
 
 def put(path, value):
@@ -175,6 +177,61 @@ def test_host_events_preferred_over_bound_messages_with_mixed_models(tmp_path):
     markdown = (out / "report.md").read_text()
     assert "cacheRead / (input + cacheRead + cacheWrite)" in markdown
     assert "not subscription-account billing" in markdown
+
+
+@pytest.mark.parametrize("host_events", [False, True], ids=["trajectory", "host"])
+def test_usage_groups_fallback_by_response_model(tmp_path, host_events):
+    instance = "worker_reviewer1-worker"
+    agent = tmp_path / "agents" / instance
+    put(agent / "host/role.json", {"role": "worker"})
+    primary_prices, fallback_prices = {"input": 1, "output": 5}, {"input": 2, "output": 10}
+    primary = entry(
+        "end",
+        "worker_1",
+        "a",
+        provider="p",
+        model="primary",
+        usage=measured(cost=0.125),
+        prices=primary_prices,
+    )
+    fallback = entry(
+        "end",
+        "worker_1",
+        "b",
+        provider="p",
+        model="primary",
+        response_model="fallback",
+        usage=measured(cost=0.25),
+        prices=fallback_prices,
+    )
+    events = []
+    if host_events:
+        events = [
+            {
+                "type": "model_request",
+                "instance": instance,
+                "role": "worker",
+                "data": row["entry"]["data"],
+            }
+            for row in (primary, fallback)
+        ]
+    rows(agent / "logs/trajectory.jsonl", [primary, fallback])
+    collector = UsageCollector(tmp_path, events)
+    for row in (primary, fallback):
+        collector.observe(agent, "worker", {}, row)
+    report = collector.report()
+    assert report["totals"]["requests"] == 2
+    assert report["totals"]["cost_usd"]["total"] == 0.375
+    assert report["by_model"]["p/primary"]["cost_usd"]["total"] == 0.125
+    assert report["by_model"]["p/fallback"]["cost_usd"]["total"] == 0.25
+    assert {p["model"]: p["cost_per_million_tokens"] for p in report["prices"]} == {
+        "primary": primary_prices,
+        "fallback": fallback_prices,
+    }
+    dashboard_rows = usage_records(tmp_path, events)
+    assert usage_report(dashboard_rows, [tmp_path])["by_model"]["p/fallback"]["requests"] == 1
+    (fallback_row,) = [row for row in dashboard_rows if row["model"] == "fallback"]
+    assert fallback_row["requested_model"] == "primary"
 
 
 @pytest.mark.parametrize("usage", [None, {"input": 0, "output": 0, "reasoning": 0}])
