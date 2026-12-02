@@ -258,10 +258,10 @@ def offline_package(tmp_path, monkeypatch):
 def test_freeze_rejects_private_inputs_in_effective_baseline_before_copy(
     offline_package, monkeypatch, override
 ):
-    def copy_tree(*_args):
-        pytest.fail("Freeze tried to copy the baseline before checking private inputs")
-
-    monkeypatch.setattr(package, "copy_tree", copy_tree)
+    monkeypatch.setattr(
+        package.shutil, "copytree",
+        Mock(side_effect=AssertionError("Freeze tried to copy before checking private inputs")),
+    )
     root, _ = offline_package
     baseline = root / ("override" if override else "baseline")
     baseline.mkdir(exist_ok=True)
@@ -428,7 +428,7 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package, exec
         '#!/bin/sh\nprintf \'{"valid":true,"score":1}\' > "$2"\n'
     )
     (scorer / "run").chmod(0o755)
-    # Absolute aliases into the source must refer to the frozen copy after sealing.
+    # The copied entry point must run without the original scorer directory.
     (scorer / "entry").symlink_to(scorer / "run")
     scorer.chmod(0o500)  # A scorer can come from a sealed package.
     task = read_json(root / "task.json")
@@ -447,8 +447,7 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package, exec
         frozen = Path(read_json(out / "task/task.json")["evaluator"]["directory"])
         assert (frozen / "score.py").read_text() == "# original scorer\n"
         assert (frozen / "run").stat().st_mode & 0o700 == 0o500
-        assert (frozen / "entry").is_symlink()
-        assert (frozen / "entry").resolve() == frozen / "run"
+        assert (frozen / "entry").stat().st_mode & 0o700 == 0o500
         assert read_json(out / "runtime.template.json")["cpus"] == 1
         assert read_json(out / "deployment.json")["cpus"] == 1
         if execute:
@@ -469,44 +468,26 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package, exec
                 path.chmod(0o700)
 
 
-@pytest.mark.parametrize("case", ["external-link", "public-descendant"])
-def test_freeze_rejects_invalid_scorer_paths(offline_package, monkeypatch, case):
+def test_freeze_rejects_public_descendant_of_scorer(offline_package, monkeypatch):
     root, _ = offline_package
-    scorer = root / "scorer"
-    scorer.mkdir()
+    public = root / "scorer/files"
+    public.mkdir(parents=True)
     path = root / "task.json"
     task = read_json(path)
-    task["evaluator"]["directory"] = str(scorer)
-    out = root / "package"
-    if case == "external-link":
-        note = root / "note.txt"
-        note.write_text("author note")
-        (scorer / "note").symlink_to(note)
-        error = "Evaluator symlink.*outside"
-    else:
-        public = scorer / "files"
-        public.mkdir()
-        task["inputs"]["data"] = str(public)
-        error = "Public inputs.*overlap.*evaluator directory"
+    task["evaluator"]["directory"] = str(public.parent)
+    task["inputs"]["data"] = str(public)
     write_json(path, task)
 
-    if case != "external-link":
-        monkeypatch.setattr(package, "export_source", Mock(side_effect=AssertionError("too late")))
+    monkeypatch.setattr(package, "export_source", Mock(side_effect=AssertionError("too late")))
+    out = root / "package"
     args = parser().parse_args([
         "freeze", "--task", str(path), "--runtime", str(root / "runtime.json"),
         "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
         "--template-dir", str(ROOT / "examples/local"),
     ])
-    try:
-        with pytest.raises(RelayError, match=error):
-            dispatch(args)
-        assert not (out / "task/evaluator").exists()
-        if case != "external-link":
-            assert not out.exists()
-    finally:
-        for candidate in (out, *out.rglob("*")):
-            if candidate.is_dir():
-                candidate.chmod(0o700)
+    with pytest.raises(RelayError, match="Public inputs.*overlap.*evaluator directory"):
+        dispatch(args)
+    assert not out.exists()
 
 
 def test_freeze_accepts_public_root_alias_and_delivery_reference(offline_package):
@@ -745,26 +726,7 @@ def test_input_texts_snapshot_keys_copies_by_input_name(tmp_path):
     } == {"training/README.md": "training", "reference/README.md": "reference"}
 
 
-def test_input_texts_snapshot_skips_links_to_private_files_and_directories(tmp_path):
-    private = tmp_path / "private"
-    private.mkdir()
-    truth = private / "truth.json"
-    truth.write_text('{"expected": 42}')
-    public = tmp_path / "public"
-    public.mkdir()
-    (public / "README.md").write_text("public")
-    (public / "truth.json").symlink_to(truth)
-    (public / "extra").symlink_to(private, target_is_directory=True)
-    (public / "missing.md").symlink_to(private / "missing.md")
-    out = tmp_path / "out"
-
-    package.snapshot_input_texts({"inputs": {"data": str(public)}}, out)
-
-    assert list((out / "data").iterdir()) == [out / "data/README.md"]
-
-
-@pytest.mark.parametrize("link_in_baseline", [False, True], ids=["input-root", "baseline"])
-def test_freeze_rejects_public_links_that_would_be_followed(offline_package, link_in_baseline):
+def test_freeze_rejects_public_root_link_to_private_inputs(offline_package):
     root, _ = offline_package
     private = root / "private"
     private.mkdir()
@@ -773,12 +735,9 @@ def test_freeze_rejects_public_links_that_would_be_followed(offline_package, lin
     task_path = root / "task.json"
     task = read_json(task_path)
     task["evaluator"]["private_inputs"] = {"truth": str(truth)}
-    if link_in_baseline:
-        (root / "baseline/truth.json").symlink_to(truth)
-    else:
-        link = root / "link"
-        link.symlink_to(private, target_is_directory=True)
-        task["inputs"]["data"] = str(link)
+    link = root / "link"
+    link.symlink_to(private, target_is_directory=True)
+    task["inputs"]["data"] = str(link)
     write_json(task_path, task)
     out = root / "package"
     args = parser().parse_args([
@@ -786,6 +745,6 @@ def test_freeze_rejects_public_links_that_would_be_followed(offline_package, lin
         "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
     ])
 
-    with pytest.raises(RelayError, match="symlinks" if link_in_baseline else "private"):
+    with pytest.raises(RelayError, match="private"):
         dispatch(args)
     assert not out.exists()

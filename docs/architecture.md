@@ -365,13 +365,12 @@ The core provides deployment packaging for any task:
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
   and validation logs. Evaluator code outside the export is copied into the task directory
-  with executables still runnable and in-tree symlinks pointing into the copy. Freeze rejects
-  links out of the copied evaluator. The copied baseline may not contain symlinks.
-  `--reuse` reads deployment settings from the reused package's `deployment.json`.
-  External inputs can remain path references. Declared
-  public input roots are resolved before validation, as in direct runs. Small Markdown and
-  JSON files under those directories are archived by declared input name, skipping symlink
-  entries and avoiding a separate copy of nested inputs. Freeze never submits a job or
+  with executable bits preserved and evaluator symlinks dereferenced. The copied baseline
+  preserves symlinks without copying their targets. `--reuse` reads deployment settings
+  from the reused package's `deployment.json`. External inputs can remain path references.
+  Declared public input roots are resolved before validation, as in direct runs. Small Markdown
+  and JSON files under those directories are archived by declared input name outside the role
+  mounts, without a separate copy of nested inputs. Freeze never submits a job or
   copies provider credentials from host account files. Keep credentials and private
   answers out of tracked source: the Git export is an exact copy.
 
