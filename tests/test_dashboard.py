@@ -243,7 +243,7 @@ def test_live_refresh_preserves_facts_summary_and_timeline(tmp_path, monkeypatch
         for value in values
     ] == [
         "db43d2c114ed2b0e6f5f628efd2c9c2fcea764ead308015d025d20cdee7fab26",
-        "696d030a055129067cae85b5eaf6901aa3c8df8b14df6a8e7e823ea21cb3a508",
+        "1d7a7e0eaaf249c8d532af7feb73209dda0b974b09f60c90848da09381395176",
         "b1a6fc31558ea2095256e3c12cabc6206a60ed155fa7a2ed7320c24551054955",
     ]
 
@@ -994,30 +994,6 @@ def test_server_never_writes_into_a_run(server):
     assert fetch(f"{base}/api/events?run=done-1&hide=model_request")[0] == 200
     assert sorted(str(p) for p in runs.rglob("*")) == before
     assert {p: os.stat(p).st_mtime_ns for p in times} == times
-
-
-def test_unreadable_reference_is_reported_not_dropped(tmp_path):
-    package = tmp_path / "second/package.json"
-    package.parent.mkdir()
-    package.write_text(json.dumps({"mean": 70.5}))
-    file = tmp_path / "profile.json"
-    item = {"label": "Baseline", "path": "mean"}
-    file.write_text(
-        json.dumps(
-            {
-                "references": [
-                    {**item, "file": ["missing.json", "second/package.json"]},
-                    {**item, "label": "Missing", "file": "missing.json"},
-                ]
-            }
-        )
-    )
-    write_run(tmp_path / "runs")
-    run = Registry([tmp_path / "runs"], []).get("demo-123456")
-    assert run is not None
-    found, missing = Profiles([file]).for_run(run, "demo_task")["references"]
-    assert found == {"label": "Baseline", "value": 70.5}
-    assert missing["value"] is None and missing["error"]
 
 
 def test_paths_split_into_shared_and_role_specific(tmp_path, monkeypatch):

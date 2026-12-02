@@ -118,11 +118,7 @@ def experiment_score(e: dict, facts: dict, profile: dict) -> tuple[float | None,
     metrics = e["metrics"]
     score = score_of(e["evaluation"], metrics, profile)
     base = baseline_of(metrics, facts["baseline"], profile)
-    gain = (
-        score - base
-        if score is not None and base is not None and not profile.get("engineering_only")
-        else None
-    )
+    gain = score - base if score is not None and base is not None else None
     return score, gain
 
 
@@ -155,7 +151,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
         # Compare evaluator scores. A profile may show a raw metric, and `passed` is a goal verdict.
         relation = (
             int(canonical > base_score) - int(canonical < base_score)
-            if canonical is not None and base_score is not None and not profile["engineering_only"]
+            if canonical is not None and base_score is not None
             else None
         )
         nodes = e["nodes"]
@@ -411,7 +407,6 @@ def summary(run, profiles) -> dict:
                 {"label": c.get("label"), "format": c.get("format")} for c in profile["columns"]
             ],
             "notes": profile["notes"],
-            "show_gain": not profile["engineering_only"],
         },
         "ended": ended,
     }
@@ -470,7 +465,7 @@ def card(run, profiles) -> dict:
         ),
         "goal_met": state.get("goal_met"),
         "best": best and best[0],
-        "gain": None if profile["engineering_only"] or not best else best[1],
+        "gain": best[1] if best else None,
         "best_n": best and best[2],
         "selected": (state.get("selection") or {}).get("number"),
         "delivered": state.get("delivered"),
@@ -581,11 +576,10 @@ def _short(path) -> str | None:
     return "…/" + "/".join(parts[-3:]) if text.startswith("/") and len(parts) > 5 else text
 
 
-def config_view(run, profiles) -> dict:
+def config_view(run, _profiles) -> dict:
     facts = run.facts()
     config = facts["config"]
     task = str(facts["task"].get("name") or "")
-    profile = profiles.for_run(run, task)
     roles = {}
     for name, role in (config.get("roles") or {}).items():
         compaction = role.get("compaction") or {}
@@ -626,7 +620,6 @@ def config_view(run, profiles) -> dict:
             "planner_mode": facts["runtime"].get("planner_mode"),
         },
         "baseline": _short(config.get("baseline")),
-        "references": profile["references"],
         "instances": [
             {"id": r["id"], "role": r["role"], "scope": r["scope"]} for r in facts["roles"]
         ],
