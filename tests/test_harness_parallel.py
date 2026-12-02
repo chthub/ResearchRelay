@@ -292,7 +292,7 @@ def test_parallel_pipeline_evaluates_and_reviews_before_peer_worker_finishes(tmp
     assert_closed(result, agents, evaluator)
 
 
-def test_single_submission_per_turn_waits_for_parent_result(tmp_path: Path):
+def test_single_submission_per_turn_waits_for_batch_results(tmp_path: Path):
     trace = Trace()
     agents = GatedAgents([proposal(label) for label in "ABC"], list("ABC"), trace)
     evaluator = OrderedEvaluator(trace)
