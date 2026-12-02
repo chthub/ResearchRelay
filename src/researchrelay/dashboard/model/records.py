@@ -9,7 +9,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from ...harness.plugins.generic import _event_intervals, intervals_summary
+from ...harness.events import event_intervals, intervals_summary
 from ...harness.plugins.usage import UsageCollector, summarize_usage, usage_totals
 
 STAGES = (
@@ -209,7 +209,7 @@ def timing(trail: list[dict], cache: dict) -> dict:
             valid.append(event)
             if number is not None:
                 grouped[number].append(event)
-    intervals, _ = _event_intervals(valid)
+    intervals, _ = event_intervals(valid)
     timeline = []
     by_experiment = {}
     updated = {}
@@ -217,7 +217,7 @@ def timing(trail: list[dict], cache: dict) -> dict:
         boundaries = grouped[number]
         cached = cache.get(number)
         if cached is None or cached[0] != boundaries:
-            spans, _ = _event_intervals(boundaries)
+            spans, _ = event_intervals(boundaries)
             totals = {s: intervals_summary(spans[s]) if spans.get(s) else None for s in STAGES}
             rows = [
                 {"experiment": number, "stage": stage, "start": start, "end": end}

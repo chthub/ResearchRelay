@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..events import event_intervals, intervals_summary, seconds
 from . import closeout, mechanical
 from .usage import UsageCollector
 from .usage import markdown as usage_markdown
@@ -20,34 +20,6 @@ def read(path: Path) -> dict:
 def records(path: Path, cache: dict | None = None):
     for _, record in mechanical.records(path, cache):
         yield record
-
-
-def seconds(value: str) -> float:
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-
-
-def intervals_summary(intervals: list[tuple[float, float]]) -> dict:
-    merged: list[list[float]] = []
-    points = []
-    for start, end in sorted(intervals):
-        if end < start:
-            continue
-        if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
-        else:
-            merged.append([start, end])
-        if end > start:
-            points.extend([(start, 1), (end, -1)])
-    active = peak = 0
-    for _, delta in sorted(points):  # Ends precede starts at a shared boundary.
-        active += delta
-        peak = max(peak, active)
-    return {
-        "instance_seconds": sum(b - a for a, b in intervals if b >= a),
-        "union_wall_seconds": sum(b - a for a, b in merged),
-        "peak_concurrency": peak,
-        "intervals": len(intervals),
-    }
 
 
 def _agents(
@@ -167,37 +139,6 @@ def _agents(
     return instances, dict(roles), []
 
 
-def _event_intervals(events: list[dict]) -> tuple[dict, list[dict]]:
-    starts: dict[tuple, list[dict]] = defaultdict(list)
-    intervals: dict[str, list] = defaultdict(list)
-    executions = []
-    for e in events:
-        kind = e.get("type", "")
-        if not e.get("timestamp") or not kind.endswith(("_start", "_end")):
-            continue
-        stage, boundary = kind.rsplit("_", 1)
-        phase = e.get("phase") if e.get("phase") in {"development", "delivery"} else None
-        key = (stage, e.get("experiment"), e.get("attempt"), phase)
-        if boundary == "start":
-            starts[key].append(e)
-        elif starts[key]:
-            start = starts[key].pop(0)
-            a, b = seconds(start["timestamp"]), seconds(e["timestamp"])
-            intervals[stage].append((a, b))
-            if stage in {"generation", "scoring"}:
-                executions.append(
-                    {
-                        **e,
-                        "stage": stage,
-                        "seconds": b - a,
-                        "source": "event_timestamp",
-                        "start": a,
-                        "end": b,
-                    }
-                )
-    return intervals, executions
-
-
 def _segment(run_dir: Path, out_dir: Path, record_cache: dict) -> dict:
     result = read(run_dir / "result.json") or read(run_dir / "state.json")
     candidates = ([result["baseline"]] if result.get("baseline") else []) + result.get(
@@ -215,7 +156,7 @@ def _segment(run_dir: Path, out_dir: Path, record_cache: dict) -> dict:
     events = list(records(run_dir / "events.jsonl", record_cache))
     usage = UsageCollector(run_dir, events)
     instances, roles, warnings = _agents(run_dir, usage, record_cache, events)
-    intervals, executions = _event_intervals(events)
+    intervals, executions = event_intervals(events)
     stages = {
         name: {**intervals_summary(values), "source": "event_timestamp"}
         for name, values in intervals.items()

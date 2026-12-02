@@ -393,7 +393,8 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   current-format run evidence and leaves missing measurements unavailable. The generic
   plugin reports per-experiment scores and repairs, stage timings and concurrency, model
   latency, provider-error classes, tool usage, writes outside a role's workspace and
-  continuation accounting. Assistant errors come from the current segment's trajectory,
+  continuation accounting. The dashboard and audit share event timing helpers in
+  `harness/events.py`. Assistant errors come from the current segment's trajectory,
   including errors before a provider stream starts. The write check excludes each role's
   response path from its saved host request. Polling counts include `gpu_status` calls
   with no job ID as list-all queries; per-job polling counts require a nonempty string ID.
