@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from hashlib import file_digest
 from pathlib import Path
 from uuid import uuid4
 
@@ -69,21 +70,51 @@ class _DeliveryOutputFailure(_ExecutionFailure):
     """The finalizer exited normally but did not produce its declared artifacts."""
 
 
-def check_generated_tree(directory: Path) -> None:
-    """Only regular generated files may enter the scorer's private namespace."""
+def regular_files(directory: Path) -> list[Path]:
+    """List a tree's files without following links; reject anything non-regular."""
     if directory.is_symlink() or not directory.is_dir():
-        raise _ExecutionFailure("Generated output must be a real directory")
+        raise RelayError("Output root must be a real directory")
 
     def fail(error: OSError) -> None:
         raise error
 
+    result = []
     for folder, _, files in directory.walk(on_error=fail):
         for name in files:
             path = folder / name
             if not stat.S_ISREG(path.lstat().st_mode):
-                raise _ExecutionFailure(
-                    f"Generated output must be a regular file: {path.relative_to(directory)}"
+                raise RelayError(
+                    f"Output must be a regular file: {path.relative_to(directory)}"
                 )
+            result.append(path)
+    return result
+
+
+def evaluation_fingerprint(task: Task, candidate: Path) -> dict[str, str]:
+    declared = set(task.outputs) | set(task.delivery_outputs)
+    fingerprint = {}
+    for path in sorted(regular_files(candidate)):
+        relative = path.relative_to(candidate)
+        name = relative.as_posix()
+        if name not in declared and (
+            "__pycache__" in relative.parts
+            or any(relative.match(pattern) for pattern in ("*.pyc", *task.documentation_files))
+        ):
+            continue
+        with path.open("rb") as stream:
+            fingerprint[name] = file_digest(stream, "sha256").hexdigest()
+    return fingerprint
+
+
+def verify_evaluation(task: Task, record: dict) -> None:
+    """Confirm that the candidate still matches its recorded evaluation."""
+    candidate = Path(record["candidate"])
+    fingerprint = record.get("evaluation_fingerprint")
+    if fingerprint is None:
+        raise RelayError("Evaluation has no fingerprint")
+    check_outputs(candidate, task.outputs)
+    if fingerprint != evaluation_fingerprint(task, candidate):
+        raise RelayError("Candidate files changed since the recorded evaluation")
 
 
 class _MemoryGuardFailure(_ExecutionFailure):
@@ -314,7 +345,8 @@ class EvaluatorRunner:
             self._valid.discard(candidate)
         try:
             check_outputs(candidate, self.task.outputs)
-        except RelayError as error:
+            regular_files(candidate)
+        except (OSError, RelayError) as error:
             return Evaluation(False, None, feedback=str(error))
         evaluator = self.task.evaluator
         try:
@@ -327,8 +359,8 @@ class EvaluatorRunner:
             return Evaluation(False, None, feedback=str(error))
         if generated is not None:
             try:
-                check_generated_tree(generated)
-            except (OSError, _ExecutionFailure) as error:
+                regular_files(generated)
+            except (OSError, RelayError) as error:
                 return Evaluation(False, None, feedback=f"Invalid generation: {error}")
         try:
             result = self._run(

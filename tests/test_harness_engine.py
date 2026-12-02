@@ -484,6 +484,25 @@ def test_result_repair_overwrites_same_output_and_persists_only_latest_history(t
     )
 
 
+def test_repair_with_undeclared_symlink_cannot_reuse_a_score(tmp_path):
+    class RepairAddsLink(ScriptedAgents):
+        def act(self, role, request, **kwargs):
+            response = super().act(role, request, **kwargs)
+            if role == "worker" and request["attempt"] == 1:
+                output = kwargs["workspace"] / "output"
+                (output / "optional.txt").symlink_to("answer.txt")
+            return response
+
+    result, agents, evaluator, _ = run(
+        tmp_path, agents=RepairAddsLink((42, 42), ("revise", "approve"))
+    )
+    repaired = result["history"][0]
+    assert not repaired["accepted"] and not repaired["evaluation"]["valid"]
+    assert "optional.txt" in repaired["evaluation"]["feedback"]
+    assert len(evaluator.evaluated) == 1 and not evaluator.restored
+    assert not agents.calls["finish_reviewer"]
+
+
 @pytest.mark.parametrize(
     ("changed", "documentation_files", "expected_calls"),
     [
