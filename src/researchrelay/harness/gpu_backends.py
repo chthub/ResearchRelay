@@ -20,7 +20,8 @@ from ..common import RelayError
 from .gpu_runner import assigned_devices, gpu_inventory
 from .role_runtime import process_status, same_live_process
 
-ACTIVE = {"queued", "running"}
+ACTIVE = {"queued", "running", "unknown"}
+SLURM_ACCOUNTING_GRACE_SECONDS = 30
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,7 @@ class JobStatus:
     started: float | None = None
     ended: float | None = None
     message: str | None = None
+    never_started: bool = False
 
 
 class GPUBackend(Protocol):
@@ -98,6 +100,10 @@ def _slurm_state(value: str) -> str:
     )
 
 
+class SlurmSubmissionUnknown(RelayError):
+    """sbatch did not provide a job ID or a definite rejection."""
+
+
 class SlurmBackend:
     poll_seconds = 15.0
 
@@ -115,14 +121,17 @@ class SlurmBackend:
         env.update(TZ="UTC", SLURM_TIME_FORMAT="standard", LC_ALL="C")
         try:
             result = subprocess.run(
-                [tool, *args], env=env, capture_output=True, text=True, timeout=20
+                [tool, *args], env=env, capture_output=True, text=True, errors="replace", timeout=20
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise RelayError(f"{tool}: {error}") from error
+            error_type = SlurmSubmissionUnknown if tool == "sbatch" else RelayError
+            raise error_type(f"{tool}: {error}") from error
         if result.returncode:
             message = result.stderr.strip() or result.stdout.strip()
             if allow_missing and "Invalid job id specified" in message:
                 return ""
+            if tool == "sbatch" and (not message or result.returncode < 0):
+                raise SlurmSubmissionUnknown(f"sbatch: {message or f'exit {result.returncode}'}")
             raise RelayError(f"{tool}: {message or f'exit {result.returncode}'}")
         return result.stdout
 
@@ -160,8 +169,29 @@ class SlurmBackend:
         output = self._run("sbatch", "--parsable", str(script)).strip()
         match = re.fullmatch(r"([0-9]+)(?:;[\w.-]+)?", output)
         if not match:
-            raise RelayError(f"sbatch: unexpected job ID: {output!r}")
+            raise SlurmSubmissionUnknown(f"sbatch: unexpected job ID: {output!r}")
         return match[1]
+
+    def lookup(self, name: str, submitted: float) -> str | None:
+        day = datetime.fromtimestamp(submitted, timezone.utc).date().isoformat()
+        error = None
+        for tool, args in (
+            ("squeue", ("--format=%i",)),
+            ("sacct", ("-X", "--parsable2", "--format=JobIDRaw", f"--starttime={day}")),
+        ):
+            try:
+                rows = self._run(tool, "--noheader", f"--name={name}", *args)
+            except RelayError as failure:
+                error = failure
+                continue
+            ids = set(rows.split())
+            if ids:
+                if len(ids) != 1 or not re.fullmatch(r"[0-9]+", identifier := ids.pop()):
+                    raise RelayError(f"{tool}: unexpected job IDs for {name}: {rows!r}")
+                return identifier
+        if error is not None:
+            raise error
+        return None
 
     def poll(self, handles: list[str]) -> dict[str, JobStatus]:
         if not handles:
@@ -202,6 +232,7 @@ class SlurmBackend:
                     if sig.isdecimal() and int(sig)
                     else (int(status) if status.isdecimal() else None)
                 )
+                # An absent Slurm start time alone does not prove the job never ran.
                 statuses[job] = JobStatus(
                     translated,
                     exit_code if translated not in ACTIVE else None,
@@ -213,7 +244,7 @@ class SlurmBackend:
         for job in handles:
             if job in statuses:
                 self._missing.pop(job, None)
-            elif now - self._missing.setdefault(job, now) >= 30:
+            elif now - self._missing.setdefault(job, now) >= SLURM_ACCOUNTING_GRACE_SECONDS:
                 statuses[job] = JobStatus("lost", message="Job no longer found by the scheduler")
                 self._missing.pop(job)
         return statuses
@@ -321,7 +352,7 @@ class LocalBackend:
                             log.write(message + "\n")
                     except OSError as log_error:
                         message += f"\nCould not write GPU stderr log: {log_error}"
-                    statuses[handle] = JobStatus("failed", message=message)
+                    statuses[handle] = JobStatus("failed", message=message, never_started=True)
                 return statuses
         for handle in queued:
             spec = json.loads((Path(handle) / "launch.json").read_text())
@@ -329,14 +360,18 @@ class LocalBackend:
             count = spec["gpus"]
             if count > len(self._devices or ()):
                 self._queue.discard(handle)
-                statuses[handle] = JobStatus("failed", message="Not enough local GPUs for request")
+                statuses[handle] = JobStatus(
+                    "failed", message="Not enough local GPUs for request", never_started=True
+                )
             elif count <= len(available):
                 self._queue.discard(handle)
                 try:
                     statuses[handle] = self._start(Path(handle), spec, available[:count])
                     used.update(available[:count])
                 except OSError as error:
-                    statuses[handle] = JobStatus("failed", message=str(error))
+                    statuses[handle] = JobStatus(
+                        "failed", message=str(error), never_started=handle not in self._children
+                    )
         return statuses
 
     def cancel(self, handle: str) -> JobStatus:
@@ -345,7 +380,7 @@ class LocalBackend:
         directory = Path(handle)
         launch = directory / "local-state.json"
         if not launch.is_file():
-            return JobStatus("cancelled" if queued else "lost")
+            return JobStatus("cancelled" if queued else "lost", never_started=queued)
         data = json.loads(launch.read_text())
         result = directory / "local-result.json"
         if result.is_file():

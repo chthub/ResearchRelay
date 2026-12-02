@@ -102,16 +102,25 @@ workers only. The Pi extension appends a tool request; the host answers the pend
 call through a native command, outside model accounting. Admission creates a record
 and returns a job ID; a run-wide background manager submits and tracks the job through
 `GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
-Slurm submits one single-node job per request and groups active jobs into one status
-query no more often than every 15 s. The local backend queues work until the current
-run's GPUs are free.
+Slurm submits one single-node job per request and groups jobs with known IDs into one
+status query no more often than every 15 s. If `sbatch` returns neither a job ID nor a
+definite rejection, the manager looks up the recorded Slurm job name in the queue and
+accounting. The job remains active with state `unknown` until the manager recovers its ID
+or both queries report it absent after the accounting grace period. The local backend
+queues work until the current run's GPUs are free.
 
 Both backends require `max_gpus_per_job` and `max_minutes_per_job`. Three admission caps
 are independently optional: `max_gpu_hours` for the whole run,
 `max_jobs_per_experiment` for total admitted jobs per experiment, and
-`max_running_jobs_per_experiment` for queued or running jobs per experiment. Omitting a
-key leaves that cap unset. See [worker GPU jobs](writing-a-task.md#worker-gpu-jobs)
+`max_running_jobs_per_experiment` for unfinished jobs per experiment. Omitting a key
+leaves that cap unset. See [worker GPU jobs](writing-a-task.md#worker-gpu-jobs)
 for accounting details.
+
+At submission, `harness/gpu.py` records the entry script's SHA-256 and a manifest of
+regular experiment files up to 5 MiB, excluding `gpu-jobs/` and cache directories.
+The manifest lists relative paths, byte sizes and SHA-256 digests. At launch,
+`harness/gpu_runner.py` checks the entry script against its recorded digest; other
+files are read from the live workspace.
 
 On the compute node, `harness/gpu_runner.py` resolves `CUDA_VISIBLE_DEVICES` against the
 UUIDs and indices that `nvidia-smi` reports inside the job. It maps each UUID to its
@@ -132,7 +141,8 @@ without retrying.
 
 A run shutdown with GPU cancellation still pending can be continued once the role
 and scoring sandboxes are closed. On resume, the manager reattaches to active jobs
-by saved handle and marks absent jobs lost. Reattached jobs retain their original
+by saved handle, or by job name for Slurm submissions without a saved handle, and marks
+absent jobs lost. Reattached jobs retain their original
 mounts. The continued worker can read results
 under the read-only `previous_workspace` path returned by `gpu_status` and copy any
 needed artifacts into the new experiment directory. Finished-job logs are copied to

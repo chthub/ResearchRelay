@@ -17,10 +17,29 @@ from uuid import uuid4
 from ..agentbox import RestrictedMount, regular_fd, root_fd
 from ..common import RelayError
 from .events import emit
-from .gpu_backends import ACTIVE, GPUBackend, JobSpec, JobStatus, make_backend
+from .gpu_backends import (
+    ACTIVE,
+    SLURM_ACCOUNTING_GRACE_SECONDS,
+    GPUBackend,
+    JobSpec,
+    JobStatus,
+    SlurmBackend,
+    SlurmSubmissionUnknown,
+    make_backend,
+)
 from .gpu_config import memory_mib, positive_int
+from .gpu_runner import script_digest
 
 _LOG = logging.getLogger(__name__)
+_MANIFEST_MAX_BYTES = 5 * 1024**2
+_MANIFEST_SKIP = {
+    "gpu-jobs",
+    ".cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "__pycache__",
+}
 
 
 def _write(path: Path, value: dict) -> None:
@@ -41,15 +60,42 @@ def _script(workspace: Path, value: object) -> tuple[str, str]:
     if not path.name or ".." in path.parts:
         raise RelayError("script must be a file path in your experiment directory")
     try:
-        fd = root_fd(workspace / path.parent)
-        try:
-            with os.fdopen(regular_fd(fd, path.name, single_link=False), "rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        finally:
-            os.close(fd)
+        digest = script_digest(workspace / path)
     except (OSError, RelayError) as error:
         raise RelayError(f"Cannot read script {value!r} as a regular experiment file") from error
     return str(inside / path), digest
+
+
+def _file_manifest(workspace: Path) -> list[dict]:
+    files = []
+    for directory, subdirs, names in workspace.walk():
+        subdirs[:] = [name for name in subdirs if name not in _MANIFEST_SKIP]
+        try:
+            fd = root_fd(directory)
+        except OSError:
+            continue  # The workspace is live; a directory may have disappeared.
+        try:
+            for name in names:
+                if name in _MANIFEST_SKIP:
+                    continue
+                try:
+                    with os.fdopen(regular_fd(fd, name, single_link=False), "rb") as stream:
+                        if os.fstat(stream.fileno()).st_size > _MANIFEST_MAX_BYTES:
+                            continue
+                        data = stream.read(_MANIFEST_MAX_BYTES + 1)
+                except (OSError, RelayError):
+                    continue
+                if len(data) <= _MANIFEST_MAX_BYTES:
+                    files.append(
+                        {
+                            "path": (directory / name).relative_to(workspace).as_posix(),
+                            "size": len(data),
+                            "sha256": hashlib.sha256(data).hexdigest(),
+                        }
+                    )
+        finally:
+            os.close(fd)
+    return sorted(files, key=lambda entry: entry["path"])
 
 
 def _interpreter(runtime_env: Path, value: object) -> str:
@@ -117,6 +163,7 @@ class GPUJobs:
                                     "cpus",
                                     "memory_mib",
                                     "script_sha256",
+                                    "file_manifest",
                                     "transitions",
                                 )
                             },
@@ -140,6 +187,7 @@ class GPUJobs:
             job["started"] = now
         if status.state not in ACTIVE:
             job["ended"] = status.ended if status.ended is not None else now
+            job["never_started"] = status.never_started
         job.update(state=status.state, exit_code=status.exit_code, message=status.message)
         if status.state != previous:
             job["transitions"].append({"state": status.state, "timestamp": now})
@@ -158,10 +206,10 @@ class GPUJobs:
 
     def _budget_seconds(self, job: dict) -> float:
         gpus, limit = job["gpus"], job["minutes"] * 60
-        if job["state"] in ACTIVE or job["state"] == "lost" or job.get("unknown_usage"):
+        if job["state"] in ACTIVE or job["state"] == "lost":
             return gpus * limit
         if job["started"] is None:
-            return 0
+            return 0 if job["never_started"] else gpus * limit
         return gpus * min(limit, max(0, job["ended"] - job["started"]))
 
     def submit(
@@ -198,6 +246,8 @@ class GPUJobs:
         with self.changed:
             self._check_open()
             jobs = [job for job in self.jobs.values() if job["experiment"] == experiment]
+            if any(job["state"] == "unknown" for job in jobs):
+                raise RelayError("An unknown Slurm submission is pending; check its status")
             for key, count in (
                 ("max_jobs_per_experiment", len(jobs)),
                 ("max_running_jobs_per_experiment", sum(job["state"] in ACTIVE for job in jobs)),
@@ -217,12 +267,14 @@ class GPUJobs:
             identifier = uuid4().hex[:8]
             while identifier in self.jobs:
                 identifier = uuid4().hex[:8]
+            name = re.sub(r"[^A-Za-z0-9_.-]", "-", self.run.name)[:48]
             job = dict(
                 job_id=identifier,
                 experiment=experiment,
                 workspace_name=workspace.name,
                 original_workspace=str(workspace),
                 backend=backend,
+                backend_name=f"{name}-exp{experiment}-{identifier}",
                 backend_handle=None,
                 command=[interpreter, script, *argv],
                 gpus=gpus,
@@ -257,6 +309,7 @@ class GPUJobs:
                     "mounts": [(str(m.source), m.target) for m in mounts],
                 },
             )
+            job["file_manifest"] = _file_manifest(workspace)
             self._save(job)
             self.jobs[identifier] = job
             emit(
@@ -278,12 +331,17 @@ class GPUJobs:
     def _view(self, job: dict) -> dict:
         now = time.time()
         started, ended = job["started"], job["ended"]
+        elapsed = None
+        if started is not None:
+            elapsed = max(0, (ended or now) - started)
+        elif job["state"] == "queued" or job.get("never_started"):
+            elapsed = 0
         directory = f"/work/{job['workspace_name']}/gpu-jobs/{job['job_id']}"
         result = {
             "job_id": job["job_id"],
             "state": job["state"],
             "queued_seconds": max(0, (started or ended or now) - job["submitted"]),
-            "elapsed_seconds": max(0, (ended or now) - started) if started else 0,
+            "elapsed_seconds": elapsed,
             "exit_code": job["exit_code"],
             "message": job.get("worker_message", job["message"]),
             "stdout": directory + "/stdout.log",
@@ -406,7 +464,7 @@ class GPUJobs:
                 if self._workspace(job).is_dir():
                     self._paths(job).mkdir(parents=True, exist_ok=True)
                 if job["state"] in ACTIVE:
-                    if not job["backend_handle"]:
+                    if not job["backend_handle"] and not isinstance(self.backend, SlurmBackend):
                         self._update(job, JobStatus("lost", message="No saved backend handle"))
                     else:
                         job["reattached"] = True
@@ -414,13 +472,10 @@ class GPUJobs:
                         job.pop("cancel_sent", None)
                         if job.get("cancel_reason") in {"run closed", "worker stopped"}:
                             job.pop("cancel_reason")
-                        emit(
-                            self.run,
-                            "gpu_job_reattached",
-                            experiment=job["experiment"],
-                            job_id=job["job_id"],
-                            backend=job["backend"],
-                        )
+                        if job["backend_handle"]:
+                            self._emit_handle(job, "gpu_job_reattached")
+                        else:
+                            self._submission_unknown(job)
                 self._save(job)
             self.jobs = dict(sorted(self.jobs.items(), key=lambda item: item[1]["submitted"]))
             self.changed.notify_all()
@@ -460,9 +515,9 @@ class GPUJobs:
                     ]
                     cancelling = [
                         job
-                        for job in self.jobs.values()
+                        for job in active
                         if (
-                            job["state"] in ACTIVE
+                            job["state"] != "unknown"
                             and job.get("cancel_reason")
                             and not job.get("cancel_error")
                             and not job.get("cancel_sent")
@@ -471,20 +526,19 @@ class GPUJobs:
                     new = [
                         job
                         for job in active
-                        if not job["backend_handle"] and not job.get("cancel_reason")
+                        if job["state"] == "queued"
+                        and not job["backend_handle"]
+                        and not job.get("cancel_reason")
                     ]
-                    poll = (
-                        [job for job in active if job["backend_handle"]]
-                        if (time.monotonic() >= next_poll)
-                        else []
-                    )
+                    tracked = [
+                        job for job in active if job["backend_handle"] or job["state"] == "unknown"
+                    ]
+                    poll = tracked if time.monotonic() >= next_poll else []
                     if not (cancelling or new or poll):
                         if self.closing and not active:
                             return
                         self.changed.wait(
-                            timeout=max(0, next_poll - time.monotonic())
-                            if any(j["backend_handle"] for j in active)
-                            else None
+                            timeout=max(0, next_poll - time.monotonic()) if tracked else None
                         )
                         continue
                 for job in cancelling:
@@ -493,7 +547,12 @@ class GPUJobs:
                     self._submit(job)
                 poll = [job for job in poll if job["state"] in ACTIVE]
                 if poll:
-                    self._poll(poll)
+                    known = [job for job in poll if job["backend_handle"]]
+                    if known:
+                        self._poll(known)
+                    for job in poll:
+                        if not job["backend_handle"]:
+                            self._reconcile_submission(job)
                     next_poll = time.monotonic() + self.backend.poll_seconds
         except Exception as error:
             _LOG.exception("GPU job manager stopped")
@@ -505,12 +564,11 @@ class GPUJobs:
         with self.changed:
             if job.get("cancel_reason"):
                 return
-        name = re.sub(r"[^A-Za-z0-9_.-]", "-", self.run.name)[:48]
         try:
             handle = self.backend.submit(
                 JobSpec(
                     self._directory(job),
-                    f"{name}-exp{job['experiment']}-{job['job_id'][:8]}",
+                    job["backend_name"],
                     job["gpus"],
                     job["minutes"],
                     job["cpus"],
@@ -519,22 +577,63 @@ class GPUJobs:
                     Path(job["stderr"]),
                 )
             )
+        except SlurmSubmissionUnknown as error:
+            _LOG.warning("Could not confirm Slurm submission %s: %s", job["backend_name"], error)
+            with self.changed:
+                self._submission_unknown(job)
+            self._reconcile_submission(job)
+            return
         except Exception as error:
             with self.changed:
                 job["worker_message"] = "The GPU job could not be started."
-                self._update(job, JobStatus("failed", message=str(error)))
+                self._update(job, JobStatus("failed", message=str(error), never_started=True))
             return
         with self.changed:
-            job["backend_handle"] = handle
+            self._save_handle(job, handle)
+
+    def _save_handle(self, job: dict, handle: str) -> None:
+        job["backend_handle"] = handle
+        if job["state"] == "unknown":
+            job.pop("cancel_error", None)
+            job.pop("name_missing_since", None)
+            self._update(job, JobStatus("queued"))
+        else:
             self._save(job)
-            emit(
-                self.run,
-                "gpu_job_submitted",
-                experiment=job["experiment"],
-                job_id=job["job_id"],
-                backend=job["backend"],
-                backend_handle=handle,
-            )
+        event = "gpu_job_reattached" if job.get("reattached") else "gpu_job_submitted"
+        self._emit_handle(job, event)
+
+    def _emit_handle(self, job: dict, event: str) -> None:
+        emit(
+            self.run,
+            event,
+            experiment=job["experiment"],
+            job_id=job["job_id"],
+            backend=job["backend"],
+            backend_handle=job["backend_handle"],
+        )
+
+    def _submission_unknown(self, job: dict) -> None:
+        self._update(job, JobStatus("unknown", message="Slurm submission outcome is unknown"))
+
+    def _reconcile_submission(self, job: dict) -> None:
+        assert isinstance(self.backend, SlurmBackend)
+        try:
+            handle = self.backend.lookup(job["backend_name"], job["submitted"])
+        except RelayError as error:
+            _LOG.warning("Could not look up Slurm submission %s: %s", job["backend_name"], error)
+            with self.changed:
+                if job.get("cancel_reason") and not job.get("cancel_error"):
+                    self._cancel_failed(job, str(error))
+            return
+        with self.changed:
+            if handle is not None:
+                self._save_handle(job, handle)
+            else:
+                now = time.time()
+                first_miss = job.setdefault("name_missing_since", now)
+                if now - first_miss >= SLURM_ACCOUNTING_GRACE_SECONDS:
+                    job.pop("cancel_error", None)
+                    self._update(job, JobStatus("lost", message="No Slurm job found by name"))
 
     def _cancel_failed(self, job: dict, message: str) -> None:
         job["cancel_error"] = message
@@ -553,7 +652,7 @@ class GPUJobs:
             status = (
                 self.backend.cancel(job["backend_handle"])
                 if job["backend_handle"]
-                else JobStatus("cancelled", message=job["cancel_reason"])
+                else JobStatus("cancelled", message=job["cancel_reason"], never_started=True)
             )
         except Exception as error:
             with self.changed:

@@ -49,7 +49,7 @@ export function installGpu(pi: ExtensionAPI, config: {
 
   pi.registerTool({
     name: "gpu_status", label: "GPU job status", exposure: "direct", executionMode: "sequential",
-    description: "Get the state, elapsed and queued seconds, exit code, and stdout and stderr paths of one GPU job or all jobs in your experiment. States: queued, running, succeeded, failed, cancelled, timed_out, lost. Wait for a state change instead of repeatedly calling this tool. After a resume, previous_workspace identifies where a recovered job still writes its files.",
+    description: "Get the state, elapsed and queued seconds, exit code, and stdout and stderr paths of one GPU job or all jobs in your experiment. States: queued, running, unknown, succeeded, failed, cancelled, timed_out, lost. An unknown Slurm submission is still being checked; wait for a state change before retrying. After a resume, previous_workspace identifies where a recovered job still writes its files.",
     parameters: Type.Object({
       job_id: Type.Optional(Type.String({ description: "Job ID returned by run_gpu; omit to list your experiment's jobs." })),
       wait_seconds: Type.Optional(Type.Number({ minimum: 0, description: "Wait up to this many seconds for a state change, bounded by the remaining role time. Defaults to 0." })),
@@ -59,7 +59,7 @@ export function installGpu(pi: ExtensionAPI, config: {
 
   pi.registerTool({
     name: "gpu_cancel", label: "Cancel GPU job", exposure: "direct", executionMode: "sequential",
-    description: "Cancel a queued or running GPU job in your experiment. Finished jobs keep their state.",
+    description: "Cancel an unfinished GPU job in your experiment. Finished jobs keep their state.",
     parameters: Type.Object({ job_id: Type.String({ description: "Job ID returned by run_gpu." }) }),
     execute: (id, args, signal) => request("gpu_cancel", id, args, signal),
   });

@@ -149,6 +149,34 @@ def test_limits_evidence_and_cancellation(managed):
         manager.submit(1, workspace, (), command)
 
 
+def test_submission_records_small_experiment_files(managed):
+    manager, workspace, _ = managed
+    included = {
+        "script.py": b"print(42)\n",
+        "lib/helpers.py": b"VALUE = 1\n",
+        "settings": b"x=2\n",
+    }
+    ignored = ("gpu-jobs/previous/stdout.log", "lib/__pycache__/helper.pyc", ".cache/cache")
+    for name in (*included, *ignored):
+        path = workspace / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(included.get(name, b"ignored"))
+    with (workspace / "large.txt").open("wb") as stream:
+        stream.truncate(5 * 1024**2 + 1)
+    (workspace / "alias").symlink_to("script.py")
+    os.mkfifo(workspace / "pipe")
+    identifier = manager.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    (workspace / "settings").write_text("x=3\n")
+    for directory in (manager.root, workspace / "gpu-jobs"):
+        record = json.loads((directory / identifier / "record.json").read_text())
+        assert record["file_manifest"] == [
+            {"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            for name, data in sorted(included.items())
+        ]
+
+
 def test_poll_error_leaves_running_job_active(managed, monkeypatch):
     manager, workspace, backend = managed
     identifier = manager.submit(
@@ -370,12 +398,16 @@ def fake_slurm(tmp_path, monkeypatch):
     calls = tmp_path / "commands.jsonl"
     script = tmp_path / "fake_scheduler"
     script.write_text(f"""#!{sys.executable}
-import json, sys
+import json, sys, time
 from pathlib import Path
 name = Path(sys.argv[0]).name
 with Path({str(calls)!r}).open('a') as stream:
     stream.write(json.dumps([name, *sys.argv[1:]]) + '\\n')
-value = json.loads(Path({str(state)!r}).read_text()).get(name, [0, ''])
+settings = json.loads(Path({str(state)!r}).read_text())
+by_name = any(arg.startswith('--name=') for arg in sys.argv[1:])
+value = settings.get(name + '_name' if by_name else name, settings.get(name, [0, '']))
+if len(value) > 2:
+    time.sleep(value[2])
 print(value[1], file=sys.stderr if value[0] else sys.stdout, end='')
 sys.exit(value[0])
 """)
@@ -449,8 +481,150 @@ def test_slurm_fake_cli_submission_status_failures_timeout_cancel_and_lost(tmp_p
     )
     with pytest.raises(RelayError, match="sbatch: invalid account"):
         backend.submit(spec)
+    assert json.loads(calls.read_text().splitlines()[-1])[0] == "sbatch"
     with pytest.raises(RelayError, match="squeue: controller unavailable"):
         backend.poll(["41"])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("reply", [[0, "41", 10], [0, "garbled"], [1, ""]])
+def test_slurm_adopts_job_after_lost_submission_reply(tmp_path, fake_slurm, monkeypatch, reply):
+    state, calls = fake_slurm
+    workspace = workspace_at(tmp_path)
+    state.write_text(
+        json.dumps(
+            {"sbatch": reply, "squeue_name": [0, "41\n"], "squeue": [0, "41|RUNNING|Unknown\n"]}
+        )
+    )
+    run = subprocess.run
+
+    def run_cli(argv, **kwargs):
+        if argv[0] == "sbatch" and reply[-1] == 10:
+            kwargs["timeout"] = 0.25
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_cli)
+    backend = SlurmBackend(SLURM)
+    backend.poll_seconds = 0.02
+    manager = GPUJobs(tmp_path, GPU, Path(sys.prefix), backend=backend)
+    try:
+        identifier = manager.submit(
+            1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 3}
+        )["job_id"]
+        await_state(manager, 1, identifier, "running")
+        record = json.loads((manager.root / identifier / "record.json").read_text())
+        assert record["backend_handle"] == "41"
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        assert [cmd[0] for cmd in commands].count("sbatch") == 1
+        assert f"--name={tmp_path.name[:48]}-exp1-{identifier}" in commands[1]
+    finally:
+        state.write_text(json.dumps({"sacct": [0, "41|CANCELLED|0:0|Unknown|Unknown\n"]}))
+        manager.close()
+
+
+@pytest.mark.integration
+def test_slurm_lookup_failure_keeps_submission_unknown_and_blocks_retry(
+    tmp_path, fake_slurm
+):
+    state, calls = fake_slurm
+    state.write_text(json.dumps({"sbatch": [0, ""], "squeue": [1, "controller unavailable"]}))
+    recovered = json.dumps(
+        {"sacct_name": [0, "41\n"], "sacct": [0, "41|COMPLETED|0:0|Unknown|Unknown\n"]}
+    )
+    workspace = workspace_at(tmp_path)
+    backend = SlurmBackend(SLURM)
+    backend.poll_seconds = 0.02
+    manager = GPUJobs(
+        tmp_path, GPU | {"max_running_jobs_per_experiment": None}, Path(sys.prefix), backend=backend
+    )
+    request = {"interpreter": "python", "script": "script.py", "minutes": 3}
+    try:
+        identifier = manager.submit(1, workspace, (), request)["job_id"]
+        assert "unknown" in await_state(manager, 1, identifier, "unknown")["message"]
+        with pytest.raises(RelayError, match="unknown Slurm submission"):
+            manager.submit(1, workspace, (), request)
+        with pytest.raises(RelayError, match="max_gpu_hours"):
+            manager.submit(2, workspace_at(tmp_path, 2), (), request)
+        with pytest.raises(RelayError, match="Could not confirm GPU job cancellation"):
+            manager.cancel(1, {"job_id": identifier})
+        assert manager.jobs[identifier]["backend_handle"] is None
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        assert [cmd[0] for cmd in commands].count("sbatch") == 1
+        assert "scancel" not in [cmd[0] for cmd in commands]
+        state.write_text(recovered)
+        await_state(manager, 1, identifier, "succeeded")
+        assert manager.jobs[identifier]["backend_handle"] == "41"
+    finally:
+        state.write_text(recovered)
+        manager.close()
+
+
+@pytest.mark.integration
+def test_slurm_resume_reconciles_queued_job_without_handle(managed, tmp_path, fake_slurm):
+    original, workspace, fake = managed
+    identifier = original.submit(
+        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
+    )["job_id"]
+    fake.states[identifier] = JobStatus("running")
+    await_state(original, 1, identifier, "running")
+    record = original.root / identifier / "record.json"
+    old_job = json.loads(record.read_text())
+    record.write_text(json.dumps(old_job | {"state": "queued", "backend_handle": None}))
+    new_run = tmp_path / "continuation"
+    workspace_at(new_run)
+    state, calls = fake_slurm
+    state.write_text(
+        json.dumps({"sacct_name": [0, "41\n"], "sacct": [0, "41|COMPLETED|0:0|Unknown|Unknown\n"]})
+    )
+    backend = SlurmBackend(SLURM)
+    backend.poll_seconds = 0.02
+    manager = GPUJobs(new_run, GPU, Path(sys.prefix), backend=backend)
+    try:
+        manager.restore(tmp_path)
+        status = await_state(manager, 1, identifier, "succeeded")
+        assert "previous_workspace" in status
+        assert manager.jobs[identifier]["backend_handle"] == "41"
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        name_arg = f"--name={fake.specs[identifier].name}"
+        assert [(cmd[0], name_arg in cmd) for cmd in commands] == [
+            ("squeue", True), ("sacct", True), ("squeue", False), ("sacct", False)
+        ]
+    finally:
+        manager.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("rejected", [False, True])
+def test_slurm_gpu_budget_distinguishes_unknown_runtime_from_rejection(
+    tmp_path, fake_slurm, rejected
+):
+    state, _ = fake_slurm
+    workspace = workspace_at(tmp_path)
+    state.write_text(
+        json.dumps(
+            {
+                "sbatch": [1, "invalid account"] if rejected else [0, "41\n"],
+                "sacct": [0, "41|COMPLETED|0:0|Unknown|2026-01-01T12:00:15\n"],
+            }
+        )
+    )
+    backend = SlurmBackend(SLURM)
+    backend.poll_seconds = 0.02
+    manager = GPUJobs(tmp_path, GPU, Path(sys.prefix), backend=backend)
+    request = {"interpreter": "python", "script": "script.py", "minutes": 3}
+    try:
+        identifier = manager.submit(1, workspace, (), request)["job_id"]
+        status = await_state(manager, 1, identifier, "failed" if rejected else "succeeded")
+        second = workspace_at(tmp_path, 2)
+        if rejected:
+            assert manager.submit(2, second, (), request)["state"] == "queued"
+            assert status["elapsed_seconds"] == 0
+        else:
+            with pytest.raises(RelayError, match="max_gpu_hours"):
+                manager.submit(2, second, (), request)
+            assert status["elapsed_seconds"] is None
+    finally:
+        manager.close()
 
 
 ASSIGNED_UUID = "GPU-f3fb233b-8bbf-e4f0-4b0b-bc8510c8ebd7"
@@ -539,6 +713,7 @@ def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
         "workspace": str(workspace),
         "runtime_env": sys.prefix,
         "command": command,
+        "script_sha256": hashlib.sha256((workspace / "script.py").read_bytes()).hexdigest(),
         "mounts": [(str(public), "/inputs/data/public")],
         "driver_library_dir": str(libs),
     }
@@ -571,6 +746,11 @@ def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
     assert "--unshare-net" in gpu and "/run/relay-model.sock" not in gpu
     assert gpu[gpu.index("--") + 1 :] == list(command)
 
+    (workspace / "script.py").write_text("print(43)\n")
+    with pytest.raises(RelayError, match="entry script changed after submission"):
+        gpu_runner.run_job(spec)
+    assert sandbox_commands == [gpu]
+
 
 @pytest.mark.integration
 @pytest.mark.usefixtures("fake_nvidia_smi")
@@ -597,7 +777,8 @@ def test_discovery_failure_writes_nvidia_smi_stderr(tmp_path, monkeypatch, fake_
 
     backend = LocalBackend()
     handle = backend.submit(spec)
-    assert backend.poll([handle])[handle].state == "failed"
+    status = backend.poll([handle])[handle]
+    assert status.state == "failed" and status.never_started
     assert diagnostic in spec.stderr.read_text()
 
 
@@ -635,6 +816,8 @@ def test_local_queue_assigns_each_gpu_once_and_releases_on_cancel(tmp_path, monk
     one, two = backend.submit(first), backend.submit(second)
     assert set(backend.poll([one, two])) == {one}
     assert set(backend.poll([one, two])) == {one}
+    assert backend.cancel(two) == JobStatus("cancelled", never_started=True)
+    two = backend.submit(second)
     backend.cancel(one)
     assert set(backend.poll([two])) == {two}
     assert starts == [[ASSIGNED_UUID], [ASSIGNED_UUID]] and signals == [1]

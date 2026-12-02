@@ -158,7 +158,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     let status;
     do {
       status = (await gpu('gpu_status', {job_id, wait_seconds:3})).result;
-    } while (['queued','running'].includes(status.state));
+    } while (['queued', 'running', 'unknown'].includes(status.state));
     if (status.state !== 'succeeded') throw Error(`GPU job failed: ${JSON.stringify(status)}`);
     gpuOutput = fs.readFileSync(status.stdout, 'utf8');
     const unfinished = await gpu('run_gpu', args);

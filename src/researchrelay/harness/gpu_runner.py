@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from ..agentbox import RestrictedMount, restricted_sandbox_command
+from ..agentbox import RestrictedMount, regular_fd, restricted_sandbox_command, root_fd
 from ..common import RelayError
 
 NVIDIA_GPU_INFO = Path("/proc/driver/nvidia/gpus")
@@ -78,6 +79,15 @@ def assigned_devices(
     return devices
 
 
+def script_digest(path: Path) -> str:
+    fd = root_fd(path.parent)
+    try:
+        with os.fdopen(regular_fd(fd, path.name, single_link=False), "rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    finally:
+        os.close(fd)
+
+
 def run_job(spec: dict, *, local_selection: str | None = None) -> int:
     inventory = gpu_inventory()
     # Numeric CUDA ordinals index the inventory visible inside this job, not the node.
@@ -91,6 +101,13 @@ def run_job(spec: dict, *, local_selection: str | None = None) -> int:
             f"selection={selection!r}; nvidia-smi inventory={inventory}"
         )
     workspace = Path(spec["workspace"])
+    script = Path(spec["command"][1]).relative_to(Path("/work") / workspace.name)
+    try:
+        digest = script_digest(workspace / script)
+    except (OSError, RelayError) as error:
+        raise RelayError(f"entry script changed after submission: cannot read {script}") from error
+    if digest != spec["script_sha256"]:
+        raise RelayError(f"entry script changed after submission: {script}")
     library = spec.get("driver_library_dir")
     allocated_cpus = os.environ.get("SLURM_CPUS_PER_TASK") if local_selection is None else None
     command = restricted_sandbox_command(

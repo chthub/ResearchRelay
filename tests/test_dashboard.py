@@ -754,6 +754,17 @@ def test_active_gpu_jobs_are_measured_up_to_now():
     assert (totals["running"], totals["queued"], totals["failed"]) == (1, 1, 0)
 
 
+def test_dashboard_tracks_unknown_gpu_submission_until_reconciled():
+    trail = [
+        {"type": f"gpu_job_{state}", "job_id": identifier, "experiment": 1}
+        for identifier, state in (("a", "unknown"), ("b", "unknown"), ("b", "queued"))
+    ]
+    rows = gpu.collect([], trail)
+    assert [(job["state"], job["ended"]) for job in rows] == [("unknown", None), ("queued", None)]
+    totals = gpu.totals(gpu.view(rows, 0))
+    assert totals is not None and totals["queued"] == 2 and totals["failed"] == 0
+
+
 def test_snapshot_keeps_gpu_jobs_without_host_paths(tmp_path):
     runs = tmp_path / "runs"
     path = write_run(runs)
