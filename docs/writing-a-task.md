@@ -148,7 +148,7 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 | Field | Meaning |
 |---|---|
 | `provider`, `model`, `thinking` | default model for all roles; `roles.<role>` overrides any field per role |
-| `snapshot` | Pi `models.json` with the model descriptor (`researchrelay model-snapshot` writes one) |
+| `snapshot` | Pi `models.json` with the model descriptor (`researchrelay model-snapshot` writes one). A role can supply `models` instead of inheriting the default `snapshot`; if the role sets both, its `snapshot` takes precedence. |
 | `runtime_env`, `node_modules` | Python environment for sandboxes; Pi installation |
 | `cpus`, `max_workers` | total CPUs; parallel experiment limit (each gets a disjoint CPU subset) |
 | `planner_mode` | `"batch"` (default) asks the planner after the whole batch; `"rolling"` asks after each finished experiment, grouping results that arrive while the planner is busy |

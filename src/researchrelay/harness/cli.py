@@ -19,6 +19,7 @@ from ..common import RelayError
 from .engine import Harness, Limits
 from .gpu_config import TOOLS as GPU_TOOLS
 from .gpu_config import gpu_plan, validate_gpu
+from .pi_launch import role_config
 from .task import Task, read_json, write_json
 
 ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
@@ -138,10 +139,7 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
     if "gpu" in config:
         config["gpu"] = validate_gpu(config["gpu"], path.parent)
     for role in ROLES:
-        overrides = config.get("roles", {}).get(role, {})
-        effective = config | overrides
-        if "models" in overrides and "snapshot" not in overrides:
-            effective.pop("snapshot", None)
+        effective = role_config(config, role)
         providers.harness_provider(role, effective).validate_role(role, effective)
     return config, limits
 
@@ -180,7 +178,7 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
         rows.append(f"| Final generation only | {source} → /inputs/data/{name} |")
     rows.append(f"| Scorer code only | {task.evaluator.directory} → /inputs/evaluator |")
     for role in ROLES:
-        model = config | config.get("roles", {}).get(role, {})
+        model = role_config(config, role)
         tool_names = model.get("default_tools", ["read", "write", "edit", "bash"])
         if role == "worker" and "gpu" in config:
             tool_names = [*tool_names, *GPU_TOOLS]

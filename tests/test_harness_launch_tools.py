@@ -361,6 +361,38 @@ def test_freeze_cli_real_shell_startup_and_seal(offline_package):
         path.chmod(0o700 if path.is_dir() else 0o600)
 
 
+@pytest.mark.parametrize("provider", ["openai-codex", "glm-local"])
+def test_freeze_preserves_role_models_override(offline_package, provider):
+    root, _ = offline_package
+    out = root / "package"
+    runtime_path = root / "runtime.json"
+    runtime = read_json(runtime_path)
+    model = "toy" if provider == "openai-codex" else "glm-5.3-flash-local"
+    models = {"providers": {provider: {"models": [{"id": model, "contextWindow": 123456}]}}}
+    write_json(root / "worker.json", models)
+    runtime["roles"] = {"worker": {"provider": provider, "model": model, "models": "worker.json"}}
+    write_json(runtime_path, runtime)
+    args = parser().parse_args(
+        [
+            "freeze",
+            "--task", str(root / "task.json"),
+            "--runtime", str(runtime_path),
+            "--repo", str(ROOT),
+            "--out", str(out),
+            "--allow-dirty",
+            "--account", "PROJ0000",
+            "--partition", "compute",
+            "--log-dir", str(root / "logs"),
+        ]
+    )
+    assert dispatch(args)["sealed"]
+    for path in [out, *out.rglob("*")]:
+        path.chmod(0o700 if path.is_dir() else 0o600)
+    config = read_json(out / "runtime.template.json")
+    assert read_json(Path(config["roles"]["worker"]["snapshot"])) == models
+    assert read_json(out / "runtime-comparison.json")["model_differences"] == []
+
+
 @pytest.mark.parametrize("window", [None, 230000])
 @pytest.mark.parametrize("inherited_provider", [False, True])
 def test_freeze_reuse_refreshes_provider_snapshots(offline_package, window, inherited_provider):

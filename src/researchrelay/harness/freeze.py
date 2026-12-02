@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..common import RelayError
+from .pi_launch import role_config
 from .task import Task, check_baseline_inputs, read_json, write_json
 
 
@@ -183,7 +184,7 @@ def snapshots(config: dict, base: Path, out: Path) -> None:
     """Copy explicit descriptors, not profiles/auth; per-role windows live in descriptors."""
     for role in (None, *config.get("roles", {})):
         override = config if role is None else config["roles"][role]
-        effective = config | override
+        effective = role_config(config, role)
         raw = effective.get("snapshot", effective.get("models"))
         if isinstance(raw, dict):
             descriptor = copy.deepcopy(raw)
@@ -231,8 +232,10 @@ def snapshots(config: dict, base: Path, out: Path) -> None:
 def model_windows(config: dict) -> dict:
     result = {}
     for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
-        model = config | config.get("roles", {}).get(role, {})
+        model = role_config(config, role)
         raw = model.get("snapshot", model.get("models"))
+        if not isinstance(raw, (str, dict)):
+            raise RelayError("Every model requires an explicit snapshot/models descriptor")
         descriptor = raw if isinstance(raw, dict) else read_json(Path(raw))
         entries = descriptor.get("providers", {}).get(model["provider"], {}).get("models", [])
         result[role] = next(
@@ -420,7 +423,10 @@ def freeze(args: argparse.Namespace) -> dict:
         )
         # Registered providers maintain their current model descriptors. Reuse
         # deployment/runtime settings, not stale copies of those descriptors.
-        if provider in provider_defaults and not explicit:
+        role_models = (
+            name is not None and "models" in obj and "snapshot" not in role_config(config, name)
+        )
+        if provider in provider_defaults and not explicit and not role_models:
             obj["snapshot"] = str(templates / provider_defaults[provider]["snapshot"])
     if args.cpus is not None:
         config["cpus"] = args.cpus
@@ -499,7 +505,7 @@ def freeze(args: argparse.Namespace) -> dict:
     submit = fill(template["submit"], replacements)
     plan += "\n| Role | contextWindow | compaction |\n|---|---|---|\n"
     for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
-        model = config | config.get("roles", {}).get(role, {})
+        model = role_config(config, role)
         entries = read_json(Path(model["snapshot"]))["providers"][model["provider"]]["models"]
         window = next(item["contextWindow"] for item in entries if item["id"] == model["model"])
         plan += f"| {role} | {window} | {model.get('compaction', {})} |\n"

@@ -39,6 +39,7 @@ from .pi_launch import (
     pi_args,
     read_only_mounts,
     resource_path,
+    role_config,
 )
 from .requests import HOST_FIELDS, append_request, response_path
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
@@ -425,15 +426,11 @@ class PiAgents:
             "skills": [],
             "web_search_config": None,
             "lsp_dir": None,
-            **self.config,
-            **self.config.get("roles", {}).get(role, {}),
+            **role_config(self.config, role),
         }
         provider = providers.harness_provider(role, value)
         if self._active_auth is not None and provider.accounts:
             value["auth_file"] = str(self._active_auth)
-        overrides = self.config.get("roles", {}).get(role, {})
-        if "models" in overrides and "snapshot" not in overrides:
-            value.pop("snapshot", None)
         if role == "worker":
             tools = list(value["default_tools"])
             incremental = tools and all(tool.startswith(("+", "-")) for tool in tools)
