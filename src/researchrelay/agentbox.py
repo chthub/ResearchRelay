@@ -337,6 +337,9 @@ def restricted_sandbox_command(
             if pi_home is not None or gpus
             else "/home/agent"
         ),
+        # The sandbox has no passwd entry; PyTorch's compile cache calls getpass.getuser().
+        "USER": "agent",
+        "LOGNAME": "agent",
         "LANG": "C.UTF-8",
         "PYTHONNOUSERSITE": "1",
         "TMPDIR": "/tmp",
@@ -346,8 +349,6 @@ def restricted_sandbox_command(
     }
     if gpus:
         environment["PYTHONUNBUFFERED"] = "1"
-        # The sandbox has no passwd entry; PyTorch's compile cache calls getpass.getuser().
-        environment["USER"] = environment["LOGNAME"] = "agent"
         if driver_library_dir is not None:
             environment["LD_LIBRARY_PATH"] = "/opt/relay-gpu/lib"
     if proxy_socket is not None:

@@ -547,7 +547,9 @@ def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
     assert cpu[cpu.index("CUDA_VISIBLE_DEVICES") + 1] == ""
     assert "--dev-bind" not in cpu and "--block-fd" in cpu
     assert gpu[gpu.index("CUDA_VISIBLE_DEVICES") + 1] == ASSIGNED_UUID
-    assert gpu[gpu.index("USER") + 1] == "agent" and "USER" not in cpu
+    for sandbox in (cpu, gpu):
+        for name in ("USER", "LOGNAME"):
+            assert sandbox[sandbox.index(name) + 1] == "agent"
     assert gpu[gpu.index("LD_LIBRARY_PATH") + 1] == "/opt/relay-gpu/lib"
     bind_sources = [gpu[i + 1] for i, arg in enumerate(gpu) if arg == "--dev-bind"]
     assert bind_sources == [
