@@ -4,8 +4,9 @@ import json
 
 import pytest
 
-from researchrelay.harness.plugins import closeout
-from researchrelay.harness.plugins.generic import audit
+from researchrelay.harness import builtin_audit as closeout
+from researchrelay.harness.builtin_audit import audit
+from researchrelay.harness.runfiles import tool_calls
 
 
 def put(path, value):
@@ -133,6 +134,9 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
                     },
                 ]
             )
+            if tool == "bash":
+                # A replayed completion must not replace the already paired end.
+                events.append({**events[-1], "durationMs": 9000})
     agent = run / "agents/worker"
     put(agent / "host/role.json", {"role": "worker"})
     jsonl(agent / "host/request.jsonl", [{"number": 1, "workspace": "/work/worker_reviewer1"}])
@@ -153,10 +157,12 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     assert report["waiting"]["all_gpu_status_calls"] == 2
     assert report["waiting"]["sleep_bash_calls"] == 2
     assert report["waiting"]["sleep_seconds"] == 3
+    assert report["totals"]["tool_calls"] == 26
     row = report["role_boundaries"]["roles"]["worker"]
     assert row["outside_write_calls"] == 2
     assert row["outside_writes"][0]["paths"] == ["/work/worker_reviewer2/file"]
-    assert row["harness_access_calls"] == 2
+    assert row["tool_calls"] == 26
+    assert "harness_access_calls" not in row and "unresolved_writes" not in row
     assert report["model_latency"]["status"] == "unavailable"
 
 
@@ -206,7 +212,7 @@ def test_boundaries_exclude_only_the_roles_recorded_response(tmp_path):
             },
         ],
     )
-    roles = closeout.boundaries(closeout.tool_calls(run))["roles"]
+    roles = closeout.boundaries(tool_calls(run))["roles"]
     assert roles["experiment_reviewer"]["outside_write_calls"] == 1
     assert roles["experiment_reviewer"]["outside_writes"][0]["paths"] == [
         "/pi/review.json.extra"
@@ -344,8 +350,9 @@ def test_resumed_native_history_uses_current_rpc_starts(tmp_path, with_calls):
     if with_calls:
         trajectory.append({"entry": native("new", "start", 10)})
     jsonl(run / "agents/worker_reviewer1-worker/logs/trajectory.jsonl", trajectory)
-    report = closeout.native_requests(run, {})
-    assert [r["call_id"] for r in report["requests"]] == (["new"] if with_calls else [])
-    (error,) = report["errors"]
+    report = audit(run, tmp_path / "audit")
+    requests = report["model_latency"]["requests"]
+    assert [r["call_id"] for r in requests] == (["new"] if with_calls else [])
+    (error,) = report["anomalies"]["host_errors"]
     assert error["error"] == message["errorMessage"]
     assert error["timestamp"] == "2026-01-01T00:00:03+00:00"

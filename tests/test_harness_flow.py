@@ -182,7 +182,7 @@ def prepare(
             assert observed["session"]["file"] == "/pi/shared-sessions/worker.jsonl"
         if role in ("planner", "experiment_reviewer"):
             assert observed["session"]["directory"] == "/pi/shared-sessions"
-    from researchrelay.harness.plugins.generic import audit
+    from researchrelay.harness.builtin_audit import audit
 
     audit_dir = tmp_path / "audit"
     audit_dir.mkdir()

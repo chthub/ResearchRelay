@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
-import re
 import threading
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
 from ...harness.events import event_intervals, intervals_summary
-from ...harness.plugins.usage import UsageCollector, summarize_usage, usage_totals
+from ...harness.runfiles import (
+    UsageCollector,
+    experiment_number,
+    read_json,
+    read_jsonl,
+    summarize_usage,
+    usage_totals,
+)
 
 STAGES = (
     "planning",
@@ -22,28 +28,6 @@ STAGES = (
     "delivery",
     "final_review",
 )
-
-
-def read_json(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text("utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def records(path: Path):
-    try:
-        with path.open("rb") as stream:
-            for line, raw in enumerate(stream, 1):
-                try:
-                    value = json.loads(raw.decode("utf-8"))
-                except ValueError:
-                    continue
-                if isinstance(value, dict):
-                    yield line, value
-    except OSError:
-        pass
 
 
 def role_request_path(base: Path) -> Path:
@@ -67,7 +51,7 @@ def role_request(base: Path, path: Path | None = None, cache: dict | None = None
     cached = cache.get(path) if cache is not None else None
     if not cached or cached[0] != key:
         current = {}
-        for _, record in records(path):
+        for _, record in read_jsonl(path):
             current.update(record)
         cached = (key, current)
         if cache is not None:
@@ -141,22 +125,7 @@ class EventLog:
             for index in reversed(picked):
                 event = rows[index]
                 kind = self.kind(event)
-                selected = (
-                    event.get("selection") if "selection" in event else event.get("best")
-                ) or {}
-                number = event.get("experiment", (event.get("latest") or selected).get("number"))
-                if number is None:
-                    candidate = Path(str(event.get("candidate", "")))
-                    match = next(
-                        (
-                            re.fullmatch(r"worker_reviewer(\d+)", p)
-                            for p in candidate.parts
-                            if re.fullmatch(r"worker_reviewer(\d+)", p)
-                        ),
-                        None,
-                    )
-                    match = match or re.match(r"(\d+)-", candidate.name)
-                    number = int(match[1]) if match else None
+                number = experiment_number(event)
                 result.append(
                     {
                         "seq": index + 1,
@@ -203,9 +172,10 @@ def timing(trail: list[dict], cache: dict) -> dict:
         if type(latest) is int:
             experiments.add(latest)
         experiments.update(n for n in event.get("experiments") or [] if type(n) is int)
-        if event.get("type", "").endswith(("_start", "_end")) and timestamp(
-            event.get("timestamp")
-        ) is not None:
+        if (
+            event.get("type", "").endswith(("_start", "_end"))
+            and timestamp(event.get("timestamp")) is not None
+        ):
             valid.append(event)
             if number is not None:
                 grouped[number].append(event)
@@ -260,7 +230,7 @@ def usage_records(run: Path, trail: list[dict]) -> list[dict]:
         if request_path.suffix != ".jsonl":
             request.update(read_json(agent / "host/context.json"))
         current = None
-        for line, event in records(agent / "logs/trajectory.jsonl"):
+        for line, event in read_jsonl(agent / "logs/trajectory.jsonl"):
             entry = event.get("entry", {})
             if entry.get("customType") == "research_model_call":
                 data = entry.get("data", {})

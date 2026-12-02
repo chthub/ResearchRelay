@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from .records import read_json
+from ...harness.runfiles import read_json
 
 ACTIVE = {"queued", "running", "unknown"}
 # Ended without a usable result; a cancelled job is counted on its own.

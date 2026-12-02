@@ -42,6 +42,7 @@ torch = [{ index = "pytorch-cu128", extra = "gpu" }]
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
+# Includes harness/builtin_audit.py and harness/runfiles.py with the Python package.
 packages = ["src/researchrelay"]
 
 [tool.hatch.build.targets.wheel.force-include]

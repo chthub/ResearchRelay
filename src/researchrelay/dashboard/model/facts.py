@@ -10,10 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ...harness.pi_launch import role_config
+from ...harness.runfiles import experiment_number, lineage_runs, read_json, read_jsonl
+from ...harness.runfiles import session_files as locate_sessions
 from ...harness.task import RESPONSE_FIELDS
 from . import gpu
 from .paths import role_paths
-from .records import read_json, records, role_request, role_request_path, timing
+from .records import role_request, role_request_path, timing
 
 ENDED_STATUS = {"completed", "failed", "interrupted", "incomplete"}
 
@@ -113,35 +115,10 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
     return config
 
 
-def continuation_source(path: Path) -> Path | None:
-    state = read_json(path / "state.json") or read_json(path / "result.json")
-    source = (state.get("continuation") or {}).get("source")
-    if not isinstance(source, str):
-        return None
-    source_path = Path(source)
-    if (source_path / "run").is_dir():
-        source_path /= "run"
-    return source_path.resolve() if source_path.is_dir() else None
-
-
-def lineage_runs(path: Path) -> list[Path]:
-    """Follow recorded continuation sources read-only; no artifact copying."""
-    sources = []
-    seen = {path.resolve()}
-    while True:
-        source = continuation_source(path)
-        if source is None or source in seen:
-            break
-        path = source
-        seen.add(path)
-        sources.append(path)
-    return sources
-
-
 def source_runs(run) -> list[Path]:
     if run.single_segment:
         return []
-    sources = lineage_runs(run.path)
+    sources = lineage_runs(run.path, legacy=True)
     for part in reversed(run.segments):
         if part.path != run.path and part.path not in sources:
             sources.append(part.path)
@@ -152,7 +129,7 @@ def timeline_pauses(run) -> list[dict]:
     """Only fold recorded shutdown-to-resume gaps, never quiet scoring periods."""
     pauses = []
     child = run.path
-    for source in [] if run.single_segment else lineage_runs(run.path):
+    for source in [] if run.single_segment else lineage_runs(run.path, legacy=True):
         start = stamp(source / "result.json")
         end = stamp(child / "run-plan.md")
         if start and end > start:
@@ -193,52 +170,43 @@ def _session_files(
 ) -> list[Path]:
     root = base.parent.parent.resolve()
 
-    def sessions(directory: Path, pattern: str = "*.jsonl") -> list[Path]:
-        files = []
-        for path in directory.glob(pattern):
-            try:
-                resolved = path.resolve()
-            except (OSError, RuntimeError):
-                continue
-            if resolved.is_relative_to(root) and resolved.is_file():
-                files.append(resolved)
-        return list(dict.fromkeys(files))
-
     if current and role in {"worker", "experiment_reviewer"}:
         directory = root / "sessions" / base.name
         if directory.is_dir():
-            return sorted(sessions(directory), key=stamp)
+            return sorted(locate_sessions(root, directory), key=stamp)
         # Finished runs may have one shared session directory for the pair.
         suffix = "-worker" if role == "worker" else "-reviewer"
         shared = directory.with_name(base.name.removesuffix(suffix))
         if role == "worker":
-            return sessions(shared, "worker.jsonl")
+            return locate_sessions(root, shared, "worker.jsonl")
         return sorted(
-            (p for p in sessions(shared) if session_header(p).get("id") == "reviewer"),
+            (p for p in locate_sessions(root, shared) if session_header(p).get("id") == "reviewer"),
             key=stamp,
         )
     if current:
         for directory in (root / "sessions" / base.name, base / "pi-home" / "sessions"):
-            files = [p for p in sessions(directory) if session_header(p).get("id") == role]
+            files = [
+                p for p in locate_sessions(root, directory) if session_header(p).get("id") == role
+            ]
             if files:
                 return sorted(files, key=stamp)
         return []
-    files = sessions(base / "pi-home" / "sessions")
+    files = locate_sessions(root, base / "pi-home" / "sessions")
     if not files and base.name.startswith("planner_"):
-        files = sessions(base / "work" / ".planner-session")
+        files = locate_sessions(root, base / "work" / ".planner-session")
     if request is None:
         request = role_request(base)
     if not files and request.get("scope") == "result":
-        number = candidate_number(str(request.get("evaluation_path", "")))
-        for _, event in records(root / "events.jsonl"):
+        number = experiment_number(str(request.get("evaluation_path", "")))
+        for _, event in read_jsonl(root / "events.jsonl"):
             candidate = str(event.get("candidate", ""))
-            if number is not None and candidate_number(candidate) == number:
+            if number is not None and experiment_number(candidate) == number:
                 match = re.match(r"\d+-(.+-worker)$", Path(candidate).name)
                 if match:
                     directory = (
                         root / "roles" / match.group(1) / "result-review/work/.review-session"
                     )
-                    files = sessions(directory)
+                    files = locate_sessions(root, directory)
                 break
     return sorted(files, key=stamp)
 
@@ -302,7 +270,7 @@ def role_rows(run, ended: bool) -> list[dict]:
                 "attempt": request.get("attempt"),
                 "experiment": request.get("number", request.get("selection", {}).get("number"))
                 if request.get("number", request.get("selection", {}).get("number")) is not None
-                else candidate_number(str(request.get("evaluation_path", ""))),
+                else experiment_number(str(request.get("evaluation_path", ""))),
                 "scope": request.get("scope"),
                 "session_files": native_paths,
                 "workspace": str((base / "work").resolve()) if (base / "work").exists() else None,
@@ -367,29 +335,6 @@ def role_rows(run, ended: bool) -> list[dict]:
     return out
 
 
-def candidate_number(candidate: str) -> int | None:
-    if not candidate:
-        return None
-    path = Path(candidate)
-    for part in path.parts:
-        match = re.fullmatch(r"worker_reviewer(\d+)", part)
-        if match:
-            return int(match.group(1))
-    match = re.match(r"(\d+)-", path.name)
-    return int(match.group(1)) if match else None
-
-
-def event_number(event: dict) -> int | None:
-    number = event.get("experiment")
-    if isinstance(number, int):
-        return number
-    selected = event.get("selection") if "selection" in event else event.get("best")
-    for number in ((event.get("latest") or {}).get("number"), (selected or {}).get("number")):
-        if isinstance(number, int):
-            return number
-    return candidate_number(str(event.get("candidate", "")))
-
-
 def lineage_roles(roles: list[dict], paths: set[Path]) -> list[dict]:
     names = {str(path) for path in paths}
     return [r for r in roles if r["origin"] is None or r["origin"]["run"] in names]
@@ -417,7 +362,7 @@ def collect(run) -> dict:
         else None
     )
     task = read_json(run.path / "task-view.json")
-    lineage = {run.path, *lineage_runs(run.path)} if run.segments else {run.path}
+    lineage = {run.path, *lineage_runs(run.path, legacy=True)} if run.segments else {run.path}
     parts = tuple(part for part in run.segments if part.path in lineage)
     trail = run.trail(parts)
     runtime = runtime_config(run)
@@ -439,13 +384,13 @@ def collect(run) -> dict:
     latest_events = []
     legacy_design_review = any(r["scope"] == "design" for r in experiment_roles)
     for event in trail:
-        number = event_number(event)
+        number = experiment_number(event)
         if number is not None:
             by_experiment[number].append(event)
         if "latest" in event:
             latest_events.append(event["latest"])
         numbers.update(event.get("experiments") or [])
-        n = event.get("experiment") or candidate_number(str(event.get("candidate", "")))
+        n = event.get("experiment") or experiment_number(str(event.get("candidate", "")))
         if isinstance(n, int):
             numbers.add(n)
         if event.get("candidate"):
@@ -466,7 +411,7 @@ def collect(run) -> dict:
     # Requests associate concurrent role instances with their assumption, without polling processes.
     for role in experiment_roles:
         req = role["request"]
-        n = req.get("number") or candidate_number(str(req.get("evaluation_path", "")))
+        n = req.get("number") or experiment_number(str(req.get("evaluation_path", "")))
         if n and req.get("instruction"):
             by_instruction[req["instruction"]] = n
             numbers.add(n)
@@ -476,7 +421,7 @@ def collect(run) -> dict:
         req = role["request"]
         rn = req.get("number")
         if rn is None:
-            rn = candidate_number(str(req.get("evaluation_path", "")))
+            rn = experiment_number(str(req.get("evaluation_path", "")))
         if rn is None:
             rn = by_instruction.get(req.get("instruction", ""))
         if rn is None and role["role"] == "worker":
@@ -484,7 +429,7 @@ def collect(run) -> dict:
             pattern = re.compile(rf"-0*{suffix}-worker$")
             for candidate in candidates:
                 if pattern.search(candidate):
-                    rn = candidate_number(candidate)
+                    rn = experiment_number(candidate)
         if rn is not None and rn in numbers:
             role["assumption"] = rn
             linked_roles[rn].append(role)

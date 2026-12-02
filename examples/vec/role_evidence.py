@@ -9,12 +9,13 @@ import shlex
 from collections import Counter
 from pathlib import Path
 
-from researchrelay.harness.plugins.closeout import tool_calls
-from researchrelay.harness.plugins.mechanical import read
+from researchrelay.harness.runfiles import read_json, tool_calls
 
 
 def outcomes(run: Path, report: dict) -> dict:
-    state = read(run / "result.json") or read(run / "state.json")
+    state = read_json(run / "result.json", strict=True) or read_json(
+        run / "state.json", strict=True
+    )
     candidates = {
         c["number"]: c
         for c in ([state["baseline"]] if state.get("baseline") else [])

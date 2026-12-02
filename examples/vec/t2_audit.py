@@ -10,7 +10,7 @@ import re
 import statistics
 from pathlib import Path
 
-from researchrelay.harness.plugins.mechanical import read
+from researchrelay.harness.runfiles import read_json
 from researchrelay.harness.task import IMPLEMENTATION_STATES
 
 WEIGHTS = {
@@ -69,7 +69,7 @@ def implementation_summary(counts: dict) -> str:
 
 def parameters(run: Path) -> dict:
     for path in sorted((run / "evaluations").glob("*/request/request.json")):
-        value = read(path).get("parameters", {})
+        value = read_json(path, strict=True).get("parameters", {})
         if value.get("cases"):
             return value
     return {}
@@ -312,7 +312,9 @@ def sources(run: Path, candidates: dict, parents: dict) -> list[dict]:
 
 
 def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
-    result = read(run / "result.json") or read(run / "state.json")
+    result = read_json(run / "result.json", strict=True) or read_json(
+        run / "state.json", strict=True
+    )
     candidates = {
         c["number"]: c
         for c in ([result["baseline"]] if result.get("baseline") else [])

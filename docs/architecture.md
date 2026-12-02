@@ -398,14 +398,16 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   the offline audit prints zeros with zero usage records. Use the usage-record count to distinguish
   missing measurements from measured zeros. Costs are API-equivalent list prices, which
   subscription accounts do not actually pay.
-- <a id="offline-audit"></a>**Offline audit** (`harness/audit.py`, `harness/plugins/generic.py`):
-  `python -m researchrelay.harness audit --run RUN [--plugin FILE ...]` writes a new
-  timestamped report directory and never runs candidates, scorers or models. It reads
-  current-format run evidence and leaves missing measurements unavailable. The generic
-  plugin reports per-experiment scores and repairs, stage timings and concurrency, model
-  latency, provider-error classes, tool usage, writes outside a role's workspace and
-  continuation accounting. The dashboard and audit share event timing helpers in
-  `harness/events.py`. Assistant errors come from the current segment's trajectory,
+- <a id="offline-audit"></a>**Offline audit** (`harness/audit.py`, `harness/builtin_audit.py`):
+  `python -m researchrelay.harness audit --run RUN [--plugin FILE.py|module ...]` writes a new
+  timestamped report directory and never runs candidates, scorers or models. The built-in
+  audit reads each trajectory and native session once per segment. It reports per-experiment
+  scores and repairs, timing, model latency, provider errors, tool usage, literal writes
+  outside each role's workspace, and continuation accounting. Continuations sum counts
+  and list interruption gaps; each segment keeps its own tool table. Missing measurements
+  stay unavailable. The dashboard and audit share timing helpers in `harness/events.py` and
+  stored-file readers in `harness/runfiles.py`. Only the dashboard uses old-layout fallbacks.
+  Assistant errors come from the current segment's trajectory,
   including errors before a provider stream starts. The write check excludes each role's
   response path from its saved host request. Polling counts include `gpu_status` calls
   with no job ID as list-all queries; per-job polling counts require a nonempty string ID.

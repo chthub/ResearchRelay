@@ -7,8 +7,9 @@ import threading
 import time
 from pathlib import Path
 
+from ..harness.runfiles import lineage_runs, read_jsonl
 from .model import facts as run_facts
-from .model.records import EventLog, HarnessRecords, records, timestamp
+from .model.records import EventLog, HarnessRecords, timestamp
 from .model.sessions import SessionFile
 
 USAGE_REFRESH_S = 30
@@ -70,7 +71,7 @@ class Run:
         return "-".join(parts)
 
     def started(self) -> float:
-        for _, event in records(self.path / "events.jsonl"):
+        for _, event in read_jsonl(self.path / "events.jsonl"):
             at = timestamp(event.get("timestamp"))
             if at is not None:
                 return at
@@ -164,12 +165,12 @@ class Registry:
                 if not is_run(child):
                     continue
                 run = add(child)
-                for path in run_facts.lineage_runs(run.path):
+                for path in lineage_runs(run.path, legacy=True):
                     if path not in found:
                         add(path)
             groups: dict[Path, list[Run]] = {}
             for path, run in found.items():
-                sources = run_facts.lineage_runs(path)
+                sources = lineage_runs(path, legacy=True)
                 groups.setdefault(sources[-1] if sources else path, []).append(run)
             logical = {}
             for root, members in groups.items():

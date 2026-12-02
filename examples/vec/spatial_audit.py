@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from researchrelay.harness.plugins.mechanical import frozen_task, mount_snapshots, read
+from researchrelay.harness.runfiles import frozen_task, mount_snapshots, read_json
 
 
 def _names(group):
@@ -39,7 +39,7 @@ def check(run: Path, parameters: dict, *, wt_mapping: bool = False) -> list[dict
     }
     panel_source = mounts.get("/inputs/data/" + parameters.get("panel_input", "panels"))
     panel_root = Path(panel_source) if panel_source else None
-    panels = read(panel_root / "index.json") if panel_root else {}
+    panels = read_json(panel_root / "index.json", strict=True) if panel_root else {}
     cases = parameters.get("cases", [])
     if not cases and wt_mapping:
         cases = [
@@ -147,7 +147,7 @@ def check(run: Path, parameters: dict, *, wt_mapping: bool = False) -> list[dict
                 }
                 task_path = frozen_task(run)
                 private = (
-                    read(task_path).get("evaluator", {}).get("private_inputs", {})
+                    read_json(task_path, strict=True).get("evaluator", {}).get("private_inputs", {})
                     if task_path
                     else {}
                 )
