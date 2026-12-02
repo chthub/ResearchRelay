@@ -749,12 +749,13 @@ class PiAgents:
         self,
         role: str,
         workspace: Path,
-        mounts: tuple,
+        mounts: tuple[RestrictedMount, ...],
         signature: tuple,
         deadline: float,
         reservation: _Reservation,
         *,
         mode: str,
+        current_candidate: str | None = None,
     ) -> _Session:
         config = self._config(role)
         with self._lock:
@@ -820,7 +821,16 @@ class PiAgents:
         if reviewer:
             (writable / "home").mkdir(parents=True, exist_ok=True)
         if config["web_search_config"] or config["lsp_dir"]:
-            install_pi_home_extras(home, writable / "home/.pi/agent", config)
+            lsp_mounts = mounts
+            if reviewer:
+                lsp_mounts += (RestrictedMount(workspace, f"/work/{workspace.name}"),)
+            elif role == "finish_reviewer" and current_candidate:
+                # The selected experiment is visible through the read-only shared /work mount.
+                parts = Path(current_candidate).parts
+                if len(parts) >= 3 and parts[:2] == ("/", "work") and ".." not in parts:
+                    name = parts[2]
+                    lsp_mounts += (RestrictedMount(workspace.parent / name, f"/work/{name}"),)
+            install_pi_home_extras(home, writable / "home/.pi/agent", config, lsp_mounts)
         _json(
             host / "role.json",
             {
@@ -1302,6 +1312,7 @@ class PiAgents:
                     signature,
                     effective,
                     reservation,
+                    current_candidate=request.get("current_candidate"),
                     mode=request.get(
                         "mode",
                         "plan"

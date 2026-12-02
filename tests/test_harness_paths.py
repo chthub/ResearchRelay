@@ -1,9 +1,11 @@
 """Filesystem metadata records only mounts, not provider env or model commands."""
 
+import json
 from pathlib import Path
 
 import pytest
 
+from researchrelay.agentbox import RestrictedMount
 from researchrelay.common import RelayError
 from researchrelay.harness import pi_launch
 from researchrelay.harness.agents import _mount_paths
@@ -85,6 +87,34 @@ def test_skills_are_mounted_read_only_and_loaded(tmp_path):
     args = pi_launch.pi_args(config)
     assert args[args.index("--skill") + 1] == "/opt/skills/paper-lookup"
     assert "--no-skills" in args
+
+
+def test_lsp_config_uses_only_sandbox_directory_mounts(tmp_path):
+    lsp = tmp_path / "host" / "lsp"
+    (lsp / "bin").mkdir(parents=True)
+    (lsp / "lsp.lock.json").write_text("{}")
+    user_config = lsp.parent / "lsp.json"
+    user_config.write_text('{"warmup": false}')
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    notes = tmp_path / "notes.txt"
+    notes.touch()
+    mounts = (
+        RestrictedMount(reference, "/materials/reference"),
+        RestrictedMount(notes, "/inputs/data/notes"),
+        RestrictedMount(reference, "/inputs/data/source"),
+    )
+    home = tmp_path / "role"
+    agent_home = home / "home/.pi/agent"
+
+    pi_launch.install_pi_home_extras(
+        home, agent_home, {"extensions": [], "web_search_config": None, "lsp_dir": str(lsp)}, mounts
+    )
+
+    assert json.loads((agent_home / "lsp.json").read_text()) == {
+        "additionalWorkspaceRoots": ["/inputs/data/source", "/materials/reference"]
+    }
+    assert user_config.read_text() == '{"warmup": false}'
 
 
 def test_rg_mount_resolves_only_the_executable(tmp_path, monkeypatch):
