@@ -344,7 +344,9 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   package**. It records the source run, experiment, scores and review. A model then rewrites
   the docstrings and method notes for first-time readers. The tool accepts replacement Python files
   only when their ASTs match after docstrings are removed. Only the top-level `METHOD.md` and
-  `README.md` can also be replaced; runtime sidecars are kept byte-for-byte.
+  `README.md` can also be replaced; runtime sidecars are kept byte-for-byte. If the optional
+  `scoring_end` event is missing, the operator can supply `--scoring-execution` for a saved
+  matching result in the segment that recorded the candidate's development generation.
 - The next run's prepare script mounts that package as `/materials/baseline`, and closeout
   findings become task notes and role guidance.
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git

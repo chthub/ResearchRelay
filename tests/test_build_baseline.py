@@ -212,6 +212,25 @@ def test_equal_result_from_another_experiment_does_not_hide_source_segment(modul
     assert generation.is_relative_to(original)
 
 
+def test_missing_scoring_link_allows_explicit_id(module, fixture):
+    args, source, _, _ = fixture
+    events = args.run / "events.jsonl"
+    recorded = [json.loads(line) for line in events.read_text().splitlines()]
+    scoring = next(event for event in recorded if event["type"] == "scoring_end")
+    remaining = [event for event in recorded if event is not scoring]
+    events.write_text("".join(json.dumps(event) + "\n" for event in remaining))
+    with pytest.raises(ValueError, match="No matching scoring execution linked"):
+        module.plan(args)
+    args.scoring_execution = 2
+    assert module.plan(args)["manifest"]["mean"] == 70
+
+    scoring["candidate"] = str(source.with_name("different-output"))
+    with events.open("a") as log:
+        log.write(json.dumps(scoring) + "\n")
+    with pytest.raises(ValueError, match="No matching scoring execution linked"):
+        module.plan(args)
+
+
 def test_missing_generation_link_requires_explicit_id(module, fixture):
     args, _, _, _ = fixture
     events = args.run / "events.jsonl"
