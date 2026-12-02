@@ -132,7 +132,6 @@ def test_generic_lifecycle_tools_and_denominators(tmp_path):
     assert row["repeat_extra_calls"] == 1 and row["query_denominator"] == 5
     assert row["unused_tools"] == ["lsp_hover"]
     assert row["sleep_bash_calls"] == 1 and row["sleep_seconds"] == 2
-    assert report["configuration"]["status"] == "unknown"
     assert before == {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
 
 
@@ -227,12 +226,9 @@ def test_typed_correction_and_cumulative_resume(tmp_path):
     assert report["lifecycle"]["format_corrections"][0]["issue"] == "Required field"
 
 
-def test_cli_options_private_mount_hook_and_frozen_configuration(tmp_path):
-    root, frozen = tmp_path / "run", tmp_path / "frozen"
+def test_cli_options_and_private_mount_hook(tmp_path):
+    root = tmp_path / "run"
     put(root / "result.json", {"history": []})
-    put(root / "runtime-config.json", {"model": "m", "cpus": 3})
-    put(frozen / "runtime.template.json", {"model": "m", "cpus": 2})
-    (frozen / "source-commit.txt").write_text("commit\n")
     put(root / "agents/worker/host/role.json", {"role": "worker"})
     put(
         root / "agents/worker/host/paths.json",
@@ -254,14 +250,11 @@ def test_cli_options_private_mount_hook_and_frozen_configuration(tmp_path):
     manifest = run_audit(
         root,
         [str(plugin)],
-        {"generic": {"frozen_package": str(frozen)}, "custom": {"n": 4, "paths": [str(secret)]}},
+        {"custom": {"n": 4, "paths": [str(secret)]}},
     )
     generic = json.loads((Path(manifest["plugins"][0]["output"]) / "report.json").read_text())
     assert generic["private_mount_check"]["snapshot_denominator"] == 1
     assert len(generic["private_mount_check"]["violations"]) == 1
-    config = generic["configuration"]
-    assert config["status"] == "compared" and config["source_commit"] == "commit"
-    assert config["runtime_differences"] == {"cpus": {"frozen": 2, "actual": 3}}
     assert json.loads((Path(manifest["plugins"][1]["output"]) / "report.json").read_text()) == {
         "n": 4
     }

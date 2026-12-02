@@ -89,10 +89,7 @@ def mount_snapshots(run: Path) -> list[dict]:
     return snapshots
 
 
-def frozen_package(run: Path, options: dict | None = None) -> Path | None:
-    explicit = (options or {}).get("frozen_package")
-    if explicit:
-        return Path(explicit).resolve()
+def frozen_package(run: Path) -> Path | None:
     runtime = read(run / "runtime-config.json")
     # A snapshot locates a referenced package, not necessarily the resume launcher.
     snapshot = runtime.get("snapshot")
@@ -110,107 +107,16 @@ def frozen_package(run: Path, options: dict | None = None) -> Path | None:
     return None
 
 
-def frozen_task(run: Path, options: dict | None = None) -> Path | None:
+def frozen_task(run: Path) -> Path | None:
     for path in (run / "task.json", run.parent / "task.json"):
         if path.is_file():
             return path
-    package = frozen_package(run, options)
+    package = frozen_package(run)
     if package:
         path = package / "task/task.json"
         if path.is_file():
             return path
     return None
-
-
-def configuration(run: Path, options: dict, mounts: list[dict]) -> dict:
-    runtime = read(run / "runtime-config.json")
-    package = frozen_package(run, options)
-    expected = read(package / "runtime.template.json") if package else {}
-    fields = (
-        "provider",
-        "model",
-        "thinking",
-        "cpus",
-        "max_workers",
-        "max_worker_retries",
-        "seconds",
-        "candidates",
-        "model_calls",
-        "default_tools",
-        "extensions",
-        "skills",
-        "network",
-        "roles",
-        "compaction",
-        "snapshot",
-        "runtime_env",
-        "node_modules",
-    )
-    differences = {
-        k: {"frozen": expected.get(k), "actual": runtime.get(k)}
-        for k in fields
-        if k in expected and expected.get(k) != runtime.get(k)
-    }
-    settings = []
-    for agent in sorted((run / "agents").glob("*")):
-        actual = read(agent / "pi-home/settings.json")
-        if not actual:
-            continue
-        role = read(agent / "host/role.json").get("role", "unknown")
-        wanted = {**expected, **expected.get("roles", {}).get(role, {})}
-        comparisons = {
-            k: actual.get(field) == wanted[k]
-            for k, field in (
-                ("provider", "defaultProvider"),
-                ("model", "defaultModel"),
-                ("thinking", "defaultThinkingLevel"),
-                ("compaction", "compaction"),
-            )
-            if k in wanted
-        }
-        settings.append(
-            {
-                "instance": agent.name,
-                "role": role,
-                "comparisons": comparisons,
-                "retry": actual.get("retry"),
-            }
-        )
-    task_path = frozen_task(run, options)
-    task = read(task_path) if task_path else {}
-    view = read(run / "task-view.json")
-    contract = {
-        k: view[k] == task[k]
-        for k in ("outputs", "delivery_outputs", "instructions")
-        if k in view and k in task
-    }
-    input_sources = {}
-    for name, source in task.get("inputs", {}).items():
-        observed = {
-            p["source"]
-            for snapshot in mounts
-            for p in snapshot["paths"]
-            if p.get("target") == "/inputs/data/" + name
-        }
-        input_sources[name] = source in observed if observed else None
-    return {
-        "status": "compared" if expected and runtime else "unknown",
-        "launch_package_status": "explicit" if options.get("frozen_package") else "unknown",
-        "package": str(package) if package else None,
-        "package_source": "explicit" if options.get("frozen_package") else "referenced_inputs",
-        "note": "Referenced input packages do not establish the resume launcher source. "
-        "CPU allocation differences are reported, not silently waived. Credentials are not read.",
-        "runtime_differences": differences,
-        "runtime_fields_compared": [k for k in fields if k in expected and k in runtime],
-        "role_settings": settings,
-        "public_contract": contract,
-        "input_sources": input_sources,
-        "task": str(task_path) if task_path else None,
-        "source_patch_present": (package / "source.patch").is_file() if package else None,
-        "source_commit": (package / "source-commit.txt").read_text().strip()
-        if package and (package / "source-commit.txt").is_file()
-        else "unknown",
-    }
 
 
 def _expected_bash_command(command: str) -> bool:
@@ -255,7 +161,6 @@ def tool_outcome(event: dict, args: dict) -> str:
 def snapshot(
     run: Path,
     report: dict,
-    options: dict,
     private_paths: list[str],
     record_cache: dict,
 ) -> dict:
@@ -423,7 +328,6 @@ def snapshot(
             "role_directory_denominator": len(report["instances"]),
             "violations": violations,
         },
-        "configuration": configuration(run, options, mounts),
         "formal_worker_retries": sum(e["repair_rounds"] or 0 for e in accepted if e["number"] != 0),
     }
 
@@ -538,8 +442,7 @@ def markdown(report: dict) -> list[str]:
         "## Mechanical closeout",
         "",
         f"Formal worker retries: {report['formal_worker_retries']}.",
-        f"Configuration: {report['configuration']['status']}; "
-        f"private mounts: {report['private_mount_check']['status']}.",
+        f"Private mounts: {report['private_mount_check']['status']}.",
         "",
         "| Role | Tools / directories / launches / experiments | Errors | Expected non-zero | "
         "bash_jobs | Repeated queries / queries | Unused |",

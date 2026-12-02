@@ -315,12 +315,10 @@ def _segment(run_dir: Path, out_dir: Path, record_cache: dict) -> dict:
 def audit(
     run_dir: Path,
     out_dir: Path,
-    options: dict | None = None,
     *,
     private_paths: list[str] | None = None,
 ) -> dict:
     """Current-segment fields stay compatible; accounting adds continuation totals."""
-    options = options or {}
     segments = []
     for index, source in enumerate(mechanical.source_runs(run_dir.resolve())):
         destination = (
@@ -329,14 +327,7 @@ def audit(
         destination.mkdir(parents=True, exist_ok=True)
         record_cache = {}
         report = _segment(source, destination, record_cache)
-        segment_options = (
-            options
-            if source == run_dir.resolve()
-            else {k: v for k, v in options.items() if k != "frozen_package"}
-        )
-        report.update(
-            mechanical.snapshot(source, report, segment_options, private_paths or [], record_cache)
-        )
+        report.update(mechanical.snapshot(source, report, private_paths or [], record_cache))
         report.update(closeout.audit(source, report, record_cache))
         report["warnings"].extend(record_cache.get("_warnings", []))
         del record_cache

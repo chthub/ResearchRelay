@@ -80,7 +80,7 @@ def test_native_latency_failures_dedup_and_interrupt(tmp_path):
             {"type": "run_interrupt", "error": {"message": "Budget exhausted"}},
         ],
     )
-    report = audit(run, out, {"frozen_package": str(run)})
+    report = audit(run, out)
     latency = report["model_latency"]
     assert latency["roles"]["worker"] == {"n": 3, "mean": 16 / 3, "median": 4, "p90": 10, "max": 10}
     assert len(latency["unpaired_starts"]) == 1
@@ -139,7 +139,7 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     jsonl(agent / "logs/trajectory.jsonl", events)
     out = tmp_path / "out"
     out.mkdir()
-    report = audit(run, out, {"frozen_package": str(run)})
+    report = audit(run, out)
     (experiment,) = report["waiting"]["experiments"]
     polls = [
         (job["tool"], job["launch"], job["job_id"], job["status_calls"])
@@ -286,7 +286,7 @@ def test_unavailable_native_and_interruption_evidence(tmp_path):
     run, out = tmp_path / "run", tmp_path / "out"
     out.mkdir()
     put(run / "state.json", {"status": "interrupted", "pending_experiments": [{"number": 7}]})
-    report = audit(run, out, {"frozen_package": str(run)})
+    report = audit(run, out)
     assert report["timing_source"] == "unavailable" and not report["stages"]
     assert report["model_latency"]["status"] == "unavailable"
     assert report["anomalies"]["interrupt_status"] == "unavailable"
