@@ -146,9 +146,6 @@ class OrderedEvaluator:
         self.evaluated.append(label)
         return Evaluation(True, 1.0, label in self.passed)
 
-    def restore_evaluation(self, candidate: Path, evaluation: Evaluation) -> None:
-        self.trace.add("restore_evaluation", (candidate / "answer.txt").read_text())
-
     def deliver(self, candidate: Path, destination: Path) -> dict[str, Path]:
         self.trace.add("deliver", (candidate / "answer.txt").read_text())
         destination.mkdir()

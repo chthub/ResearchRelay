@@ -158,7 +158,6 @@ class EvaluatorRunner:
         self._registry = RuntimeRegistry()
         self._sequence = 0
         self._closed = False
-        self._valid: set[Path] = set()
         self._lock = threading.Lock()
         self.memory_poll: Callable[[], None] = lambda: None
         self._guard_roots: tuple[int, ...] = ()
@@ -332,8 +331,6 @@ class EvaluatorRunner:
         if self._closed:
             raise RelayError("Evaluator runner is closed")
         candidate = candidate.absolute()
-        with self._lock:
-            self._valid.discard(candidate)
         try:
             check_outputs(candidate, self.task.outputs)
             regular_files(candidate)
@@ -369,30 +366,12 @@ class EvaluatorRunner:
                 error_type=type(error).__name__,
             )
             raise RelayError(f"Invalid evaluator result at {result}: {error}") from error
-        if evaluation.valid:
-            with self._lock:
-                self._valid.add(candidate)
         return evaluation
-
-    def restore_evaluation(self, candidate: Path, evaluation: Evaluation) -> None:
-        """Restore host-verified evaluation state without executing the scorer.
-
-        The caller checks recorded fingerprints and declared files before reuse.
-        """
-        if self._closed:
-            raise RelayError("Evaluator runner is closed")
-        candidate = candidate.absolute()
-        with self._lock:
-            self._valid.discard(candidate)
-            if evaluation.valid:
-                self._valid.add(candidate)
 
     def deliver(self, candidate: Path, destination: Path) -> dict[str, Path]:
         if self._closed:
             raise RelayError("Evaluator runner is closed")
         candidate = candidate.absolute()
-        if candidate not in self._valid:
-            raise RelayError("Delivery requires a candidate with a valid evaluation")
         check_outputs(candidate, self.task.outputs)
         destination = destination.absolute()
         if destination.is_symlink():

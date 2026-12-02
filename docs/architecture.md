@@ -180,7 +180,7 @@ The scorer receives `/inputs/request/request.json` and writes `/work/result.json
 execute candidate code during development use `generate`; the trusted scorer reads artifacts
 without executing candidate code. Candidate and development generation trees may contain
 only regular files and directories. A symlink or special file anywhere in a candidate
-invalidates it before scoring, repair score reuse, or evaluation restoration on resume.
+invalidates it before scoring, repair score reuse, or fingerprint verification on resume.
 An evaluation is a JSON object
 `{valid, score, passed, metrics, feedback}` (`task.Evaluation`). An invalid candidate scores
 `null`. Failed development generation and evaluator terminations by the memory guard return

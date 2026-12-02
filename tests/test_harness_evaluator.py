@@ -65,27 +65,6 @@ def runner(task: Task, root: Path, *, seconds: float = 15) -> EvaluatorRunner:
     )
 
 
-def test_restore_evaluation_registers_valid_revokes_invalid_without_scoring(setup, tmp_path):
-    task, candidate, root = setup
-    task = dataclasses.replace(
-        task,
-        delivery_outputs=(),
-        evaluator=dataclasses.replace(task.evaluator, generate=None, finalize=None),
-    )
-    instance = runner(task, root)
-    try:
-        instance.restore_evaluation(candidate, Evaluation(True, 3.0, passed=False))
-        assert instance.deliver(candidate, tmp_path / "delivery") == {}
-        assert instance._sequence == 0 and not list(root.iterdir())
-        instance.restore_evaluation(candidate, Evaluation(False, None))
-        with pytest.raises(RelayError, match="valid evaluation"):
-            instance.deliver(candidate, tmp_path / "invalid-delivery")
-    finally:
-        instance.close()
-    with pytest.raises(RelayError, match="closed"):
-        instance.restore_evaluation(candidate, Evaluation(True, 3.0))
-
-
 @pytest.mark.integration
 @pytest.mark.parametrize("reuse_private", [False, True])
 def test_real_generate_score_deliver_private_isolation(
@@ -277,20 +256,6 @@ def test_background_children_closed_before_scoring(setup):
         instance.close()
 
 
-@pytest.mark.integration
-def test_invalid_latest_evaluation_revokes_delivery(setup, tmp_path: Path):
-    task, candidate, root = setup
-    instance = runner(task, root)
-    try:
-        assert instance.evaluate(candidate).valid
-        task.evaluator.parameters["valid"] = False
-        assert not instance.evaluate(candidate).valid
-        with pytest.raises(RelayError, match="valid evaluation"):
-            instance.deliver(candidate, tmp_path / "delivery")
-    finally:
-        instance.close()
-
-
 @pytest.mark.parametrize("name", ["../secret", "/absolute", "a/../b", "a//b", "a/./b"])
 def test_output_paths_reject_traversal(tmp_path: Path, name: str):
     with pytest.raises(RelayError, match="relative"):
@@ -351,11 +316,9 @@ def test_undeclared_nonregular_candidate_entry_is_invalid_before_generation(setu
         instance.close()
 
 
-def test_delivery_requires_valid_evaluation_and_runner_must_be_open(setup, tmp_path: Path):
+def test_evaluator_runner_must_be_open(setup, tmp_path: Path):
     task, candidate, root = setup
     instance = runner(task, root)
-    with pytest.raises(RelayError, match="valid evaluation"):
-        instance.deliver(candidate, tmp_path / "delivery")
     instance.close()
     with pytest.raises(RelayError, match="closed"):
         instance.evaluate(candidate)

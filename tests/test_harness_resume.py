@@ -111,7 +111,6 @@ def test_resume_retries_first_finish_review_without_planning_or_scoring(tmp_path
     ).run(resume=load_resume(source, task, config, limits))
     assert continuation["delivered"]
     assert not continued_agents.calls["planner"] and not continued_evaluator.evaluated
-    assert continued_evaluator.restored == [baseline]
     assert not (source / "delivery").exists()
 
 
@@ -687,31 +686,17 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
     original = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
     baseline_file = Path(first["baseline"]["candidate"]) / "answer.txt"
     baseline_before = baseline_file.read_bytes()
-    registered = []
-    restore = EvaluatorRunner.restore_evaluation
-
-    def capture_restore(self, candidate, evaluation):
-        registered.append(candidate)
-        restore(self, candidate, evaluation)
-
     def no_scoring(*args, **kwargs):
         pytest.fail("Resuming completed candidates must not call the scorer again")
 
-    monkeypatch.setattr(EvaluatorRunner, "restore_evaluation", capture_restore)
     monkeypatch.setattr(EvaluatorRunner, "evaluate", no_scoring)
     fail_planner = False
     args.out = tmp_path / "continued"
     args.resume_from = source
     result = cli.dispatch(args)
     trail = [json.loads(line) for line in (args.out / "events.jsonl").read_text().splitlines()]
-    candidate = (
-        Path(first["baseline"]["candidate"])
-        if selection == 0
-        else (args.out / "work/worker_reviewer2/output")
-    )
     corrections = [event for event in trail if event["type"] == "format_correction"]
     if fingerprint != "recorded":
-        assert candidate not in registered and len(registered) == 2
         assert result["status"] == "interrupted" and not result["delivered"]
         assert result["selection"] is None
         rejected = result["baseline"] if selection == 0 else result["history"][1]
@@ -725,7 +710,6 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
         assert reason in corrections[0]["issue"]
         assert "not deliverable" in corrections[0]["issue"]
     else:
-        assert candidate in registered and len(registered) == 3
         assert result["status"] == "completed" and result["delivered"]
         assert result["selection"]["number"] == selection and result["admitted"] == 2
         assert result["selection"]["evaluation"] == chosen["evaluation"]
