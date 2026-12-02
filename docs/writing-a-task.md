@@ -91,9 +91,8 @@ The scoring request names everything by sandbox path. For the toy task it looks 
 
 `generated` appears only in a scoring request that followed a generation, and
 `private_inputs` only in scoring requests. `phase` is `development` or `delivery`. None of
-these sandboxes has network access, model credentials or research tools. Development
-generation may produce only directories and regular files. Only finalization adds or
-replaces inputs using `delivery_inputs`. Without `finalize`, the harness copies the selected
+these sandboxes has network access, model credentials or research tools. Only finalization adds
+or replaces inputs using `delivery_inputs`. Without `finalize`, the harness copies the selected
 candidate's declared outputs into the delivery.
 
 Without `generate`, the scorer reads the worker's files directly. Use `generate` whenever
@@ -119,9 +118,9 @@ The scorer writes one JSON object:
   are summarized in role requests, with a path to the full file.
 - `feedback`: diagnostic text; defaults to an empty string.
 
-The repair fingerprint always includes declared outputs. For other files it excludes `*.pyc`,
-files under `__pycache__/`, and files matching `documentation_files`. Keep files read by
-generation or scoring outside these exclusions, or declare them in `outputs`.
+The repair fingerprint always includes declared outputs and symlink target text. For other
+files it excludes `*.pyc`, files under `__pycache__/`, and files matching `documentation_files`.
+Keep files read by generation or scoring outside these exclusions, or declare them in `outputs`.
 
 The harness does not rank candidates by `score` or stop when `passed` is true. The planner
 selects the delivery explicitly, and the finish reviewer decides `goal_met`. The dashboard's

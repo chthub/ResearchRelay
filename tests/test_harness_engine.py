@@ -478,23 +478,27 @@ def test_result_repair_overwrites_same_output_and_persists_only_latest_history(t
     )
 
 
-def test_repair_with_undeclared_symlink_cannot_reuse_a_score(tmp_path):
-    class RepairAddsLink(ScriptedAgents):
+@pytest.mark.parametrize("retarget", [False, True], ids=["add", "retarget"])
+def test_repair_rescores_when_symlink_changes(tmp_path, retarget):
+    class RepairLink(ScriptedAgents):
         def act(self, role, request, **kwargs):
             response = super().act(role, request, **kwargs)
-            if role == "worker" and request["attempt"] == 1:
-                output = kwargs["workspace"] / "output"
-                (output / "optional.txt").symlink_to("answer.txt")
+            if role == "worker":
+                link = kwargs["workspace"] / "output/optional.txt"
+                if request["attempt"] == 1:
+                    link.unlink(missing_ok=True)
+                    link.symlink_to("./answer.txt")
+                elif retarget:
+                    link.symlink_to("answer.txt")
             return response
 
-    result, agents, evaluator, _ = run(
-        tmp_path, agents=RepairAddsLink((42, 42), ("revise", "approve"))
+    result, _, evaluator, root = run(
+        tmp_path, agents=RepairLink((42, 42), ("revise", "approve"))
     )
-    repaired = result["history"][0]
-    assert not repaired["accepted"] and not repaired["evaluation"]["valid"]
-    assert "optional.txt" in repaired["evaluation"]["feedback"]
-    assert len(evaluator.evaluated) == 1
-    assert not agents.calls["finish_reviewer"]
+    assert result["history"][0]["accepted"]
+    assert evaluator.contents == [42, 42]
+    before, after = [item["latest"] for item in events(root) if item["phase"] == "reviewed"]
+    assert before["evaluation_fingerprint"] != after["evaluation_fingerprint"]
 
 
 @pytest.mark.parametrize(

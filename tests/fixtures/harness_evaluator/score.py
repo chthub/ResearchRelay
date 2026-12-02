@@ -24,8 +24,6 @@ if parameters.get("score_failure"):
     raise SystemExit(7)
 if parameters.get("bad_json"):
     destination.write_text("not json")
-elif parameters.get("symlink_result"):
-    destination.symlink_to("/inputs/private/truth")
 else:
     destination.write_text(
         json.dumps(

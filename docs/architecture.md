@@ -70,7 +70,8 @@ flowchart LR
    and the verdict is `approve`. A `revise` verdict reopens the worker session with the
    review, the evaluation path and a "repair in place, keep the hypothesis" instruction.
    `max_worker_retries` (default 1) bounds formal repairs. After a repair, the output files are
-   compared by relative path and SHA-256. Declared outputs always count; other files matching
+   compared by relative path and SHA-256. The fingerprint hashes file contents and symlink
+   targets as text. Declared outputs and symlinks always count; other files matching
    documentation or cache exclusions do not. An identical fingerprint reuses the earlier valid
    evaluation; a changed fingerprint triggers a fresh score. The reviewer
    resumes its own session and reviews only unresolved findings and changed code.
@@ -182,9 +183,7 @@ composed by a model.
 
 The scorer receives `/inputs/request/request.json` and writes `/work/result.json`. Tasks that
 execute candidate code during development use `generate`; the trusted scorer reads artifacts
-without executing candidate code. Candidate and development generation trees may contain
-only regular files and directories. A symlink or special file anywhere in a candidate
-invalidates it before scoring, repair score reuse, or fingerprint verification on resume.
+without executing candidate code. Declared outputs must resolve to files.
 An evaluation is a JSON object
 `{valid, score, passed, metrics, feedback}` (`task.Evaluation`). An invalid candidate scores
 `null`. Failed development generation and evaluator terminations by the memory guard return
