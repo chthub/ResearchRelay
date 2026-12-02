@@ -6,6 +6,13 @@ import json
 from pathlib import Path
 
 
+def response_path(role: str, workspace: str) -> str:
+    if role == "experiment_reviewer":
+        return "/pi/review.json"
+    filename = "worker-response.json" if role == "worker" else "response.json"
+    return f"{workspace}/{filename}"
+
+
 def request_records(path: Path) -> list[dict]:
     if not path.is_file():
         return []

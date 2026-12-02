@@ -172,13 +172,16 @@ in its own bubblewrap sandbox with fixed directories:
 | Shared path | Writable by |
 |---|---|
 | `/work/planner/` | planner |
-| `/work/worker_reviewerN/` | worker and experiment reviewer of experiment N |
+| `/work/worker_reviewerN/` | worker of experiment N |
 | `/work/finish_reviewer/` | finish reviewer |
 
-Everything else under `/work` is readable by every role, so reviewers can rerun a worker's
-checks and the planner can read any experiment's code. Each experiment directory holds
-`output/` (the candidate), `checks/` (scratch scripts and results), `evaluation.json` and
-`review.json`. Credentials and private truth are never under `/work`.
+Every role can read the shared `/work` tree. The experiment reviewer has read-only access
+to all of `/work` and inspects the candidate, checks and evaluation saved by the worker and
+host. It writes its response to `/pi/review.json` and can write scratch files in its private
+Pi profile (`HOME=/pi/home`). After validation, the host writes `review.json` in the
+experiment directory for the worker (`agents.PiAgents.act`, `engine.Harness._review`).
+The finish reviewer sees the selected candidate and staged delivery read-only.
+Credentials and private truth are never under `/work`.
 
 Host-to-role requests are an append-only JSON Lines file mounted read-only at
 `/materials/host/request.jsonl` (`harness/requests.py`). The first line carries the task and
@@ -189,7 +192,11 @@ stays in `agents/<role>/host/` and is never mounted.
 Session reuse keeps context without idle processes. The planner keeps one logical session.
 In batch mode its process closes while workers run. In rolling mode it can stay open
 between notifications. A worker question can reopen it from the same native Pi session
-on the worker's resources; questions and planning turns never run concurrently. Each experiment's worker and reviewer keep their own sessions across repair rounds.
+on the worker's resources; questions and planning turns never run concurrently. Each
+experiment's worker and reviewer keep their own sessions across repair rounds. Each mounts
+only its own directory from `sessions/worker_reviewerN-worker/` or
+`sessions/worker_reviewerN-reviewer/` at `/pi/shared-sessions`. Resume copies the sessions
+into the new run (`resume.Resume.copy_to`).
 A response with missing fields or files gets exactly one format correction in the same
 session, separate from formal repairs.
 

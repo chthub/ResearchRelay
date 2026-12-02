@@ -35,7 +35,7 @@ from .events import emit
 from .gpu import GPUJobs
 from .gpu_config import TOOLS as GPU_TOOLS
 from .pi_launch import install_pi_home_extras, pi_args, read_only_mounts
-from .requests import HOST_FIELDS, append_request
+from .requests import HOST_FIELDS, append_request, response_path
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
 from .task import RESPONSE_FIELDS as REQUIRED
 from .task import parse_experiments, selected_result, validate_implementation
@@ -276,8 +276,10 @@ class PiAgents:
     @property
     def available_model_calls(self) -> int:
         with self._lock:
-            return self.max_model_calls - self._model_calls - sum(
-                r.remaining for r in self._reservations
+            return (
+                self.max_model_calls
+                - self._model_calls
+                - sum(r.remaining for r in self._reservations)
             )
 
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None:
@@ -393,8 +395,10 @@ class PiAgents:
                         raise AgentError("Model-call budget exhausted for queued worker")
                     self._condition.wait(min(0.01, max(0, deadline - time.monotonic())))
             else:
-                if self._rolling or self._batch_count > 1 or any(
-                    r.active for r in self._reservations
+                if (
+                    self._rolling
+                    or self._batch_count > 1
+                    or any(r.active for r in self._reservations)
                 ):
                     raise AgentError("Serial roles require the worker batch barrier")
                 available = self.max_model_calls - self._model_calls
@@ -608,7 +612,8 @@ class PiAgents:
         except (RelayError, OSError) as error:
             reply["error"] = str(error)
         result = self._command(
-            session, {"type": "prompt", "message": "/__harness_gpu_reply " + json.dumps(reply)},
+            session,
+            {"type": "prompt", "message": "/__harness_gpu_reply " + json.dumps(reply)},
             deadline,
         )
         if (result or {}).get("data", {}).get("disposition") != "handled":
@@ -788,15 +793,19 @@ class PiAgents:
                 },
             },
         )
+        reviewer = role == "experiment_reviewer"
+        writable = home if reviewer else workspace
+        if reviewer:
+            (writable / "home").mkdir(parents=True, exist_ok=True)
         # Writes only this role's optional web/LSP home state.
         if config["web_search_config"] or config["lsp_dir"]:
             if not (private / "work").exists():
-                (private / "work").symlink_to(workspace, target_is_directory=True)
-            agent_home = workspace / "home/.pi/agent"
+                (private / "work").symlink_to(writable, target_is_directory=True)
+            agent_home = writable / "home/.pi/agent"
             if not agent_home.exists():
                 install_pi_home_extras(private, config)
             elif config["web_search_config"]:
-                # A resumed reviewer keeps its workspace and LSP state, but has a new Pi home.
+                # Restore Pi's copy when reopening a role with an existing agent home.
                 shutil.copyfile(agent_home / "web-search.json", home / "web-search.json")
         _json(
             host / "role.json",
@@ -836,7 +845,8 @@ class PiAgents:
             role_args = pi_args(config)
             # Keep raw conversations outside the shared research tree for every role.
             name = "reviewer" if role == "experiment_reviewer" else role
-            session_directory = self.root.parent / "sessions" / workspace.name
+            session_name = folder if role in {"worker", "experiment_reviewer"} else workspace.name
+            session_directory = self.root.parent / "sessions" / session_name
             session_directory.mkdir(parents=True, exist_ok=True)
             if not (home / "sessions").is_symlink():
                 (home / "sessions").symlink_to(
@@ -880,7 +890,7 @@ class PiAgents:
                 output_limit=128 * 1024 * 1024,
                 node=Path(shutil.which("node") or "/missing"),
                 node_modules=self.node_modules,
-                workspace_writable=True,
+                workspace_writable=not reviewer,
                 shared_workspace=workspace.parent,
                 pi_session_dir=session_directory,
                 cpus=1 if role == "planner" else len(reservation.cpus),
@@ -982,7 +992,9 @@ class PiAgents:
 
     def _token_refresh_event(self, account: str, success: bool) -> None:
         emit(
-            self.root.parent, "provider_token_refresh", account=account,
+            self.root.parent,
+            "provider_token_refresh",
+            account=account,
             result="success" if success else "failed",
         )
 
@@ -1023,10 +1035,14 @@ class PiAgents:
                     if self._quota_until.get(candidate, 0) > now:
                         continue
                     if covers(
-                        candidate, deadline, self.config | {
+                        candidate,
+                        deadline,
+                        self.config
+                        | {
                             "runtime_env": str(self.runtime_env),
                             "node_modules": str(self.node_modules),
-                        }, self._token_refresh_event,
+                        },
+                        self._token_refresh_event,
                     ):
                         ready.append(candidate)
                     else:
@@ -1208,18 +1224,16 @@ class PiAgents:
             if workspace.is_symlink():
                 raise AgentError("Role workspace must not be a symlink")
             inside = "/work/" + workspace.name
-            response_name = {
-                "worker": "worker-response.json",
-                "experiment_reviewer": "review.json",
-            }.get(role, "response.json")
+            inside_response = response_path(role, inside)
             request = {
                 **request,
                 "workspace": inside,
                 "output_directory": inside + "/output",
-                "response_path": inside + "/" + response_name,
+                "response_path": inside_response,
             }
-            response = workspace / response_name
-            response.unlink(missing_ok=True)
+            response = workspace / Path(inside_response).name
+            if role != "experiment_reviewer":
+                response.unlink(missing_ok=True)
             if role == "worker":
                 (workspace / "output").mkdir(exist_ok=True)
             mounts = self._mounts(inputs, materials)
@@ -1228,7 +1242,9 @@ class PiAgents:
             signature = (str(workspace), tuple((str(m.source), m.target) for m in mounts))
             resume_worker = (
                 role == "worker"
-                and (self.root.parent / "sessions" / workspace.name / "worker.jsonl").is_file()
+                and (
+                    self.root.parent / "sessions" / f"{workspace.name}-worker" / "worker.jsonl"
+                ).is_file()
             )
             session = self._planner if role == "planner" else None
             account_restart = (
@@ -1265,6 +1281,9 @@ class PiAgents:
                 session.reservation = reservation
             session.on_question = on_question
             try:
+                if role == "experiment_reviewer":
+                    response = session.private / "pi-home" / response.name
+                    response.unlink(missing_ok=True)
                 if role == "planner":
                     request.setdefault("mode", "plan")
                 delta, line = append_request(
@@ -1298,12 +1317,14 @@ class PiAgents:
                     else f"You are the {role}. Perform only this role, not the other roles "
                     "described in the task. "
                 )
+                writable = inside_response.rsplit("/", 1)[0]
+                readonly = "All" if role == "experiment_reviewer" else "Other"
                 message = (
                     opening + "Read the last line of /materials/host/request.jsonl "
                     "and carry out your assignment. "
                     "Follow task.instructions and task.role_instruction for your role. "
-                    f"Your writable directory is {request['workspace']}; "
-                    "other /work folders are read-only. "
+                    f"Your writable directory is {writable}. "
+                    f"{readonly} /work directories are read-only. "
                     f"Write the final JSON object to {request['response_path']}. "
                     "Required response fields: " + json.dumps(required)
                 )
@@ -1351,7 +1372,7 @@ class PiAgents:
                 if role == "experiment_reviewer":
                     message = (
                         "RESULT REVIEW ONLY, after worker execution and evaluation. "
-                        "Inspect request.current_candidate in the shared worker/reviewer folder. "
+                        "Inspect request.current_candidate in the read-only experiment directory. "
                         + message
                     )
                     if request.get("incremental"):
@@ -1593,7 +1614,11 @@ class PiAgents:
                             issue=str(error),
                         )
                         planning = role == "planner" and request.get("mode") != "answer_question"
-                        outputs = ". " if planning else " and complete any missing task outputs. "
+                        outputs = (
+                            ". "
+                            if planning or role == "experiment_reviewer"
+                            else " and complete any missing task outputs. "
+                        )
                         boundary = (
                             "You may submit experiments in your corrected planning response."
                             if planning

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from ..common import RelayError
 from .evaluator import _ExecutionFailure, check_outputs, extract_python_traceback
 from .events import emit, span
+from .requests import response_path
 from .task import (
     RESPONSE_FIELDS,
     Evaluation,
@@ -261,16 +262,12 @@ class Harness:
                     request["evaluation"], request.get("evaluation_path")
                 )
             public_workspace = self._shared_path(workspace)
-            response_name = {
-                "worker": "worker-response.json",
-                "experiment_reviewer": "review.json",
-            }.get(role, "response.json")
             request = {
                 "task": self.task.public_view(role),
                 **request,
                 "workspace": public_workspace,
                 "output_directory": public_workspace + "/output",
-                "response_path": public_workspace + "/" + response_name,
+                "response_path": response_path(role, public_workspace),
             }
             if "execution_contract" in request["task"]:
                 request["task"]["execution_contract"]["output_directory"] = request[

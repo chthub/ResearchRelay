@@ -83,6 +83,17 @@ class Resume:
             source = self.source / name
             if source.exists():
                 shutil.copytree(source, destination / name, symlinks=True, ignore=ignore)
+        sessions = destination / "sessions"
+        # Split native Pi files from older runs without mounting their shared directory.
+        for pair in sessions.glob("worker_reviewer*"):
+            if not pair.is_dir() or not pair.name.removeprefix("worker_reviewer").isdigit():
+                continue
+            for path in [pair / "worker.jsonl", *pair.glob("*_reviewer.jsonl")]:
+                if path.is_file() and not path.is_symlink():
+                    role = "worker" if path.name == "worker.jsonl" else "reviewer"
+                    private = sessions / f"{pair.name}-{role}"
+                    private.mkdir(exist_ok=True)
+                    path.rename(private / path.name)
         # Carry request context with continued conversations, never copy credentials/logs.
         for request in (self.source / "agents").glob("*/host/request.jsonl"):
             if request.parents[1].name in {name + "-worker" for name in skipped}:
@@ -91,7 +102,7 @@ class Resume:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(request, target)
         for number, session in self.continue_workers.items():
-            target = destination / "sessions" / f"worker_reviewer{number}" / "worker.jsonl"
+            target = sessions / f"worker_reviewer{number}-worker" / "worker.jsonl"
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(session, target)
         # Only host paths in completed candidate records change. Scores, reviews,
@@ -110,6 +121,8 @@ class Resume:
 def _worker_session(request: Path) -> Path | None:
     """Discover a parseable native session without opening or repairing the source."""
     for path in sorted((request.parents[1] / "pi-home/sessions").rglob("*.jsonl"), reverse=True):
+        if path.name.endswith("_reviewer.jsonl"):  # Old pair directories held both roles.
+            continue
         try:
             entries = []
             for line in path.read_text().split("\n"):

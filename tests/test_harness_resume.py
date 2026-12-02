@@ -297,7 +297,7 @@ def test_incomplete_worker_keeps_pair_and_native_session(tmp_path, tail):
     resume.copy_to(destination)
     assert (destination / "work/worker_reviewer1/unfinished.txt").read_text() == "work in progress"
     assert (
-        destination / "sessions/worker_reviewer1/worker.jsonl"
+        destination / "sessions/worker_reviewer1-worker/worker.jsonl"
     ).read_bytes() == session.read_bytes()
     assert original == {
         p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()
@@ -317,7 +317,7 @@ def test_unparseable_worker_session_falls_back_to_empty_restart(tmp_path, conten
     destination.mkdir()
     resume.copy_to(destination)
     assert not (destination / "work/worker_reviewer1").exists()
-    assert not (destination / "sessions/worker_reviewer1/worker.jsonl").exists()
+    assert not (destination / "sessions/worker_reviewer1-worker/worker.jsonl").exists()
 
 
 @pytest.mark.parametrize(
