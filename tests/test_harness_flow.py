@@ -6,7 +6,6 @@ import os
 import shutil
 import signal
 import sys
-import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -105,7 +104,7 @@ def prepare(
                 assert previous.receipt is not None and previous.process.poll() is not None
         handle = launch(self, action, context)
         handles.append(handle)
-        launches.append((context, handle, time.time() * 1000, os.sched_getaffinity(0)))
+        launches.append((context, handle, os.sched_getaffinity(0)))
         return handle
 
     monkeypatch.setattr(agents, "provider_runtime", provider)
@@ -335,7 +334,7 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
 @pytest.mark.parametrize("questions", [False, True], ids=["repair", "worker-questions"])
 def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeypatch, questions):
     calls = 11 if questions else 9
-    result, out, events, observations, launches, released, _ = prepare(
+    result, out, events, _, launches, released, _ = prepare(
         tmp_path,
         monkeypatch,
         instructions="parallel batch." + (" Ask the planner." if questions else ""),
@@ -352,10 +351,18 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
         for p in (out / "work").glob("worker_reviewer*/worker_intervals.jsonl")
         for line in p.read_text().splitlines()
     ]
-    first = {item["number"]: item for item in intervals if item["attempt"] == 0}
-    assert first[1]["start"] < first[2]["end"] and first[2]["start"] < first[1]["end"]
+    # The fake workers synchronize via files, so their millisecond timestamps can tie.
+    order = {
+        (event["type"], event["experiment"]): i
+        for i, event in enumerate(events)
+        if event.get("attempt") == 0
+        and event["type"] in {"worker_start", "worker_end", "review_end"}
+    }
+    assert max(order["worker_start", n] for n in (1, 2)) < min(
+        order["worker_end", n] for n in (1, 2)
+    )
     cpu_sets = {}
-    for context, _, _, cpus in launches:
+    for context, _, cpus in launches:
         if context.rpc and context.principal.role in ("worker", "experiment_reviewer"):
             cpu_sets.setdefault(context.workspace.name, cpus)
             assert cpu_sets[context.workspace.name] == cpus
@@ -363,10 +370,7 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
             assert set(json.loads((context.workspace / "observed_cpus.json").read_text())) == cpus
     assert cpu_sets["worker_reviewer1"].isdisjoint(cpu_sets["worker_reviewer2"])
     if not questions:
-        first_review = next(
-            t for c, _, t, _ in launches if c.principal.role == "experiment_reviewer"
-        )
-        assert first_review < first[2]["end"]  # No batch barrier before scoring/review.
+        assert order["review_end", 1] < order["worker_end", 2]  # No batch review barrier.
         assert len(intervals) == 3
         assert result["history"][0]["attempt"] == 1
         return
@@ -401,7 +405,8 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
         for t in traces
         if t["stage"] == "tool_execution_end" and t["call_id"] == first_q["call_id"]
     )
-    assert first_end < starts[1]["at"] < first[starts[0]["experiment"]]["end"]
+    first_workers = {item["number"]: item for item in intervals if item["attempt"] == 0}
+    assert first_end < starts[1]["at"] < first_workers[starts[0]["experiment"]]["end"]
     assert len([e for e in events if e["phase"] == "worker_question"]) == 2
     assert len([e for e in events if e["phase"] == "worker_answer"]) == 2
     rows = request_records(out / "agents/planner/host/request.jsonl")
