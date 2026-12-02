@@ -266,8 +266,8 @@ installation and global configuration untouched.
 - **Sandbox** (`agentbox.py`, `role_runtime.py`): bubblewrap with new user, PID, IPC, UTS and
   network namespaces and `--die-with-parent`; inputs are bind-mounted read-only. Each handle
   owns one PID namespace and its shutdown, and records the exit status and reason when its
-  process tree is gone. `agents/<role-folder>/host/launches/<number>.json` records each launch's
-  bind arguments and CPU set. `host/paths.json` also keeps the latest launch for existing readers.
+  process tree is gone. `agents/<role-folder>/host/paths.json` records the latest launch's
+  sandbox mounts and CPU set.
 - **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`): a role sandbox has no route of
   its own. A host-side model relay on a Unix socket forwards requests to fixed endpoints:
   HTTPS for Codex, DeepSeek and Anthropic, and HTTP on host loopback for local GLM. Tools
@@ -338,7 +338,7 @@ installation and global configuration untouched.
   A continuation that fails to restore its checkpoint does not write a new `result.json`.
   A candidate without a matching evaluation fingerprint cannot be selected. An unfinished
   worker's response is reused only if the response and declared outputs are valid.
-  Otherwise the worker continues its native session if usable, or restarts with an empty
+  Otherwise the worker continues from a nonempty native session file, or restarts with an empty
   workspace. Resumed roles get an interruption message before their normal pending notification. Batch mode uses the saved planner notification count; rolling mode
   keeps queued work and acknowledged experiment IDs. Time extensions are recorded
   cumulatively in `state.json`.

@@ -996,11 +996,6 @@ def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remo
             assert reads[f"{inside}/lsp/lsp.lock.json"] == reads[f"{inside}/lsp/bin/server"] == role
         runner.begin_worker_batch(1)  # Force the next planner turn to reopen Pi too.
     assert len(released) == 2 * len(workspaces)
-    host = runner.root / "worker_reviewer1-worker/host"
-    first = json.loads((host / "launches/1.json").read_text())
-    second = json.loads((host / "launches/2.json").read_text())
-    assert first["instance_id"] != second["instance_id"]
-    assert json.loads((host / "paths.json").read_text()) == second
 
 
 @pytest.mark.parametrize("fake", ["planner_stop_only_once", "planner_empty_once"])

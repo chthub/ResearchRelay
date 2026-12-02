@@ -520,12 +520,6 @@ def test_rolling_resume_keeps_out_of_order_results_and_pending_experiments(tmp_p
                 second_turn_answered.set()
             return response
 
-        def _work(self, label, request, workspace, deadline):
-            path = (workspace.parents[1] / "agents" / f"{workspace.name}-worker/host/request.jsonl")
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps({"number": request["number"]}) + "\n")
-            return super()._work(label, request, workspace, deadline)
-
     labels = list("ABCDEF")
     agents = InterruptingAgents([proposal(*labels), proposal()], labels, trace)
     source = harness(

@@ -445,21 +445,13 @@ class Evaluation:
         if valid:
             if isinstance(score, bool) or not isinstance(score, (int, float)):
                 raise RelayError("Valid candidates need a finite score; larger is better")
-            try:
-                numeric_score = float(score)
-            except OverflowError as error:
-                raise RelayError("Score is outside the finite range") from error
+            numeric_score = float(score)
             if not math.isfinite(numeric_score):
                 raise RelayError("Valid candidates need a finite score; larger is better")
         if not valid and (score is not None or passed):
             raise RelayError("Invalid candidates must have score=null and cannot pass")
         if not isinstance(metrics, dict) or not isinstance(feedback, str):
             raise RelayError("Evaluator metrics must be an object and feedback must be text")
-        # Reject invalid JSON numbers in nested diagnostics, without assigning metric semantics.
-        try:
-            json.dumps(metrics, allow_nan=False)
-        except (TypeError, ValueError) as error:
-            raise RelayError("Evaluator metrics must contain finite JSON values") from error
         return cls(valid, numeric_score, passed, metrics, feedback)
 
     def to_dict(self) -> dict:

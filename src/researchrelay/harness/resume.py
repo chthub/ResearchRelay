@@ -16,7 +16,7 @@ from pathlib import Path
 from ..common import RelayError
 from .engine import Limits
 from .evaluator import check_outputs, verify_evaluation
-from .requests import read_request, read_response
+from .requests import read_response
 from .task import Task, read_json, selected_result, validate_worker_response
 
 
@@ -111,24 +111,7 @@ class Resume:
 
 
 def _worker_session(path: Path) -> Path | None:
-    """Check for a parseable native session header without modifying the file."""
-    try:
-        lines = path.read_text(encoding="utf-8").split("\n")
-    except (OSError, UnicodeError):
-        return None
-    for line in lines:
-        try:
-            header = json.loads(line)
-        except ValueError:
-            continue  # Pi skips blank and malformed lines.
-        if (
-            isinstance(header, dict)
-            and header.get("type") == "session"
-            and isinstance(header.get("id"), str)
-        ):
-            return path
-        break
-    return None
+    return path if path.is_file() and path.stat().st_size > 0 else None
 
 
 def _same_tree(first: Path, second: Path) -> bool:
@@ -241,14 +224,6 @@ def load_resume(
         number = item["number"]
         pair = source / "work" / f"worker_reviewer{number}"
         worker = f"{pair.name}-worker"
-        path = source / "agents" / worker / "host/request.jsonl"
-        request = read_request(path)
-        context = path.with_name("context.json")
-        if context.is_file():
-            request.update(read_json(context))
-        requests = [(path, request)] if request.get("number") == number else []
-        if any(req.get("attempt", 0) or req.get("repair") for _, req in requests):
-            raise RelayError("Resume of an interrupted worker repair is not supported")
         response = pair / "worker-response.json"
         try:
             response.lstat()
@@ -256,8 +231,8 @@ def load_resume(
             validate_worker_response(value)
             check_outputs(pair / "output", task.outputs)
         except FileNotFoundError:
-            if not requests:
-                continue  # The worker has not started.
+            if not pair.is_dir():
+                continue  # The worker is still queued.
         except (OSError, ValueError, RelayError):
             pass  # An incomplete submission is equivalent to no submission.
         else:

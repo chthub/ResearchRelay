@@ -753,7 +753,7 @@ class PiAgents:
         )
         private = self.root / folder
         private.mkdir(mode=0o700, exist_ok=True)
-        for name in ("logs", "host", "host/launches"):
+        for name in ("logs", "host"):
             (private / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         (private / "pi-home").mkdir(mode=0o700, exist_ok=True)
         with self._lock:
@@ -975,7 +975,6 @@ class PiAgents:
                         "paths": _mount_paths([str(a) for a in argv]),
                         "resources": sandbox_resources,
                     }
-                    _json(host / "launches" / f"{launch_number}.json", evidence)
                     _json(host / "paths.json", evidence)
             return session
         except BaseException:

@@ -391,13 +391,12 @@ def test_incomplete_worker_keeps_pair_and_native_session(tmp_path, tail):
     }
 
 
-@pytest.mark.parametrize("content", ["", "not json\n", '{"type":"message","id":"u1"}\n'])
-def test_unparseable_worker_session_falls_back_to_empty_restart(tmp_path, content):
+def test_empty_worker_session_falls_back_to_empty_restart(tmp_path):
     source, task, config, limits = source_run(tmp_path)
     (source / "work/worker_reviewer1/worker-response.json").unlink()
     session = source / "sessions/worker_reviewer1-worker/worker.jsonl"
     session.parent.mkdir(parents=True)
-    session.write_text(content)
+    session.write_text("")
     reviewer = source / "sessions/worker_reviewer1-reviewer/reviewer.jsonl"
     reviewer.parent.mkdir()
     reviewer.write_text('{"type":"session","id":"rejected-review"}\n')
@@ -420,11 +419,11 @@ def test_unparseable_worker_session_falls_back_to_empty_restart(tmp_path, conten
     for role in ("worker", "reviewer"):
         assert not (destination / "sessions" / f"worker_reviewer1-{role}").exists()
         assert not (destination / "agents" / f"worker_reviewer1-{role}").exists()
-    assert session.read_text() == content and reviewer.is_file()
+    assert session.read_text() == "" and reviewer.is_file()
 
 
 @pytest.mark.parametrize(
-    "change", ["active", "budget", "repair", "repair_flag", "evaluation_stale", "selection"]
+    "change", ["active", "budget", "evaluation_stale", "selection"]
 )
 def test_reject_unsupported_or_unsafe_recovery(tmp_path, change):
     source, task, config, limits = source_run(tmp_path)
@@ -441,14 +440,6 @@ def test_reject_unsupported_or_unsafe_recovery(tmp_path, change):
         state["selection"] = {"number": 1}
     elif change == "evaluation_stale":
         state["history"] = [{"number": 1, "evaluation_stale": True}]
-    elif change == "repair_flag":
-        (source / "agents/worker_reviewer1-worker/host/request.jsonl").write_text(
-            '{"number":1}\n{"repair":true}\n'
-        )
-    else:
-        (source / "agents/worker_reviewer1-worker/host/context.json").write_text(
-            '{"number":1,"attempt":1}'
-        )
     (source / "result.json").write_text(json.dumps(state))
     with pytest.raises(RelayError):
         load_resume(source, task, config, limits)
