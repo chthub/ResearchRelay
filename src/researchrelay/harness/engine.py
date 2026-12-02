@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 import time
 from collections.abc import Callable
@@ -37,8 +36,6 @@ from .task import (
     write_json,
     write_text,
 )
-
-SNAPSHOT_LIMIT = 1024 * 1024  # Per-file cap for files kept before a repair.
 
 
 class Agents(Protocol):
@@ -131,36 +128,6 @@ class Harness:
         self.notified_experiments: set[int] = set()
         self.deferred_stop = False
 
-    def _snapshot(self, number: int, attempt: int, workspace: Path, repair: dict | None) -> None:
-        """Keep the small records a repair overwrites; check data stays in the workspace."""
-        target = self.directory / f"experiments/{number:03d}/attempt-{attempt}/snapshot"
-        target.mkdir(parents=True, exist_ok=True)
-        for name in ("task.md", "evaluation.json", "worker-response.json"):
-            path = workspace / name
-            if not path.is_symlink() and path.is_file():
-                shutil.copyfile(path, target / name)
-        if repair is not None:
-            write_json(target / "review.json", repair)
-        output = workspace / "output"
-        for path in output.rglob("*") if not output.is_symlink() else ():
-            if path.is_file() and not path.is_symlink() and path.stat().st_size <= SNAPSHOT_LIMIT:
-                destination = target / "output" / path.relative_to(output)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, destination)
-
-    def _browse(self, number: int, name: str, target: Path, *, attempt: int | None = None) -> None:
-        directory = self.directory / "experiments" / f"{number:03d}"
-        if attempt is not None:
-            directory /= f"attempt-{attempt}"
-        directory.mkdir(parents=True, exist_ok=True)
-        link = directory / name
-        relative = os.path.relpath(target.absolute(), directory.absolute())
-        if link.is_symlink():
-            if os.readlink(link) == relative:
-                return
-            link.unlink()
-        link.symlink_to(relative)
-
     def _record(self, phase: str, **fields) -> None:
         with self.lock:
             self.state.update(
@@ -243,19 +210,6 @@ class Harness:
             )
             workspace = workspace or self.directory / "work" / name
             workspace.mkdir(parents=True, exist_ok=True)
-            if role == "planner":
-                entrance = self.directory / "experiments" / "planner"
-                entrance.parent.mkdir(exist_ok=True)
-                if not entrance.is_symlink():
-                    entrance.symlink_to(
-                        os.path.relpath(workspace.absolute(), entrance.parent.absolute())
-                    )
-            if role == "finish_reviewer":
-                self._browse(
-                    request["selection"]["number"],
-                    f"finish-review-{request.get('repair_round', 0)}",
-                    workspace,
-                )
             request = dict(request)
             if "history" in request:
                 request["history"] = [self._role_result(item) for item in request["history"]]
@@ -360,8 +314,6 @@ class Harness:
             self._attempts[number] = attempt + 1
         workspace = self.directory / "work" / f"worker_reviewer{number}"
         workspace.mkdir(parents=True, exist_ok=True)
-        if previous is not None and attempt > 0:
-            self._snapshot(number, attempt - 1, workspace, repair)
         output = workspace / "output"
         write_text(workspace / "task.md", instruction + "\n")
         if repair is not None:
@@ -430,7 +382,6 @@ class Harness:
             },
             workspace=workspace,
         )
-        self._browse(number, "worker", workspace, attempt=attempt)
         return _Worker(
             number,
             instruction,
@@ -516,7 +467,6 @@ class Harness:
     ) -> dict:
         validate_worker_response(response)
         candidate = job.workspace / "output"
-        self._browse(job.number, "candidate", candidate, attempt=job.attempt)
         try:
             candidate.mkdir(exist_ok=True)
             fingerprint = evaluation_fingerprint(self.task, candidate)
@@ -544,8 +494,6 @@ class Harness:
         evaluation_file = job.workspace / "evaluation.json"
         evaluation_path = self._shared_path(evaluation_file)
         write_json(evaluation_file, evaluation)
-        self._browse(job.number, "evaluation.json", evaluation_file, attempt=job.attempt)
-        self._browse(job.number, "reviewer", job.workspace, attempt=job.attempt)
         review = self._review(
             "result",
             {
@@ -882,7 +830,6 @@ class Harness:
                     "goal_met", self.selection["evaluation"]["passed"]
                 )
                 staged.rename(self.directory / "delivery")
-                self._browse(self.selection["number"], "delivery", self.directory / "delivery")
                 self._record("delivered", delivery="delivery", finish_review=review)
                 return True
             if round_number:

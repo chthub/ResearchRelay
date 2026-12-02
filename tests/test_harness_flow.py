@@ -538,13 +538,14 @@ def test_guard_killed_evaluation_repairs_and_run_continues(
         return handle
 
     monkeypatch.setattr(RuntimeRegistry, "launch", interrupt)
-    result, out, events, _, _, _, _ = prepare(tmp_path, monkeypatch, generated=True)
+    result, _, events, _, _, _, _ = prepare(tmp_path, monkeypatch, generated=True)
     assert len(killed) == 1
     assert result["status"] == "completed" and result["delivered"], result
     assert result["history"][0]["evaluation"]["valid"]
     evaluations = [
-        json.loads(p.read_text())
-        for p in out.glob("experiments/001/attempt-*/snapshot/evaluation.json")
+        event["latest"]["evaluation"]
+        for event in events
+        if event["type"] == "phase_snapshot" and event["phase"] == "reviewed"
     ]
     assert any(not e["valid"] and "memory protection" in e["feedback"] for e in evaluations)
     rows = [e for e in events if e["type"] == "memory_guard"]

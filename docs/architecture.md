@@ -451,7 +451,6 @@ groups, and every requested path must match. Review the file for sensitive conte
 | `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
 | `evaluation-contract.json` | host-only evaluator settings, evaluator file digest, input paths, and baseline presence required for resume |
 | `work/` | the shared research tree above |
-| `experiments/NNN/attempt-K/` | per-attempt links to task, evaluation, review; `snapshot/` copy before each formal repair |
 | `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |
 | `gpu-jobs/<job-id>/` | optional host-only GPU launch spec and record; job logs and a reviewer copy inside the experiment directory |
 | `agents/<role>/` | per-role Pi home, logs, host bookkeeping, mount snapshot |
