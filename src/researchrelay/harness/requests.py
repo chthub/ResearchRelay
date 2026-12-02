@@ -41,15 +41,6 @@ def read_request(path: Path) -> dict:
     return current
 
 
-def role_request_path(base: Path) -> Path:
-    """Locate saved request evidence for the dashboard, including earlier layouts."""
-    for name in ("host/request.jsonl", "host/request.json", "evidence/request.json"):
-        path = base / name
-        if path.is_file():
-            return path
-    return base / "host/request.jsonl"
-
-
 # The experiment allowance is planning information for the planner, not host bookkeeping.
 HOST_FIELDS = {
     "history",

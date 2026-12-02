@@ -9,11 +9,10 @@ from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
-from researchrelay.harness.requests import role_request_path
-
+from ...harness.pi_launch import role_config
 from . import gpu
 from .paths import role_paths
-from .records import read_json, timing
+from .records import read_json, records, role_request, role_request_path, timing
 from .sessions import open_session
 
 ENDED_STATUS = {"completed", "failed", "interrupted", "incomplete"}
@@ -33,22 +32,6 @@ def stamp(path: Path) -> float:
         return path.stat().st_mtime
     except OSError:
         return 0
-
-
-def events(path: Path) -> list[dict]:
-    out = []
-    try:
-        with path.open() as stream:
-            for line in stream:
-                try:
-                    value = json.loads(line)
-                except ValueError:  # a live writer may not have finished its last line
-                    continue
-                if isinstance(value, dict):
-                    out.append(value)
-    except OSError:
-        pass
-    return out
 
 
 def runtime_config(run) -> dict:
@@ -102,10 +85,7 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
         )
         config["roles"] = {}
         for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
-            overrides = runtime.get("roles", {}).get(role, {})
-            effective = {**runtime, **overrides}
-            if "models" in overrides and "snapshot" not in overrides:
-                effective.pop("snapshot", None)
+            effective = role_config(runtime, role)
             snapshot = effective.get("snapshot", effective.get("models"))
             if isinstance(snapshot, str):
                 snapshot = read_json(Path(snapshot).expanduser())
@@ -119,26 +99,6 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
                 "context_window": model.get("contextWindow"),
             }
     return config
-
-
-def role_request(base: Path, path: Path | None = None, cache: dict | None = None) -> dict:
-    path = path or role_request_path(base)
-    if path.suffix != ".jsonl":
-        return read_json(path)
-    try:
-        stat = path.stat()
-    except OSError:
-        return read_json(base / "host/context.json")
-    key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-    cached = cache.get(path) if cache is not None else None
-    if not cached or cached[0] != key:
-        current = {}
-        for record in events(path):
-            current.update(record)
-        cached = (key, current)
-        if cache is not None:
-            cache[path] = cached
-    return {**cached[1], **read_json(base / "host/context.json")}
 
 
 def continuation_source(path: Path) -> Path | None:
@@ -252,7 +212,7 @@ def _session_files(
         request = role_request(base)
     if not files and request.get("scope") == "result":
         number = candidate_number(str(request.get("evaluation_path", "")))
-        for event in events(root / "events.jsonl"):
+        for _, event in records(root / "events.jsonl"):
             candidate = str(event.get("candidate", ""))
             if number is not None and candidate_number(candidate) == number:
                 match = re.match(r"\d+-(.+-worker)$", Path(candidate).name)
