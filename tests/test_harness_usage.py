@@ -5,7 +5,7 @@ import json
 import pytest
 
 from researchrelay.dashboard.model.records import usage_records, usage_report
-from researchrelay.harness.plugins.generic import audit
+from researchrelay.harness.builtin_audit import audit
 from researchrelay.harness.runfiles import UsageCollector
 
 

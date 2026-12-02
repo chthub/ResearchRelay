@@ -76,7 +76,7 @@ baseline and whether the reviewer found its claimed contribution supported</summ
 | **Built to run unattended** — quota-aware account rotation, token refresh, resume from closed checkpoints | 18–36 h runs on consumer subscriptions | `src/researchrelay/harness/agents.py`, `src/researchrelay/providers/` |
 | **Task-agnostic core** — a task is inputs + evaluator + role instructions | Same engine ran three different biology tasks; a toy task is included | `examples/toy`, `examples/vec` |
 | **Sandboxed and auditable** — bubblewrap isolation, host-only Codex, DeepSeek and Anthropic credentials, logged network traffic, redacted evidence export | Results can be verified by a third party | `src/researchrelay/agentbox.py`, `modelrelay.py`, `netproxy.py`, `evidence.py` |
-| **Cost accounting** — tokens and API-equivalent cost per role, experiment and model | You know what each idea cost | `pi-extensions/`, `src/researchrelay/harness/plugins/generic.py` |
+| **Cost accounting** — tokens and API-equivalent cost per role, experiment and model | You know what each idea cost | `pi-extensions/`, `src/researchrelay/harness/builtin_audit.py` |
 
 ## How it compares
 

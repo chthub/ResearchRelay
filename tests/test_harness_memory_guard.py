@@ -13,8 +13,8 @@ import pytest
 
 from researchrelay import agentbox, memguard
 from researchrelay.harness.agents import PiAgents
+from researchrelay.harness.builtin_audit import audit
 from researchrelay.harness.evaluator import EvaluatorRunner, _MemoryExecution
-from researchrelay.harness.plugins.generic import audit
 
 PI = ["/opt/node/bin/node", agentbox.PI_CLI, "--mode", "rpc"]
 

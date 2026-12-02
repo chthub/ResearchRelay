@@ -213,47 +213,76 @@ def tool_outcome(event: dict, args: dict) -> str:
     return "error" if event.get("isError") else "success"
 
 
+def trajectory_calls(
+    agent: Path,
+    role: str,
+    request: dict,
+    *,
+    observe: Callable[[int, dict], None] | None = None,
+    warnings: list[dict] | None = None,
+) -> list[tuple[dict, int | None]]:
+    """Pair each tool start and end once, scoped to one launch of a role instance."""
+    path = agent / "logs/trajectory.jsonl"
+    base = {
+        "role": role,
+        "instance": agent.name,
+        "experiment": request.get("number"),
+        "cwd": request.get("workspace"),
+        "response_path": request.get("response_path"),
+        "file": str(path),
+    }
+    launch = None
+    calls: dict[tuple, tuple[dict, int | None]] = {}
+    for line, event in read_jsonl(path, strict=True, warnings=warnings):
+        if observe is not None:
+            observe(line, event)
+        kind = event.get("type")
+        if kind == "role_launch":
+            launch = event.get("instance_id")
+        if kind not in {"tool_execution_start", "tool_execution_end"}:
+            continue
+        key = (launch, event.get("toolCallId"))
+        start = kind == "tool_execution_start"
+        call, end_line = calls.setdefault(
+            key,
+            (
+                {
+                    **base,
+                    "line": line if start else None,
+                    "launch": launch,
+                    "tool": event.get("toolName", "unknown"),
+                    "arguments": event.get("args", {}) if start else {},
+                    "duration_seconds": None,
+                },
+                None,
+            ),
+        )
+        if start or end_line is not None:
+            continue
+        outcome = tool_outcome(event, call["arguments"])
+        duration = event.get("durationMs")
+        call.update(
+            duration_seconds=duration / 1000 if duration is not None else None,
+            is_error=outcome == "error",
+            expected_nonzero=outcome == "expected_nonzero",
+        )
+        if call["tool"] == "bash" and outcome == "success":
+            ack = (event.get("result") or {}).get("structuredContent") or {}
+            if ack.get("status") == "running" and isinstance(ack.get("job_id"), str):
+                call["background_job_id"] = ack["job_id"]
+        calls[key] = (call, line)
+    return list(calls.values())
+
+
 def tool_calls(run: Path) -> list[dict]:
-    """Read RPC tool invocations, including codemode children."""
+    """Read recorded tool invocations (including codemode children) for an external audit."""
     calls = []
     for agent in sorted((run / "agents").glob("*")):
         role = read_json(agent / "host/role.json", strict=True).get("role", "unknown")
-        req = read_request(agent / "host/request.jsonl")
-        launch, starts, seen = None, {}, set()
-        for line, event in read_jsonl(agent / "logs/trajectory.jsonl", strict=True):
-            if event.get("type") == "role_launch":
-                launch = event.get("instance_id")
-            key = (launch, event.get("toolCallId"))
-            if event.get("type") == "tool_execution_start" and key not in seen:
-                seen.add(key)
-                item = {
-                    "role": role,
-                    "instance": agent.name,
-                    "experiment": req.get("number"),
-                    "cwd": req.get("workspace"),
-                    "response_path": req.get("response_path"),
-                    "file": str(agent / "logs/trajectory.jsonl"),
-                    "line": line,
-                    "launch": launch,
-                    "tool": event.get("toolName", "unknown"),
-                    "arguments": event.get("args", {}),
-                    "duration_seconds": None,
-                }
-                starts[key] = item
-                calls.append(item)
-            if event.get("type") == "tool_execution_end" and key in starts:
-                outcome = tool_outcome(event, starts[key]["arguments"])
-                starts[key].update(
-                    duration_seconds=(event["durationMs"] / 1000)
-                    if event.get("durationMs") is not None
-                    else None,
-                    is_error=outcome == "error",
-                    expected_nonzero=outcome == "expected_nonzero",
-                )
-                if starts[key]["tool"] == "bash" and outcome == "success":
-                    ack = (event.get("result") or {}).get("structuredContent") or {}
-                    if ack.get("status") == "running" and isinstance(ack.get("job_id"), str):
-                        starts[key]["background_job_id"] = ack["job_id"]
+        request = read_request(agent / "host/request.jsonl")
+        calls.extend(
+            call for call, _ in trajectory_calls(agent, role, request) if call["line"] is not None
+        )
     return calls
 
 
@@ -330,23 +359,24 @@ class UsageCollector:
 
     def observe(
         self, agent: Path, role: str, request: dict, event: dict, line: int | None = None
-    ) -> None:
+    ) -> dict | None:
         instance = agent.name
         experiment = request.get(
             "number", request.get("experiment", request.get("selection", {}).get("number"))
         )
         entry = event.get("entry", {})
         if entry.get("customType") == "research_model_call":
-            self._call(instance, role, experiment, entry.get("data", {}), "trajectory_entry")
+            key = self._call(instance, role, experiment, entry.get("data", {}), "trajectory_entry")
+            return self.calls[key]
         if event.get("type") != "message_end":
-            return
+            return None
         message = event.get("message", {})
         if message.get("role") != "assistant" or message.get("usage") is None:
-            return
+            return None
         key = self.current.get(instance)
         if key is None:
             if line is None:
-                return
+                return None
             # The dashboard passes a line number to display unbound messages.
             key = (instance, f"message_end:{line}")
         record = self.calls.setdefault(
@@ -370,6 +400,7 @@ class UsageCollector:
             )
         # No second message is attributed to this request.
         self.current.pop(instance, None)
+        return None
 
     def _price(self, record: dict) -> None:
         instance = record["instance"]

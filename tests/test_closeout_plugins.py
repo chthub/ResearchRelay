@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from researchrelay.harness.audit import run_audit
-from researchrelay.harness.plugins.generic import audit
+from researchrelay.harness.builtin_audit import audit
 from researchrelay.harness.runfiles import tool_calls
 
 

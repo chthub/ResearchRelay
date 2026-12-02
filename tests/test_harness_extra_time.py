@@ -15,8 +15,8 @@ from test_harness_resume import source_run
 
 from researchrelay.common import RelayError
 from researchrelay.harness import agents, cli, evaluator
+from researchrelay.harness.builtin_audit import audit
 from researchrelay.harness.engine import Harness
-from researchrelay.harness.plugins.generic import audit
 from researchrelay.harness.resume import load_resume
 
 

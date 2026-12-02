@@ -1,4 +1,4 @@
-"""Offline, opt-in audit plugins. Plugins are trusted Python, not run hooks."""
+"""Run the offline audit and any explicitly requested, trusted audit plugins."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..common import RelayError
+from . import builtin_audit
 from .task import write_json
 
 
@@ -23,7 +24,7 @@ def run_audit(run_dir: Path, plugins: list[str], options: dict | None = None) ->
     if not isinstance(options, dict):
         raise RelayError("Audit plugin options must be a JSON object keyed by plugin label")
     modules = []
-    for index, name in enumerate(["researchrelay.harness.plugins.generic", *plugins]):
+    for index, name in enumerate(plugins, 1):
         path = Path(name)
         if path.suffix == ".py" or path.is_file():
             spec = importlib.util.spec_from_file_location(f"harness_audit_{index}", path)
@@ -37,17 +38,20 @@ def run_audit(run_dir: Path, plugins: list[str], options: dict | None = None) ->
             label = name.rsplit(".", 1)[-1]
         modules.append((name, label, module))
     private_paths = []
-    for _, label, module in modules[1:]:
+    for _, label, module in modules:
         hook = getattr(module, "private_paths", None)
         if hook is not None:
             private_paths.extend(str(p) for p in hook(run_dir, options.get(label, {})))
-    results = []
-    for index, (name, label, module) in enumerate(modules):
+    builtin_out = out / "00-generic"
+    builtin_out.mkdir()
+    report = builtin_audit.audit(run_dir, builtin_out, private_paths=private_paths)
+    write_json(builtin_out / "report.json", report)
+    # Preserve the manifest's ordered report list for existing consumers.
+    results = [{"plugin": "builtin", "output": str(builtin_out)}]
+    for index, (name, label, module) in enumerate(modules, 1):
         plugin_out = out / f"{index:02d}-{label}"
         plugin_out.mkdir()
-        if index == 0:
-            report = module.audit(run_dir, plugin_out, private_paths=private_paths)
-        elif label in options:
+        if label in options:
             report = module.audit(run_dir, plugin_out, options[label])
         else:
             report = module.audit(run_dir, plugin_out)

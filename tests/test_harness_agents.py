@@ -516,7 +516,7 @@ def test_worker_repair_reopens_original_session_or_starts_fresh(
 
 @pytest.mark.parametrize("usage_on_entry", [False, True], ids=["message-end", "completion-entry"])
 def test_host_records_usage_and_cost_without_double_counting(setup, tmp_path, usage_on_entry):
-    from researchrelay.harness.plugins.generic import audit
+    from researchrelay.harness.builtin_audit import audit
 
     make, _ = setup
     runner = make()
