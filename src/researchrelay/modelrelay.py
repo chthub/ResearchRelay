@@ -11,17 +11,13 @@ import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from .agentbox import MODEL_PORT
 from .common import load_json, record_network, utc_now, write_json
 from .host_timeouts import NETWORK_CONNECT_SECONDS
 
-if TYPE_CHECKING:
-    from .providers.claude_spend import ClaudeSpend, ResponseUsage
-
 CHUNK_SIZE = 64 * 1024
-USAGE_DRAIN_SECONDS = 5
 HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -57,21 +53,6 @@ def route_model(
 
 def _hop_headers(connection: str) -> set[str]:
     return HOP_HEADERS | {name.strip().lower() for name in connection.split(",")}
-
-
-def _drain_usage(
-    response: http.client.HTTPResponse, peer: socket.socket, usage: ResponseUsage,
-) -> None:
-    deadline = time.monotonic() + USAGE_DRAIN_SECONDS
-    while usage.stream and not usage.stopped and usage.reason is None:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        peer.settimeout(remaining)
-        chunk = response.read1(CHUNK_SIZE)
-        if not chunk:
-            break
-        usage.feed(chunk)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -118,8 +99,6 @@ class _Handler(BaseHTTPRequestHandler):
         }
         responded = False
         upstream = peer = None
-        spend = relay.spend
-        usage = None
         try:
             if self.headers.get("Upgrade", "").lower() == "websocket":
                 entry.update(method=self.command, http_status=426)
@@ -135,28 +114,16 @@ class _Handler(BaseHTTPRequestHandler):
                 entry["http_status"] = 400
                 self._reply(400)
                 return
-            body = None
-            if spend is not None:
-                if remaining > spend.max_request_bytes:
-                    entry["http_status"] = 413
-                    self._reply(413)
-                    return
-                # A capped relay can only price its configured model from the runtime snapshot.
-                body = self.rfile.read(remaining)
-                if len(body) != remaining or not spend.matches_model(body):
-                    entry["http_status"] = 400
-                    self._reply(400, "A capped Anthropic request must match the role model.")
-                    return
-                try:
-                    reached = spend.reached()
-                except OSError:
-                    entry.update(http_status=503, reason="spend_ledger_unavailable")
-                    self._reply(503, "The local Anthropic spend ledger is unavailable.")
-                    return
-                if reached:
-                    entry.update(http_status=403, reason="spend_cap_reached")
-                    self._reply(403, "The local spend cap of this Anthropic key has been reached.")
-                    return
+            try:
+                allowed = relay.allow is None or relay.allow()
+            except OSError:
+                entry["http_status"] = 503
+                self._reply(503, "The local relay could not check whether the request is allowed.")
+                return
+            if not allowed:
+                entry["http_status"] = 403
+                self._reply(403, relay.deny_message)
+                return
             entry["status"] = "error"
             headers_to_drop = _hop_headers(self.headers.get("Connection", "")) | {
                 "authorization",
@@ -167,9 +134,6 @@ class _Handler(BaseHTTPRequestHandler):
             }
             upstream = relay.connect()
             upstream.putrequest("POST", self.path, skip_accept_encoding=True)
-            if spend is not None:
-                headers_to_drop.add("accept-encoding")
-                upstream.putheader("Accept-Encoding", "identity")
             for name, value in self.headers.items():
                 if name.lower() not in headers_to_drop:
                     upstream.putheader(name, value)
@@ -185,31 +149,20 @@ class _Handler(BaseHTTPRequestHandler):
             relay.track(peer)
             # Limit TCP/TLS setup; relay shutdown bounds the stream's lifetime.
             peer.settimeout(None)
-            if spend is not None:
-                usage = spend.observe()
             upstream.endheaders()
-            if body is not None:
-                upstream.send(body)
-                entry["bytes_up"] = len(body)
-            else:
-                while remaining:
-                    chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
-                    if not chunk:
-                        raise ConnectionError
-                    upstream.send(chunk)
-                    remaining -= len(chunk)
-                    entry["bytes_up"] += len(chunk)
+            while remaining:
+                chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
+                if not chunk:
+                    raise ConnectionError
+                upstream.send(chunk)
+                remaining -= len(chunk)
+                entry["bytes_up"] += len(chunk)
 
             # Keep the sandbox request-read timeout out of the response path.
             self.connection.settimeout(None)
             with upstream.getresponse() as response:
                 responded = True
                 entry["http_status"] = response.status
-                if usage is not None:
-                    usage.start(
-                        response.status, response.getheader("Content-Type", ""),
-                        response.getheader("Content-Encoding", ""),
-                    )
                 # Use standard reason phrases. HTTPException and upstream status text may
                 # contain raw headers; never print either or pass them to the role.
                 self.send_response_only(response.status)
@@ -221,32 +174,13 @@ class _Handler(BaseHTTPRequestHandler):
                 has_body = response.status not in {204, 304}
                 if has_body:
                     self.send_header("Transfer-Encoding", "chunked")
-                connected = True
-                try:
-                    self.end_headers()
-                except OSError:
-                    connected = False
-                if has_body and connected:
-                    while chunk := response.read1(CHUNK_SIZE):
-                        if usage is not None:
-                            usage.feed(chunk)
-                        try:
-                            self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-                        except OSError:
-                            connected = False
-                            break
-                        entry["bytes_down"] += len(chunk)
-                    if connected and response.length:
-                        raise ConnectionError
-                if not connected:
-                    if usage is not None:
-                        _drain_usage(response, peer, usage)
-                    return  # The finally block prices any terminal usage collected.
-                if usage is not None:
-                    if not usage.finish(complete=True):
-                        entry["spend_error"] = "ledger_write_failed"
-                    usage = None
+                self.end_headers()
                 if has_body:
+                    while chunk := response.read1(CHUNK_SIZE):
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                        entry["bytes_down"] += len(chunk)
+                    if response.length:
+                        raise ConnectionError
                     self.wfile.write(b"0\r\n\r\n")
             entry["status"] = "ok"
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
@@ -258,8 +192,6 @@ class _Handler(BaseHTTPRequestHandler):
                 upstream.close()
             if peer is not None:
                 relay.untrack(peer)
-            if usage is not None and not usage.finish(complete=False):
-                entry["spend_error"] = "ledger_write_failed"
             entry["seconds"] = round(time.monotonic() - started, 3)
             record_network(relay.log_path, entry)
 
@@ -276,7 +208,8 @@ class ModelRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         credential: Callable[[], str],
         *,
         credential_header: Literal["Authorization", "x-api-key"] = "Authorization",
-        spend: ClaudeSpend | None = None,
+        allow: Callable[[], bool] | None = None,
+        deny_message: str = "Request denied by the local relay.",
         http_port: int | None = None,
     ):
         log_path.touch(exist_ok=True)
@@ -287,7 +220,8 @@ class ModelRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.paths = (path,) if isinstance(path, str) else path
         self.credential = credential
         self.credential_header = credential_header
-        self.spend = spend
+        self.allow = allow
+        self.deny_message = deny_message
         self._peers: set[socket.socket] = set()
         self._peer_lock = threading.Lock()
         self._closing = False

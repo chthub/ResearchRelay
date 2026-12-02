@@ -354,21 +354,20 @@ The built-in providers show the range:
   Haiku 5.5 or `off` on Opus 5.5).
 
   For a local spend cap, set `RELAY_CLAUDE_SPEND_LIMIT_USD` to a positive amount
-  (for example, `100`). Leave it unset for no cap and no ledger. The relay records
-  Anthropic's reported tokens at the snapshot prices, including pricing tiers and the
-  price of a configured fallback model if it answered the request, in the host-only `RELAY_CLAUDE_SPEND_FILE` (default: `<key file>.spend.jsonl`).
-  Use the same ledger and cap across runs that share the key. Print the recorded USD total
+  (for example, `100`). Leave it unset for no cap and no ledger. The provider records
+  the cost Pi reports for each call in the host-only `RELAY_CLAUDE_SPEND_FILE`
+  (default: `<key file>.spend.jsonl`). Use the same ledger and cap across runs that
+  share the key. Print the recorded USD total
   with the same environment settings:
 
   ```bash
   .venv/bin/python -m researchrelay.providers.claude_spend
   ```
 
-  Once the recorded total reaches the limit, the relay refuses new requests. In-flight
-  requests can finish, and their cost can take the total over the limit. Requests with
-  unreadable usage are logged as `usd: null` and do not count toward the total. Terminal SSE
-  usage counts even if Pi disconnects before receiving it. A host crash before the ledger
-  append can leave a request unrecorded. The cap tracks relays configured to use this ledger.
+  Once the recorded total reaches the limit, the relay refuses new requests. Calls admitted
+  before the host records the completions can take the total over the limit. Calls with no
+  cost reported to the host, such as when Pi disconnects before reporting a cost, do not
+  count. The cap tracks roles configured to use this ledger.
 
 Register a new provider by adding it to `_register_builtins` in `providers/__init__.py`, or
 by calling `providers.register(MyProvider())` before the CLI runs. Set the Pi `api` in the

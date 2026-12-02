@@ -515,8 +515,14 @@ class PiAgents:
                             session.calls.add(identifier)
                             session.reservation.remaining -= 1
                             self._model_calls += 1
-            elif entry.get("customType") == "research_model_call" and data.get("usage") is not None:
-                session.usage_calls.add(data["call_id"])
+            elif entry.get("customType") == "research_model_call" and data.get("phase") == "end":
+                if data.get("usage") is not None:
+                    session.usage_calls.add(data["call_id"])
+                model, cost = data.get("model"), data.get("cost")
+                if isinstance(model, str) and isinstance(cost, dict):
+                    total = cost.get("total")
+                    if isinstance(total, (int, float)):
+                        session.provider.on_call(model, total)
             elif entry.get("customType") == "harness_ready":
                 session.ready = True
             elif entry.get("customType") == "harness_budget_exhausted":

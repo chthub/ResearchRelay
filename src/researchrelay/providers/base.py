@@ -77,6 +77,8 @@ class ProviderResources:
     proxy_socket: Path | None = None
     model_socket: Path | None = None
     recovery: object | None = field(default=None, repr=False)
+    # Called with the model ID and USD total from a completed Pi call entry.
+    on_call: Callable[[str, float], None] = field(default=lambda model, usd: None, repr=False)
 
 
 @dataclass(frozen=True)
