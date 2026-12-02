@@ -28,7 +28,6 @@ from ..agentbox import MODEL_PORT, PI_CLI, RestrictedMount, validate_role_mount_
 from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
 from ..runtime.providers import ProviderQuota, ProviderResources, provider_runtime
-from .contracts import Principal, digest
 from .evaluator import EvaluatorRunner, check_outputs
 from .events import emit
 from .gpu import GPUJobs
@@ -241,14 +240,14 @@ class PiAgents:
                     fields.update(
                         role=session.role,
                         instance=session.private.name,
-                        instance_id=session.handle.context.principal.instance_id,
+                        instance_id=session.handle.context.instance_id,
                         experiment=self._experiment(session),
                     )
                     if (
                         event["killed"]
                         and not self._closed
                         and not session.disposed
-                        and session.handle.receipt is None
+                        and session.handle.closure is None
                         and not session.handle.paused
                         and session.handle.process is not None
                         and session.handle.process.poll() is None
@@ -508,7 +507,7 @@ class PiAgents:
                 data = entry.get("data", {})
                 if (
                     entry.get("customType") == "harness_call_request"
-                    and data.get("instance_id") == session.handle.context.principal.instance_id
+                    and data.get("instance_id") == session.handle.context.instance_id
                 ):
                     self._grant_call(session, data["id"])
         return result
@@ -529,7 +528,7 @@ class PiAgents:
                             "model_usage",
                             role=session.role,
                             instance=session.private.name,
-                            instance_id=session.handle.context.principal.instance_id,
+                            instance_id=session.handle.context.instance_id,
                             experiment=session.request.get(
                                 "number",
                                 session.request.get(
@@ -578,7 +577,7 @@ class PiAgents:
                     prices=data.get("prices"),
                     trajectory=str(session.private / "logs/trajectory.jsonl"),
                 )
-            if data.get("instance_id") != session.handle.context.principal.instance_id:
+            if data.get("instance_id") != session.handle.context.instance_id:
                 continue
             if entry.get("customType") == "research_model_call" and data.get("phase") == "start":
                 identifier = data["call_id"]
@@ -737,10 +736,10 @@ class PiAgents:
             if time.monotonic() >= deadline:
                 raise AgentError("Role deadline exceeded")
             if not observation.running:
-                reason = observation.closure.reason if observation.closure else "process_exit"
+                reason = observation.closure[1] if observation.closure else "process_exit"
                 raise AgentError(
                     f"Pi exited before the role settled: {session.role} "
-                    f"{session.handle.context.principal.instance_id}; "
+                    f"{session.handle.context.instance_id}; "
                     f"reason={reason}; returncode={observation.returncode}"
                 )
             time.sleep(min(0.005, max(0, deadline - time.monotonic())))
@@ -895,10 +894,8 @@ class PiAgents:
                 if pairs
                 else pi
             )
-            principal = Principal("harness", instance, role, instance, 1)
             context = RuntimeContext(
-                principal,
-                {"id": instance, "sha256": digest({"role": role, "instance": instance})},
+                instance,
                 workspace,
                 private / "logs",
                 self.runtime_env,
@@ -923,7 +920,6 @@ class PiAgents:
                 proxy_socket=resources.proxy_socket,
                 secret_env=resources.secrets,
                 lock_pi_config=True,
-                account_calls=True,
                 extra_ro=(
                     *read_only_mounts(config),
                     (host / "prompt.md", "/task.md"),
@@ -960,15 +956,7 @@ class PiAgents:
             original_affinity = os.sched_getaffinity(0)
             try:
                 os.sched_setaffinity(0, reservation.cpus)
-                handle = RuntimeRegistry().launch(
-                    {
-                        "id": instance,
-                        "kind": {"planner": "launch_planner", "worker": "launch_worker"}.get(
-                            role, "launch_review"
-                        ),
-                    },
-                    context,
-                )
+                handle = RuntimeRegistry().launch(context)
             finally:
                 os.sched_setaffinity(0, original_affinity)
             session = _Session(
@@ -1035,7 +1023,7 @@ class PiAgents:
         fields = {
             "role": session.role,
             "instance": session.private.name,
-            "instance_id": session.handle.context.principal.instance_id,
+            "instance_id": session.handle.context.instance_id,
             "experiment": self._experiment(session),
         }
         with self._condition:
@@ -1226,7 +1214,7 @@ class PiAgents:
                 self._events(session, session.handle.poll().events)
             finally:
                 session.resources.close()
-                if session.handle.receipt is not None:
+                if session.handle.closure is not None:
                     with self._condition:
                         session.disposed = True
                         session.reservation.remaining -= session.grants
@@ -1518,7 +1506,7 @@ class PiAgents:
                                 "provider_quota",
                                 role=role,
                                 instance=session.private.name,
-                                instance_id=session.handle.context.principal.instance_id,
+                                instance_id=session.handle.context.instance_id,
                                 experiment=self._experiment(session),
                                 action="resume",
                                 account=session.provider.auth_file.parent.name
@@ -1536,7 +1524,7 @@ class PiAgents:
                         fields = {
                             "role": role,
                             "instance": session.private.name,
-                            "instance_id": session.handle.context.principal.instance_id,
+                            "instance_id": session.handle.context.instance_id,
                             "experiment": request.get(
                                 "number",
                                 request.get(
@@ -1585,7 +1573,7 @@ class PiAgents:
                             "provider_auth_refresh",
                             **fields,
                             result="restarted",
-                            new_instance_id=session.handle.context.principal.instance_id,
+                            new_instance_id=session.handle.context.instance_id,
                         )
                         message = _with_restart_note(AUTH_RESTART_NOTE, message)
                         provider_retried = True

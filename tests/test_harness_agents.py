@@ -677,7 +677,7 @@ def test_auth_failure_reloads_host_file_and_relaunches_same_native_session(
     assert len(prompts) == len(handles) == 2
     assert handles[0].process.pid != handles[1].process.pid
     assert prompts[1]["message"] == AUTH_RESTART_NOTE + prompts[0]["message"]
-    assert handles[0].receipt is not None and handles[0].process.poll() is not None
+    assert handles[0].closure is not None and handles[0].process.poll() is not None
     events = _auth_events(runner)
     refresh = [event for event in events if event["type"] == "provider_auth_refresh"]
     assert len(refresh) == 1 and refresh[0]["result"] == "restarted"
@@ -689,7 +689,7 @@ def test_auth_failure_reloads_host_file_and_relaunches_same_native_session(
     assert "synthetic-host-refresh" not in json.dumps(events)
     runner.close()
     assert len(released) == 2 and not runner._sessions
-    assert all(handle.receipt is not None for handle in handles)
+    assert all(handle.closure is not None for handle in handles)
     assert not json.loads(next(runner.root.glob("*/pi-home/auth.json")).read_text())
 
 
@@ -743,7 +743,7 @@ def test_quota_recovery(
     assert result["session_prompts"] == failures + 1
     assert len(handles) == failures + 1 and runner.model_calls == failures + 1
     assert len({h.process.pid for h in handles}) == failures + 1
-    assert all(h.receipt is not None for h in handles)
+    assert all(h.closure is not None for h in handles)
     events = _auth_events(runner)
     quota = [e for e in events if e["type"] == "provider_quota"]
     assert sum(e["action"] == "switch" for e in quota) == expected_switches
@@ -1323,7 +1323,7 @@ def test_planner_reuses_session_and_budget_is_run_wide(setup, tmp_path):
         act(runner, work, "planner")
     runner.close()
     runner.close()
-    assert handle.receipt is not None and handle.process.poll() is not None
+    assert handle.closure is not None and handle.process.poll() is not None
     assert len(released) == 2
 
 
@@ -1661,7 +1661,7 @@ def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
     assert len({handle.process.pid for handle in handles}) == 4
     assert len(released) == 4 and not runner._sessions
     assert all(
-        handle.receipt is not None and handle.process.poll() is not None for handle in handles
+        handle.closure is not None and handle.process.poll() is not None for handle in handles
     )
     sessions = runner.root.parent / "sessions" / reviewer.name
     assert (sessions / Path(reviewer_session).name).is_file()
@@ -1683,7 +1683,7 @@ def test_planner_restores_private_session_after_worker_batch(setup, tmp_path):
     first = act(runner, workspace, "planner")
     previous = runner._planner.handle
     runner.begin_worker_batch(1)
-    assert previous.process.poll() is not None and previous.receipt is not None
+    assert previous.process.poll() is not None and previous.closure is not None
     act(runner, tmp_path / "shared/worker_reviewer1")
     second = act(runner, workspace, "planner")
     assert first["prompts"] == second["prompts"] == 1
@@ -2238,8 +2238,8 @@ def _capture_handles(monkeypatch):
     handles = []
     launch = agents.RuntimeRegistry.launch
 
-    def capture(self, action, context):
-        handle = launch(self, action, context)
+    def capture(self, context):
+        handle = launch(self, context)
         handles.append(handle)
         return handle
 
@@ -2262,7 +2262,7 @@ def test_concurrent_assumptions_hold_reservations_through_review_and_repair(
     assert len(_cpu_set(planner["cpus"])) == 1
     planner_handle = runner._planner.handle
     runner.begin_worker_batch(2)
-    assert runner._planner is None and planner_handle.receipt is not None
+    assert runner._planner is None and planner_handle.closure is not None
     assert planner_handle.process.poll() is not None and len(released) == 1
 
     def pipeline(i):
@@ -2319,7 +2319,7 @@ def test_concurrent_assumptions_hold_reservations_through_review_and_repair(
     runner.close()
     assert len(released) == 10
     assert all(
-        handle.receipt is not None and handle.process.poll() is not None for handle in handles
+        handle.closure is not None and handle.process.poll() is not None for handle in handles
     )
 
 
@@ -2379,7 +2379,7 @@ def test_concurrent_worker_quotas_count_failures_without_total_overshoot(
                 future.result(timeout=15)
     assert runner.model_calls == 4
     assert not runner._sessions and len(released) == 2
-    assert all(handle.receipt is not None for handle in handles)
+    assert all(handle.closure is not None for handle in handles)
     starts = []
     for path in runner.root.glob("*-worker/logs/trajectory.jsonl"):
         starts.extend(
@@ -2522,7 +2522,7 @@ def test_close_interrupts_concurrent_workers_and_joins_acts(setup, tmp_path, mon
     assert not runner._sessions and not any(r.active for r in runner._reservations)
     assert len(released) == 2
     assert all(
-        handle.receipt is not None and handle.process.poll() is not None for handle in handles
+        handle.closure is not None and handle.process.poll() is not None for handle in handles
     )
 
 

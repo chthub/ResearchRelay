@@ -758,8 +758,8 @@ def test_real_namespaces_overlap_and_close_without_real_models(
     lock = threading.Lock()
     launch = RuntimeRegistry.launch
 
-    def capture_launch(self, action, context):
-        handle = launch(self, action, context)
+    def capture_launch(self, context):
+        handle = launch(self, context)
         with lock:
             handles.append(handle)
             if sum(item.process.poll() is None for item in handles) == 2:
@@ -777,8 +777,8 @@ def test_real_namespaces_overlap_and_close_without_real_models(
         assert both_live.is_set() and len(handles) == 2
         assert len(released) == 2 and not backend._sessions
         for handle in handles:
-            assert handle.receipt is not None and handle.process.poll() is not None
-            assert not live_namespace_members(handle.receipt.namespace_inode)
+            assert handle.closure is not None and handle.process.poll() is not None
+            assert not live_namespace_members(handle.namespace_inode)
         assert_closed(result, agents, evaluator)
         if fail:
             assert result["status"] == "interrupted" and not result["delivered"]

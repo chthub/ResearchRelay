@@ -11,18 +11,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import file_digest
 from pathlib import Path
-from uuid import uuid4
 
 from .. import memguard
 from ..agentbox import RestrictedMount
 from ..common import RelayError
-from .contracts import Principal
 from .events import emit, span
 from .role_runtime import RuntimeContext, RuntimeRegistry
 from .task import Evaluation, Task, read_json, relative_file, write_json
-
-# RuntimeRegistry fingerprints this small metadata only, never input file contents.
-_SPEC = {"id": "generic_evaluator", "sha256": "0" * 64}
 
 
 class _ExecutionFailure(RelayError):
@@ -161,7 +156,6 @@ class EvaluatorRunner:
         self.task, self.root = task, root
         self.runtime_env, self.cpus, self.deadline = runtime_env, cpus, deadline
         self._registry = RuntimeRegistry()
-        self._run_id = "evaluator_" + uuid4().hex
         self._sequence = 0
         self._closed = False
         self._valid: set[Path] = set()
@@ -261,8 +255,7 @@ class EvaluatorRunner:
         write_json(request_dir / "request.json", request)
         mounts.append(RestrictedMount(request_dir, "/inputs/request"))
         context = RuntimeContext(
-            principal=Principal(self._run_id, name, "worker", name, 1),
-            spec_ref=_SPEC,
+            instance_id=name,
             workspace=work,
             logs=execution / "logs",
             runtime_env=self.runtime_env,
@@ -278,9 +271,7 @@ class EvaluatorRunner:
             with self._lock:
                 if self._closed:
                     raise RelayError("Evaluator runner is closed")
-                handle = self._registry.launch(
-                    {"id": name, "kind": "evaluate", "target_role": "host", "payload": {}}, context
-                )
+                handle = self._registry.launch(context)
                 pair = candidate.parent.name.removeprefix("worker_reviewer")
                 execution_memory = _MemoryExecution(
                     name,
@@ -308,16 +299,16 @@ class EvaluatorRunner:
                     if observed.closure is None:
                         raise RelayError("Evaluator sandbox closure could not be confirmed")
                 if observed.closure is not None:
-                    if observed.closure.returncode != 0 or observed.closure.reason != "exited":
+                    returncode, reason = observed.closure
+                    if returncode != 0 or reason != "exited":
                         handle.dispose()  # Drain stderr before constructing candidate feedback.
                         with (context.logs / "stderr.log").open("rb") as errors:
                             errors.seek(0, 2)
                             errors.seek(max(0, errors.tell() - 4096))
                             diagnostic = errors.read().decode("utf-8", errors="replace").strip()
                         raise _ExecutionFailure(
-                            f"Evaluator execution failed ({observed.closure.reason}, "
-                            f"exit={observed.closure.returncode}): {diagnostic}; "
-                            f"see {context.logs}",
+                            f"Evaluator execution failed ({reason}, exit={returncode}): "
+                            f"{diagnostic}; see {context.logs}",
                             stderr=diagnostic,
                         )
                     return output

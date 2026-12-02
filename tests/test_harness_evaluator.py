@@ -123,8 +123,8 @@ def test_real_generate_score_deliver_private_isolation(
         assert not (destination / "program.py").exists()
         assert instance._sequence == 3
         for handle in instance._registry.handles_snapshot():
-            assert handle.receipt is not None
-            assert not live_namespace_members(handle.receipt.namespace_inode)
+            assert handle.closure is not None
+            assert not live_namespace_members(handle.namespace_inode)
     finally:
         instance.close()
     instance.close()
@@ -185,8 +185,8 @@ def test_generation_deadline_closes_namespace_and_returns_invalid(setup):
         assert not result.valid and "deadline" in result.feedback
         assert instance._sequence == 1
         handle = instance._registry.handles_snapshot()[0]
-        assert handle.receipt is not None
-        assert not live_namespace_members(handle.receipt.namespace_inode)
+        assert handle.closure is not None
+        assert not live_namespace_members(handle.namespace_inode)
     finally:
         instance.close()
 
@@ -274,8 +274,8 @@ def test_background_children_closed_before_scoring(setup):
     try:
         assert instance.evaluate(candidate).valid
         generation = instance._registry.handles_snapshot()[0]
-        assert generation.receipt is not None
-        assert not live_namespace_members(generation.receipt.namespace_inode)
+        assert generation.closure is not None
+        assert not live_namespace_members(generation.namespace_inode)
     finally:
         instance.close()
 

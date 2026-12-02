@@ -153,8 +153,8 @@ def session(root, role, *, closed=False, paused=False, send_error=False):
         prompt="role prompt",
         handle=SimpleNamespace(
             process=SimpleNamespace(pid=root, poll=lambda: 0 if closed else None),
-            context=SimpleNamespace(principal=SimpleNamespace(instance_id=instance + "-launch")),
-            receipt=object() if closed else None,
+            context=SimpleNamespace(instance_id=instance + "-launch"),
+            closure=object() if closed else None,
             paused=paused,
             send=send,
         ),
