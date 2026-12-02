@@ -392,7 +392,9 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   plugin reports per-experiment scores and repairs, stage timings and concurrency, model
   latency, provider-error classes, tool usage, writes outside a role's workspace and
   continuation accounting. The write check excludes each role's response path from its
-  saved host request. Background bash starts are counted per role from recorded job
+  saved host request. Polling counts include `gpu_status` calls with no job ID as list-all
+  queries; per-job polling counts require a nonempty string ID. Background bash starts
+  are counted per role from recorded job
   acknowledgements, then matched by role instance and job ID to native Pi
   `async_bash_result` notifications. Successful completions, failures, cancellations and
   unavailable outcomes are reported separately from tool-call errors. Bash status 1 from

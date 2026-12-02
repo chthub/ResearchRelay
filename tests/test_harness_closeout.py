@@ -169,6 +169,26 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     assert report["model_latency"]["status"] == "unavailable"
 
 
+def test_audit_leaves_malformed_gpu_status_ids_to_tool_error_accounting(tmp_path):
+    run = tmp_path / "run"
+    agent = run / "agents/worker"
+    put(agent / "host/role.json", {"role": "worker"})
+    events = []
+    for i, args in enumerate([{}, {"job_id": "gpu"}, {"job_id": ""}, {"job_id": ["gpu"]}]):
+        call = {"toolName": "gpu_status", "toolCallId": str(i)}
+        events.extend([
+            {**call, "type": "tool_execution_start", "args": args},
+            {**call, "type": "tool_execution_end", "isError": i >= 2},
+        ])
+    jsonl(agent / "logs/trajectory.jsonl", events)
+    report = audit(run, tmp_path / "audit")
+    assert report["totals"]["tool_errors"] == 2
+    waiting = report["waiting"]
+    assert waiting["all_gpu_status_calls"] == 1
+    (group,) = waiting["experiments"]
+    assert [(job["job_id"], job["status_calls"]) for job in group["jobs"]] == [("gpu", 1)]
+
+
 def test_boundaries_exclude_only_the_roles_recorded_response(tmp_path):
     run = tmp_path / "run"
     reviewer = run / "agents/worker_reviewer1-reviewer"

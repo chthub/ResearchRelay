@@ -416,9 +416,11 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
         args = call["arguments"]
         tool = call["tool"]
         job_id = args.get("job_id")
-        if tool == "gpu_status" and not job_id:
+        if tool == "gpu_status" and "job_id" not in args:
             all_gpu[experiment] += 1
-        elif tool == "gpu_status" or (tool == "bash_jobs" and args.get("action") == "status"):
+        elif isinstance(job_id, str) and job_id and (
+            tool == "gpu_status" or (tool == "bash_jobs" and args.get("action") == "status")
+        ):
             launch = None if tool == "gpu_status" else call.get("launch")
             jobs[(experiment, call["instance"], launch, job_id, tool)] += 1
         if call["tool"] == "bash" and re.search(r"\bsleep\s+", args.get("command", "")):
