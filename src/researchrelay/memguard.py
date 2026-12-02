@@ -42,7 +42,7 @@ MESSAGE = (
 
 
 class GuardUnavailable(Exception):
-    """No readable cgroup memory limit."""
+    """No readable cgroup v2 memory limit; the guard stays off."""
 
 
 @dataclass(frozen=True)
@@ -59,56 +59,31 @@ class Proc:
 
 
 def memory_cgroups(
-    cgroup_file: Path = Path("/proc/self/cgroup"),
-    mount: Path = Path("/sys/fs/cgroup"),
-    *,
-    mount_root: Path = Path("/"),
-    legacy: bool = False,
+    cgroup_file: Path = Path("/proc/self/cgroup"), mount: Path = Path("/sys/fs/cgroup")
 ) -> list[tuple[Path, int]]:
-    """Finite memory limits for this process's cgroup and its visible ancestors.
-
-    The guard uses the default v2 lookup. For reporting only, an explicit mount can
-    expose a subtree, or a v1 memory controller.
-    """
+    """(cgroup dir, memory.max bytes) for this process's cgroup and every ancestor with a limit."""
     try:
         lines = cgroup_file.read_text().splitlines()
     except OSError as error:
         raise GuardUnavailable(f"cannot read {cgroup_file}: {error}") from error
-    if legacy:
-        entries = (line.split(":", 2) for line in lines)
-        relative = next(
-            (entry[2] for entry in entries if len(entry) == 3 and "memory" in entry[1].split(",")),
-            None,
-        )
-        filename = "memory.limit_in_bytes"
-        # The v1 kernel reports its page-aligned LONG_MAX for an unlimited cgroup.
-        unlimited = 2**63 - os.sysconf("SC_PAGE_SIZE")
-    else:
-        relative = next((line[3:] for line in lines if line.startswith("0::")), None)
-        filename = "memory.max"
-        unlimited = None
+    relative = next((line[3:] for line in lines if line.startswith("0::")), None)
     if relative is None:
-        raise GuardUnavailable("no cgroup v1 memory entry" if legacy else "no cgroup v2 entry")
-    if not Path(relative).is_relative_to(mount_root):
-        raise GuardUnavailable(f"cgroup entry is outside mount root {mount_root}")
+        raise GuardUnavailable("no cgroup v2 entry")
     found = []
-    folder = mount / Path(relative).relative_to(mount_root)
+    folder = mount / relative.strip("/")
     while True:
         try:
-            value = (folder / filename).read_text().strip()
-            if value.isdigit():
-                limit = int(value)
-                if not legacy:
-                    memory_used(folder)
-                if unlimited is None or limit < unlimited:
-                    found.append((folder, limit))
+            limit = (folder / "memory.max").read_text().strip()
+            if limit.isdigit():
+                memory_used(folder)
+                found.append((folder, int(limit)))
         except (OSError, ValueError):
             pass
         if folder == mount or mount not in folder.parents:
             break
         folder = folder.parent
     if not found:
-        raise GuardUnavailable(f"no readable numeric {filename} above {mount / relative}")
+        raise GuardUnavailable(f"no readable numeric memory.max above {mount / relative}")
     return found
 
 

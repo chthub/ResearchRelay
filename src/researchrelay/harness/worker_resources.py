@@ -5,61 +5,18 @@ from pathlib import Path
 
 from .. import memguard
 
-
-def _mount_path(field: str) -> Path:
-    # mountinfo escapes whitespace and backslashes in paths with octal sequences.
-    return Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), field))
+_MEMINFO = Path("/proc/meminfo")
 
 
-def memory_capacity(
-    proc: Path | None = None, cgroup_mount: Path = Path("/sys/fs/cgroup")
-) -> tuple[int | None, bool]:
+def memory_capacity() -> tuple[int | None, bool]:
     """Memory in bytes, and whether it is a cgroup limit rather than physical RAM."""
     try:
-        cgroups = (
-            memguard.memory_cgroups()
-            if proc is None
-            else memguard.memory_cgroups(proc / "self/cgroup", cgroup_mount)
-        )
+        return min(limit for _, limit in memguard.memory_cgroups()), True
     except memguard.GuardUnavailable:
         pass
-    else:
-        return min(limit for _, limit in cgroups), True
-
-    proc = proc if proc is not None else Path("/proc")
-    membership = proc / "self/cgroup"
-    # The guard uses the standard v2 mount. The host can also report limits from
-    # v1 or a cgroup filesystem mounted elsewhere or rooted at a subtree.
-    try:
-        mounts = (proc / "self/mountinfo").read_text().splitlines()
-    except OSError:
-        mounts = []
-    limits: list[int] = []
-    for line in mounts:
-        before, _, after = line.partition(" - ")
-        fields, fs = before.split(), after.split()
-        if len(fields) < 5 or len(fs) < 3:
-            continue
-        legacy = fs[0] == "cgroup" and "memory" in fs[2].split(",")
-        if not legacy and fs[0] != "cgroup2":
-            continue
-        mount_root, mount = map(_mount_path, fields[3:5])
-        if not legacy and mount == cgroup_mount and mount_root == Path("/"):
-            continue  # Already checked the standard v2 mount.
-        try:
-            limits.extend(
-                limit
-                for _, limit in memguard.memory_cgroups(
-                    membership, mount, mount_root=mount_root, legacy=legacy
-                )
-            )
-        except memguard.GuardUnavailable:
-            continue
-    if limits:
-        return min(limits), True
 
     try:
-        meminfo = (proc / "meminfo").read_text()
+        meminfo = _MEMINFO.read_text()
     except OSError:
         return None, False
     total = re.search(r"^MemTotal:[ \t]+([1-9][0-9]*)[ \t]+kB$", meminfo, re.MULTILINE)
