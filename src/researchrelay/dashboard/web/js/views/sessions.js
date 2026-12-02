@@ -25,6 +25,9 @@ function renderArgs(text) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return text;
   return Object.entries(obj).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v, null, 1)}`).join("\n");
 }
+// Tool family -> header colour (tokens --tool-*); names outside the map keep the neutral header.
+const TOOL_KINDS = new Map([["bash", "shell"], ["read", "read"], ["grep", "read"], ["find", "read"], ["ls", "read"], ["write", "change"], ["edit", "change"], ["run_gpu", "gpu"], ["gpu_status", "gpu"], ["gpu_cancel", "gpu"], ["ask_planner", "ask"]]);
+const callClass = name => TOOL_KINDS.has(name) ? `call tk-${TOOL_KINDS.get(name)}` : "call";
 function entryHtml(e) {
   const ts = e.ts ? html`<span class="ts">${fmtClock(e.ts)}</span>` : "";
   switch (e.k) {
@@ -37,7 +40,7 @@ function entryHtml(e) {
     case "custom": return html`<div class="meta">${ts}${e.ctype} ${e.text}${truncTail(e, e.i)}</div>`;
     case "result": return "";
     case "assistant": {
-      const parts = e.blocks.map((b, bi) => b.t === "thinking" ? html`<div class="think">${b.text}${truncTail(b, e.i, bi)}</div>` : b.t === "text" ? html`<div class="say">${b.text}${truncTail(b, e.i, bi)}</div>` : html`<div class="call" data-call="${b.id}"><div class="h">${b.name}</div><div class="args">${b.full ? b.text : renderArgs(b.text)}${truncTail(b, e.i, bi)}</div><div class="res pending">Waiting for result…</div></div>`);
+      const parts = e.blocks.map((b, bi) => b.t === "thinking" ? html`<div class="think">${b.text}${truncTail(b, e.i, bi)}</div>` : b.t === "text" ? html`<div class="say">${b.text}${truncTail(b, e.i, bi)}</div>` : html`<div class="${callClass(b.name)}" data-call="${b.id}"><div class="h">${b.name}</div><div class="args">${b.full ? b.text : renderArgs(b.text)}${truncTail(b, e.i, bi)}</div><div class="res pending">Waiting for result…</div></div>`);
       const t = e.tok || {};
       return html`${parts}${e.error ? html`<div class="error">Model error: ${e.error}</div>` : ""}<div class="foot">${ts}<span>${e.model || ""}</span><span>in ${fmtNum(t.in)} · out ${fmtNum(t.out)}${t.cache ? ` · cached ${fmtNum(t.cache)}` : ""}</span>${e.ms ? html`<span>${(e.ms / 1000).toFixed(1)} s</span>` : ""}</div>`;
     }
@@ -48,7 +51,7 @@ function attachResult(log, e) {
   const box = log.querySelector(`[data-call="${CSS.escape(e.call || "")}"] > .res`);
   const body = html`${e.text || "(empty)"}${truncTail(e, e.i)}`;
   if (box) { box.className = "res" + (e.err ? " err" : ""); box.innerHTML = body; }
-  else log.insertAdjacentHTML("beforeend", html`<div class="call"><div class="h">${e.name}</div><div class="res ${e.err ? "err" : ""}">${body}</div></div>`);
+  else log.insertAdjacentHTML("beforeend", html`<div class="${callClass(e.name)}"><div class="h">${e.name}</div><div class="res ${e.err ? "err" : ""}">${body}</div></div>`);
 }
 function rewriteNote(w) {
   if (w?.state === "rewritten") {
