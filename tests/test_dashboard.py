@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from researchrelay.dashboard import page
-from researchrelay.dashboard.model import gpu, prompt
+from researchrelay.dashboard.model import facts, gpu, prompt
 from researchrelay.dashboard.model import run as views
 from researchrelay.dashboard.model.health import health
 from researchrelay.dashboard.profile import Profiles
@@ -159,6 +160,98 @@ def write_run(
             )
     (run / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
     return run
+
+
+def live_dashboard_run(root: Path, size: int, event_count: int):
+    path = write_run(root, "live", status="running")
+    state = json.loads((path / "state.json").read_text())
+    state.update(experiments=list(range(1, size + 1)), history=[attempt(1, 11.0)])
+    (path / "state.json").write_text(json.dumps(state))
+    rows = []
+    for n in range(1, size + 1):
+        for role, suffix, scope in (
+            ("worker", "worker", "work"),
+            ("experiment_reviewer", "reviewer", "result"),
+        ):
+            inst = f"worker_reviewer{n}-{suffix}"
+            host = path / "agents" / inst / "host"
+            host.mkdir(parents=True)
+            (host / "role.json").write_text(json.dumps({"role": role}))
+            (host / "request.jsonl").write_text(json.dumps({"number": n, "scope": scope}) + "\n")
+            sessions = path / "sessions" / inst
+            sessions.mkdir(parents=True)
+            (sessions / "worker.jsonl").write_text(
+                '{"type":"message","timestamp":"2026-11-05T00:01:00Z",'
+                '"message":{"role":"assistant","content":[],"usage":{"totalTokens":10}}}\n'
+            )
+        for stage in ("assumption", "scoring"):
+            rows.extend(
+                {"type": f"{stage}_{kind}", "experiment": n, "timestamp": f"2026-11-05T00:0{i}:00Z"}
+                for i, kind in enumerate(("start", "end"))
+            )
+    for i in range(event_count - len(rows)):
+        n = (i // 2) % size + 1
+        rows.append(
+            {
+                "type": "model_request",
+                "experiment": n,
+                "instance": f"worker_reviewer{n}-worker",
+                "role": "worker",
+                "timestamp": "2026-11-05T00:00:00Z",
+                "cost": {"total": 0.01},
+                "data": {"phase": "end" if i % 2 else "start", "outcome": "success"},
+            }
+        )
+    (path / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return Registry([root], []).scan()[0]
+
+
+def append_dashboard_event(run, event):
+    with (run.path / "events.jsonl").open("a") as stream:
+        stream.write(json.dumps(event) + "\n")
+
+
+def test_live_refresh_preserves_facts_summary_and_timeline(tmp_path, monkeypatch):
+    run = live_dashboard_run(tmp_path, 4, 80)
+    for path in run.path.rglob("*"):
+        os.utime(path, (100, 100))
+    monkeypatch.setattr(views.time, "time", lambda: 200.0)
+    run.facts()
+    append_dashboard_event(
+        run, {"type": "scoring_end", "experiment": 2, "timestamp": "2026-11-05T00:03:00Z"}
+    )
+    os.utime(run.path / "events.jsonl", (110, 110))
+    request = run.role_root / "worker_reviewer2-worker/host/request.jsonl"
+    with request.open("a") as stream:
+        stream.write('{"attempt": 1, "repair_round": 1}\n')
+    os.utime(request, (110, 110))
+    # Byte-level expectations captured before optimizing, with clock and paths pinned.
+    values = (run.facts(), views.summary(run, Profiles()), views.timeline(run, Profiles()))
+    assert [
+        hashlib.sha256(json.dumps(value).replace(str(tmp_path), "<run-root>").encode()).hexdigest()
+        for value in values
+    ] == [
+        "db43d2c114ed2b0e6f5f628efd2c9c2fcea764ead308015d025d20cdee7fab26",
+        "6eccf12e4f7c6ca711b3aa8a72885cab0544003e24055491a263b807ea3207d3",
+        "b1a6fc31558ea2095256e3c12cabc6206a60ed155fa7a2ed7320c24551054955",
+    ]
+
+
+def test_live_refresh_groups_events_once(tmp_path, monkeypatch):
+    run = live_dashboard_run(tmp_path, 8, 160)
+    run.facts()
+    append_dashboard_event(run, {"type": "model_request", "experiment": 1})
+    calls = 0
+    original = facts.event_number
+
+    def count(event):
+        nonlocal calls
+        calls += 1
+        return original(event)
+
+    monkeypatch.setattr(facts, "event_number", count)
+    run.facts()
+    assert calls <= 161
 
 
 @pytest.fixture

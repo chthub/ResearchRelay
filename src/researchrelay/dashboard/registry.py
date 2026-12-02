@@ -36,6 +36,9 @@ class Run:
         self.sessions: dict[Path, SessionFile] = {}
         self.lock = threading.RLock()
         self._facts: tuple[str, dict] | None = None
+        self._trail: tuple[str, list[dict]] | None = None
+        self.timing_cache: dict = {}
+        self.request_cache: dict = {}
         self._usage: tuple[float, dict] | None = None
         self.card: tuple[str, dict] | None = None
         self.segments: tuple[Run, ...] = ()
@@ -75,11 +78,15 @@ class Run:
 
     def trail(self) -> list[dict]:
         if not self.segments:
-            return self.records.refresh()
-        return sorted(
-            (event for part in self.segments for event in part.records.events.update()),
-            key=lambda event: timestamp(event.get("timestamp")) or 0,
-        )
+            return self.records.events.update()
+        with self.lock:
+            rev = self.rev()
+            if self._trail is None or self._trail[0] != rev:
+                self._trail = rev, sorted(
+                    (event for part in self.segments for event in part.records.events.update()),
+                    key=lambda event: timestamp(event.get("timestamp")) or 0,
+                )
+            return self._trail[1]
 
     def etag(self) -> str:
         """A stuck run writes nothing, yet its page must still turn to 'may be stuck'."""
@@ -170,7 +177,7 @@ class Registry:
                 if run is None or run.path != latest.path or not run.segments:
                     run = Run(name, latest.path, latest.job)
                 if run.segments != tuple(members):
-                    run._facts = run._usage = run.card = None
+                    run._facts = run._usage = run.card = run._trail = None
                 run.segments = tuple(members)
                 run.job = latest.job
                 logical[name] = run

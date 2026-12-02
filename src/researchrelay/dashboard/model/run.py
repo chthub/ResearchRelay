@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -114,21 +114,40 @@ def elapsed_of(state: dict, ended: bool, run) -> float | None:
     return value
 
 
+def experiment_score(e: dict, facts: dict, profile: dict) -> tuple[float | None, float | None]:
+    metrics = e["metrics"]
+    score = score_of(e["evaluation"], metrics, profile)
+    base = baseline_of(metrics, facts["baseline"], profile)
+    gain = (
+        score - base
+        if score is not None and base is not None and not profile.get("engineering_only")
+        else None
+    )
+    return score, gain
+
+
+def stage_spans(facts: dict, stage: str) -> dict[int, list[dict]]:
+    grouped = defaultdict(list)
+    for span in facts["timing"].get("timeline") or []:
+        if span["stage"] == stage:
+            grouped[span["experiment"]].append(span)
+    return grouped
+
+
 def experiment_rows(facts: dict, profile: dict) -> list[dict]:
     rows = []
-    spans = (facts["timing"] or {}).get("timeline") or []
+    spans = stage_spans(facts, "assumption")
     roles = {r["id"]: r for r in facts["roles"]}
     ended = facts["ended"]
     now = time.time()
     selected = (facts["selection"] or {}).get("number")
-    show_gain = not profile.get("engineering_only")
     running = set(facts["state"].get("running_experiments", []))
-    jobs = gpu.view(facts["gpu_jobs"], now)
+    jobs = defaultdict(list)
+    for job in gpu.view(facts["gpu_jobs"], now):
+        jobs[job["experiment"]].append(job)
     for e in facts["experiments"]:
         metrics = e["metrics"]
-        score = score_of(e["evaluation"], metrics, profile)
-        base = baseline_of(metrics, facts["baseline"], profile)
-        gain = score - base if score is not None and base is not None and show_gain else None
+        score, gain = experiment_score(e, facts, profile)
         nodes = e["nodes"]
         if e["completed"] or e["design_rejected"]:
             state = "done"
@@ -140,7 +159,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
             state = "waiting"
         stage = next((k for k, v in nodes.items() if v in {"active", "stopped"}), None)
         members = [roles[i] for i in e["members"] if i in roles]
-        span = [s for s in spans if s["experiment"] == e["n"] and s["stage"] == "assumption"]
+        span = spans.get(e["n"], [])
         starts = [s["start"] for s in span] or [m["first"] for m in members if m["first"]]
         ends = [s["end"] for s in span] or [m["last"] for m in members if m["last"]]
         start = min(starts, default=None)
@@ -168,7 +187,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
                 "extra": extra,
                 "issue": bool(e["issue"]),
                 "stale_evaluation": False,
-                "gpu": gpu.totals([j for j in jobs if j["experiment"] == e["n"]]),
+                "gpu": gpu.totals(jobs[e["n"]]),
             }
         )
     return rows
@@ -492,13 +511,13 @@ def experiment_detail(run, profiles, n: int) -> dict:
 
 def timeline(run, profiles) -> dict:
     facts = run.facts()
-    summary_rows = {r["n"]: r for r in summary(run, profiles)["experiments"]}
+    profile = profiles.for_run(run, str(facts["task"].get("name") or ""))
     roles = {r["id"]: r for r in facts["roles"]}
-    spans = (facts["timing"] or {}).get("timeline") or []
+    spans = stage_spans(facts, "scoring")
 
     def score_at(e: dict) -> float | None:
         """When the current score appeared; old runs without timed events use the last reply."""
-        ends = [s["end"] for s in spans if s["experiment"] == e["n"] and s["stage"] == "scoring"]
+        ends = [s["end"] for s in spans.get(e["n"], [])]
         ends = ends or [roles[i]["last"] for i in e["members"] if roles.get(i, {}).get("last")]
         return max(ends, default=None)
 
@@ -508,22 +527,22 @@ def timeline(run, profiles) -> dict:
         row = {k: role.get(k) for k in keep}
         row["origin"] = bool(role.get("origin"))
         instances.append(row)
+    experiments = []
+    for e in facts["experiments"]:
+        score, gain = experiment_score(e, facts, profile)
+        experiments.append(
+            {
+                "n": e["n"], "members": e["members"], "score": score,
+                "gain": gain, "score_at": score_at(e),
+            }
+        )
     return {
         "rev": run.rev(),
         "ended": facts["ended"],
         "server_time": time.time(),
         "pauses": facts["pauses"],
         "instances": instances,
-        "experiments": [
-            {
-                "n": e["n"],
-                "members": e["members"],
-                "score": summary_rows[e["n"]]["score"],
-                "gain": summary_rows[e["n"]]["gain"],
-                "score_at": score_at(e),
-            }
-            for e in facts["experiments"]
-        ],
+        "experiments": experiments,
         "stages": (facts["timing"] or {}).get("stages") or {},
         "gpu_jobs": gpu.view(facts["gpu_jobs"], time.time()),
         "timing_source": (facts["timing"] or {}).get("source"),
