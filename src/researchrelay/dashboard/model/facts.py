@@ -640,9 +640,11 @@ def collect(run) -> dict:
             or latest.get("candidate")
             or any(r["role"] == "worker" for r in linked)
         )
-        metrics = dict(evaluation.get("metrics") or {})
-        metrics.pop("rows", None)  # raw scoring rows stay in their published artifacts
-        metrics.pop("gains", None)
+        metrics = {
+            key: value
+            for key, value in (evaluation.get("metrics") or {}).items()
+            if not isinstance(value, (list, dict))
+        }
         issue = ""
         if not stale:
             if review.get("verdict") in {"revise", "reject"}:
