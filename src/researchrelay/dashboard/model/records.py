@@ -9,9 +9,8 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from researchrelay.harness.plugins.generic import _event_intervals, intervals_summary
-from researchrelay.harness.plugins.usage import UsageCollector
-from researchrelay.harness.requests import role_request_path
+from ...harness.plugins.generic import _event_intervals, intervals_summary
+from ...harness.plugins.usage import UsageCollector, summarize_usage, usage_totals
 
 STAGES = (
     "planning",
@@ -45,6 +44,35 @@ def records(path: Path):
                     yield line, value
     except OSError:
         pass
+
+
+def role_request_path(base: Path) -> Path:
+    """Locate saved request evidence for the dashboard, including earlier layouts."""
+    for name in ("host/request.jsonl", "host/request.json", "evidence/request.json"):
+        path = base / name
+        if path.is_file():
+            return path
+    return base / "host/request.jsonl"
+
+
+def role_request(base: Path, path: Path | None = None, cache: dict | None = None) -> dict:
+    path = path or role_request_path(base)
+    if path.suffix != ".jsonl":
+        return read_json(path)
+    try:
+        stat = path.stat()
+    except OSError:
+        return read_json(base / "host/context.json")
+    key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    cached = cache.get(path) if cache is not None else None
+    if not cached or cached[0] != key:
+        current = {}
+        for _, record in records(path):
+            current.update(record)
+        cached = (key, current)
+        if cache is not None:
+            cache[path] = cached
+    return {**cached[1], **read_json(base / "host/context.json")}
 
 
 def timestamp(value) -> float | None:
@@ -228,13 +256,9 @@ def usage_records(run: Path, trail: list[dict]) -> list[dict]:
     for agent in sorted((run / "agents").glob("*")):
         role = read_json(agent / "host/role.json")
         request_path = role_request_path(agent)
-        request = {}
-        if request_path.suffix == ".jsonl":
-            for _, item in records(request_path):
-                request.update(item)
-        else:
-            request = read_json(request_path)
-        request.update(read_json(agent / "host/context.json"))
+        request = role_request(agent, request_path)
+        if request_path.suffix != ".jsonl":
+            request.update(read_json(agent / "host/context.json"))
         current = None
         for line, event in records(agent / "logs/trajectory.jsonl"):
             entry = event.get("entry", {})
@@ -269,7 +293,7 @@ def usage_records(run: Path, trail: list[dict]) -> list[dict]:
 
 
 def usage_summary(rows: list[dict]) -> dict:
-    result = UsageCollector._summary(rows)
+    result = usage_totals(rows)
     result.update(
         success=sum(r.get("outcome") == "success" for r in rows),
         failed=sum(r.get("outcome") not in {None, "success", "unknown"} for r in rows),
@@ -282,28 +306,7 @@ def usage_summary(rows: list[dict]) -> dict:
 
 
 def usage_report(rows: list[dict], runs: list[Path]) -> dict:
-    groups = {
-        "by_role": defaultdict(list),
-        "by_experiment": defaultdict(list),
-        "by_model": defaultdict(list),
-    }
-    for row in rows:
-        groups["by_role"][row["role"]].append(row)
-        experiment = row.get("experiment")
-        groups["by_experiment"][str(experiment) if experiment is not None else "unassigned"].append(
-            row
-        )
-        groups["by_model"][
-            f"{row.get('provider', 'unknown')}/{row.get('model', 'unknown')}"
-        ].append(row)
-    return {
-        "runs": [str(p) for p in runs],
-        "totals": usage_summary(rows),
-        **{
-            name: {key: usage_summary(value) for key, value in sorted(group.items())}
-            for name, group in groups.items()
-        },
-    }
+    return {"runs": [str(p) for p in runs], **summarize_usage(rows, usage_summary)}
 
 
 class HarnessRecords:

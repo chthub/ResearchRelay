@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import copy
 import os
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 
-from ..common import RelayError, load_json, write_json
 from ..modelrelay import ModelRelay, route_model
-from .base import MODEL_FIELDS, Provider, ProviderResources, secret_line
+from .base import Provider, ProviderResources, secret_line, snapshot_catalog_model
 
 NAME = "deepseek"
 MODEL = "deepseek-flash"
@@ -38,40 +36,16 @@ def deepseek_key() -> str:
 
 def snapshot(catalog: Path, output: Path, model_id: str = MODEL) -> dict:
     """Copy one model from Pi's bundled DeepSeek catalog and scan it for known secrets."""
-    entries = load_json(catalog).get(API, {}).values()
-    candidates = [m for m in entries if m.get("id") == model_id and m.get("type") == "chat"]
-    if len(candidates) != 1:
-        raise RelayError("Expected DeepSeek model missing from Pi's bundled catalog")
-    model = copy.deepcopy(candidates[0])
-    if model.pop("provider", None) != NAME or set(model) - MODEL_FIELDS:
-        raise RelayError("Unexpected DeepSeek model descriptor; review before snapshotting")
-    if model.get("baseUrl") != URL or model.get("api") != API:
-        raise RelayError("DeepSeek model is not on the reviewed public endpoint")
-    write_json(
-        output,
-        {
-            "providers": {
-                NAME: {
-                    "baseUrl": URL,
-                    "api": API,
-                    "apiKey": "$" + KEY_ENV,
-                    "models": [model],
-                }
-            }
-        },
+    result = snapshot_catalog_model(
+        catalog, output, model_id, NAME, API, URL, KEY_ENV,
+        label="DeepSeek",
+        missing_model="Expected DeepSeek model missing from Pi's bundled catalog",
     )
+
     from ..evidence import check_secrets
 
     check_secrets(output)
-    return {
-        "provider": NAME,
-        "model": model_id,
-        "context_window": model.get("contextWindow"),
-        "max_tokens": model.get("maxTokens"),
-        "output": str(output),
-        "model_called": False,
-        "credentials_copied": False,
-    }
+    return result
 
 
 class DeepSeekProvider(Provider):

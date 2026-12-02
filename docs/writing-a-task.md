@@ -180,6 +180,9 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 
 Keep CPU, runtime environment, GPU settings and budgets at the top level.
 `_gpu_example` in the example JSON is an illustration; add a real `gpu` object to enable jobs.
+The bundled `no-detach` Pi extension also recognizes `RELAY_REJECT_SLEEP=1` and
+`RELAY_BASH_PIPEFAIL=1` in Pi's environment for standalone use. The harness does not set them,
+and they are not runtime JSON options.
 
 ```bash
 researchrelay harness prepare --task /tmp/toy/task.json --runtime outputs/setup/runtime.json
@@ -193,8 +196,9 @@ researchrelay harness audit --run runs/toy-1
 `--approve` and always needs a new output directory. `researchrelay harness freeze` builds a
 sealed launch package from a git commit and includes a copy of the scorer. External data
 paths can still refer to live files: keep them fixed for the run. The default Slurm template
-is available from a checkout or the installed wheel; its generated script is for a Slurm
-cluster. Use
+and the bundled role prompts and Pi extensions are available from a checkout or the installed
+wheel. Install the Pi Node dependencies separately. The default template generates a script for a
+Slurm cluster. Use
 `--template-dir` with [`examples/local/`](../examples/local/) to launch on the current machine.
 During freeze, `--set roles.worker.contextWindow=VALUE` changes the context window in the
 frozen worker model descriptor; direct runs take it from the descriptor itself.
@@ -372,6 +376,7 @@ The built-in providers show the range:
   append can leave a request unrecorded. The cap tracks relays configured to use this ledger.
 
 Register a new provider by adding it to `_register_builtins` in `providers/__init__.py`, or
-by calling `providers.register(MyProvider())` before the CLI runs. For a provider using
-a different Pi API, select its accounting adapter in
-`pi-extensions/research-tools/accounting.ts`; unlisted providers use OpenAI completions accounting.
+by calling `providers.register(MyProvider())` before the CLI runs. Add its name to the provider
+type in `pi-extensions/research-tools/accounting.ts`. In the same file, select the matching Pi
+API module and its `streamSimple` delegate (the default branch uses OpenAI completions).
+Python registration alone does not add a Pi stream implementation for a new API protocol.

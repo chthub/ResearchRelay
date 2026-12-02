@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 TOKEN_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens")
@@ -148,54 +149,58 @@ class UsageCollector:
                 "source": "runtime_snapshot",
             }
 
-    @staticmethod
-    def _summary(records: list[dict]) -> dict:
-        measured = [r for r in records if r.get("usage") is not None]
-        priced = [
-            r
-            for r in measured
-            if isinstance(r.get("cost"), dict) and r["cost"].get("total") is not None
-        ]
-        tokens = {key: sum(r["usage"].get(key, 0) or 0 for r in measured) for key in TOKEN_FIELDS}
-        denominator = sum(tokens[key] for key in ("input", "cacheRead", "cacheWrite"))
-        return {
-            "requests": len(records),
-            "usage_requests": len(measured),
-            "cost_requests": len(priced),
-            "missing_usage_requests": len(records) - len(measured),
-            "missing_cost_requests": len(records) - len(priced),
-            "tokens": tokens,
-            "cache_hit_numerator": tokens["cacheRead"],
-            "cache_hit_denominator": denominator,
-            "cache_hit_rate": tokens["cacheRead"] / denominator if denominator else None,
-            "cost_usd": {
-                key: sum(r["cost"].get(key, 0) or 0 for r in priced) for key in COST_FIELDS
-            }
-            if priced
-            else None,
-            "sources": dict(Counter(r.get("source", "missing") for r in records)),
-        }
-
     def report(self) -> dict:
-        records = list(self.calls.values())
-        roles, experiments, models = defaultdict(list), defaultdict(list), defaultdict(list)
-        for record in records:
-            self._price(record)
-            roles[record["role"]].append(record)
-            experiments[
-                str(record["experiment"]) if record["experiment"] is not None else "unassigned"
-            ].append(record)
-            models[record["provider"] + "/" + record["model"]].append(record)
+        rows = list(self.calls.values())
+        for row in rows:
+            self._price(row)
         return {
             "note": NOTE,
-            "totals": self._summary(records),
-            "by_role": {key: self._summary(value) for key, value in sorted(roles.items())},
-            "by_experiment": {
-                key: self._summary(value) for key, value in sorted(experiments.items())
-            },
-            "by_model": {key: self._summary(value) for key, value in sorted(models.items())},
+            **summarize_usage(rows, usage_totals),
             "prices": list(self.prices.values()),
         }
+
+
+def usage_totals(records: list[dict]) -> dict:
+    measured = [r for r in records if r.get("usage") is not None]
+    priced = [
+        r
+        for r in measured
+        if isinstance(r.get("cost"), dict) and r["cost"].get("total") is not None
+    ]
+    tokens = {key: sum(r["usage"].get(key, 0) or 0 for r in measured) for key in TOKEN_FIELDS}
+    denominator = sum(tokens[key] for key in ("input", "cacheRead", "cacheWrite"))
+    return {
+        "requests": len(records),
+        "usage_requests": len(measured),
+        "cost_requests": len(priced),
+        "missing_usage_requests": len(records) - len(measured),
+        "missing_cost_requests": len(records) - len(priced),
+        "tokens": tokens,
+        "cache_hit_numerator": tokens["cacheRead"],
+        "cache_hit_denominator": denominator,
+        "cache_hit_rate": tokens["cacheRead"] / denominator if denominator else None,
+        "cost_usd": {
+            key: sum(r["cost"].get(key, 0) or 0 for r in priced) for key in COST_FIELDS
+        }
+        if priced
+        else None,
+        "sources": dict(Counter(r.get("source", "missing") for r in records)),
+    }
+
+
+def summarize_usage(rows: list[dict], summarize: Callable[[list[dict]], dict]) -> dict:
+    roles, experiments, models = defaultdict(list), defaultdict(list), defaultdict(list)
+    for row in rows:
+        roles[row["role"]].append(row)
+        experiment = row.get("experiment")
+        experiments[str(experiment) if experiment is not None else "unassigned"].append(row)
+        models[f"{row.get('provider', 'unknown')}/{row.get('model', 'unknown')}"].append(row)
+    return {
+        "totals": summarize(rows),
+        "by_role": {key: summarize(value) for key, value in sorted(roles.items())},
+        "by_experiment": {key: summarize(value) for key, value in sorted(experiments.items())},
+        "by_model": {key: summarize(value) for key, value in sorted(models.items())},
+    }
 
 
 def markdown(report: dict) -> list[str]:

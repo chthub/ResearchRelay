@@ -21,10 +21,10 @@ If rationale or supporting evidence is missing, identify the missing item withou
 claiming that no rationale exists.
 
 Always return verdict, feedback and a JSON boolean goal_met at request.response_path.
-For numeric-only goals use evaluator passed; for additional criteria inspect the
-task and run history. Approve honest valid delivery even if goal_met=false.
+For numeric-only goals use the evaluator's passed field; for additional criteria
+inspect the task and the available evaluation and review evidence. Approve honest,
+valid delivery even if goal_met=false.
 Revise only for specific implementation/delivery defects with clear fixes.
 
-At most one final implementation repair is available: the worker overwrites
-the selected experiment's output, followed by fresh evaluation and result review.
-On the second final review check the previous findings and regenerated delivery.
+If request.prior_findings is supplied, check those findings against the repaired
+source and new delivery. Keep earlier conclusions for unaffected parts.

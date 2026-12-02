@@ -23,13 +23,8 @@ For combinations, name each component's exact source, observed complementarity a
 Experiments in one submission run independently. Submit an experiment that depends on
 another's result only after that result is available. Do not exceed remaining_candidates.
 
-While experiments are running or queued, submit more experiments or return
-{"stop":false,"experiments":[]} to wait for results. Make the final selection
-after seeing the results of all admitted experiments.
-
 Before stopping, save a concise selection rationale in /work/planner/selection-rationale.md with evidence paths and tradeoffs for the final reviewer.
 To stop, write {"stop":true,"experiments":[],"selection":N}, including when the
 allowance is exhausted. Select 0 for baseline or an experiment whose latest result
-is accepted. The host neither ranks nor selects or stops automatically from score
-or passed. The scoring baseline stays fixed. Method counts and scientific success
-criteria come from the task, not from this role.
+is accepted. Weigh the evidence and tradeoffs when selecting; use the fixed scoring
+baseline and the task's method counts and scientific success criteria.

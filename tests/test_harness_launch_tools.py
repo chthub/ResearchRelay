@@ -717,4 +717,66 @@ def test_input_texts_snapshot_is_fresh_and_small(tmp_path):
         for p in (tmp_path / "out").rglob("*")
         if p.is_file()
     )
-    assert files == ["T1/README.md", "T1/external/notes.json"]
+    assert files == ["materials/README.md", "materials/external/notes.json"]
+
+
+def test_input_texts_snapshot_keys_copies_by_input_name(tmp_path):
+    inputs = {}
+    for name in ("training", "reference"):
+        root = tmp_path / name / "materials"
+        root.mkdir(parents=True)
+        (root / "README.md").write_text(name)
+        inputs[name] = str(root)
+
+    out = tmp_path / "out"
+    package.snapshot_input_texts({"inputs": inputs}, out)
+
+    assert {
+        file.relative_to(out).as_posix(): file.read_text() for file in out.rglob("*.md")
+    } == {"training/README.md": "training", "reference/README.md": "reference"}
+
+
+def test_input_texts_snapshot_skips_links_to_private_files_and_directories(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    truth = private / "truth.json"
+    truth.write_text('{"expected": 42}')
+    public = tmp_path / "public"
+    public.mkdir()
+    (public / "README.md").write_text("public")
+    (public / "truth.json").symlink_to(truth)
+    (public / "extra").symlink_to(private, target_is_directory=True)
+    (public / "missing.md").symlink_to(private / "missing.md")
+    out = tmp_path / "out"
+
+    package.snapshot_input_texts({"inputs": {"data": str(public)}}, out)
+
+    assert list((out / "data").iterdir()) == [out / "data/README.md"]
+
+
+@pytest.mark.parametrize("link_in_baseline", [False, True], ids=["input-root", "baseline"])
+def test_freeze_rejects_public_links_that_would_be_followed(offline_package, link_in_baseline):
+    root, _ = offline_package
+    private = root / "private"
+    private.mkdir()
+    truth = private / "truth.json"
+    truth.write_text('{"expected": 42}')
+    task_path = root / "task.json"
+    task = read_json(task_path)
+    task["evaluator"]["private_inputs"] = {"truth": str(truth)}
+    if link_in_baseline:
+        (root / "baseline/truth.json").symlink_to(truth)
+    else:
+        link = root / "link"
+        link.symlink_to(private, target_is_directory=True)
+        task["inputs"]["data"] = str(link)
+    write_json(task_path, task)
+    out = root / "package"
+    args = parser().parse_args([
+        "freeze", "--task", str(task_path), "--runtime", str(root / "runtime.json"),
+        "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
+    ])
+
+    with pytest.raises(RelayError, match="symlinks"):
+        dispatch(args)
+    assert not out.exists()

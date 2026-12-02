@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import copy
 import os
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 
-from ..common import RelayError, load_json, write_json
+from ..common import RelayError, load_json
 from ..modelrelay import ModelRelay, route_model
-from .base import MODEL_FIELDS, Provider, ProviderResources, secret_line
+from .base import Provider, ProviderResources, secret_line, snapshot_catalog_model
 
 NAME = "anthropic"
 MODEL = "claude-haiku-5-5"
@@ -41,37 +40,11 @@ def claude_key() -> str:
 
 def snapshot(catalog: Path, output: Path, model_id: str = MODEL) -> dict:
     """Copy one model descriptor; no host credential is needed to write it."""
-    entries = load_json(catalog).get(API, {}).values()
-    candidates = [m for m in entries if m.get("id") == model_id and m.get("type") == "chat"]
-    if len(candidates) != 1:
-        raise RelayError(f"Anthropic chat model {model_id!r} missing from the Pi catalog")
-    model = copy.deepcopy(candidates[0])
-    if model.pop("provider", None) != NAME or set(model) - MODEL_FIELDS:
-        raise RelayError("Unexpected Anthropic model descriptor; review before snapshotting")
-    if model.get("baseUrl") != URL or model.get("api") != API:
-        raise RelayError("Anthropic model is not on the reviewed public endpoint")
-    write_json(
-        output,
-        {
-            "providers": {
-                NAME: {
-                    "baseUrl": URL,
-                    "api": API,
-                    "apiKey": "$" + KEY_ENV,
-                    "models": [model],
-                }
-            }
-        },
+    return snapshot_catalog_model(
+        catalog, output, model_id, NAME, API, URL, KEY_ENV,
+        label="Anthropic",
+        missing_model=f"Anthropic chat model {model_id!r} missing from the Pi catalog",
     )
-    return {
-        "provider": NAME,
-        "model": model_id,
-        "context_window": model.get("contextWindow"),
-        "max_tokens": model.get("maxTokens"),
-        "output": str(output),
-        "model_called": False,
-        "credentials_copied": False,
-    }
 
 
 class ClaudeProvider(Provider):
