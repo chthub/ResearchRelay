@@ -170,8 +170,9 @@ researchrelay harness audit --run runs/toy-1
 
 `check` and `prepare` read no credentials and call no model. `run` refuses to start without
 `--approve` and always needs a new output directory. `researchrelay harness freeze` builds a
-sealed launch package from a git commit: [`examples/local/`](../examples/local/) launches it on
-the current machine, [`examples/slurm/`](../examples/slurm/) submits it to a Slurm cluster.
+sealed launch package from a git commit. The default Slurm template is available from a
+checkout or the installed wheel; its generated script is for a Slurm cluster. Use
+`--template-dir` with [`examples/local/`](../examples/local/) to launch on the current machine.
 
 To see the whole loop without a model, run the toy end-to-end test. A scripted fake Pi plays
 every role in real sandboxes:

@@ -8,12 +8,14 @@ import json
 import shutil
 import subprocess
 import tarfile
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from researchrelay.common import RelayError
 from researchrelay.harness import freeze as package
+from researchrelay.harness import pi_launch
 from researchrelay.harness.cli import dispatch, parser
 from researchrelay.harness.task import read_json, write_json
 
@@ -300,8 +302,21 @@ def test_freeze_rejects_private_inputs_in_effective_baseline_before_copy(
 
 
 @pytest.mark.integration
-def test_freeze_cli_real_shell_startup_and_seal(offline_package):
+@pytest.mark.parametrize("installed", [False, True], ids=["checkout", "wheel"])
+def test_freeze_cli_real_shell_startup_and_seal(offline_package, monkeypatch, installed):
     root, calls = offline_package
+    if installed:
+        wheel = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
+        site = root / "site-packages"
+        includes = wheel["targets"]["wheel"]["force-include"]
+        for source, target in includes.items():
+            if source.startswith("examples/slurm/"):
+                destination = site / target
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / source, destination)
+        monkeypatch.setattr(package, "__file__", str(site / "researchrelay/harness/freeze.py"))
+        monkeypatch.setattr(pi_launch, "PROJECT", root)
+        monkeypatch.setattr(pi_launch, "PACKAGE_ROOT", site / "researchrelay")
     out = root / "package"
     args = parser().parse_args(
         [

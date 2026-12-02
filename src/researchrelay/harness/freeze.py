@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..common import RelayError
-from .pi_launch import role_config
+from .pi_launch import resource_path, role_config
 from .task import Task, check_baseline_inputs, read_json, write_json
 
 
@@ -353,7 +353,7 @@ def freeze(args: argparse.Namespace) -> dict:
         private_inputs = task["evaluator"].get("private_inputs", {})
         check_baseline_inputs(original, tuple(Path(path) for path in private_inputs.values()))
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
-    templates = args.template_dir or Path(__file__).resolve().parents[3] / "examples/slurm"
+    templates = args.template_dir or resource_path("examples/slurm")
     template = read_json(templates / "template.json")
     if reuse:
         task = relocate(task, reuse, out)

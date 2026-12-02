@@ -149,10 +149,9 @@ def act(runner, workspace, role="worker", on_question=None, **extra):
 def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
     build = tomllib.loads((PROJECT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
     includes = build["targets"]["wheel"].get("force-include", {})
-    assert {"config/harness-roles", "pi-extensions"} <= includes.keys()
     installed = tmp_path / "site-packages"
-    for source, target in includes.items():
-        shutil.copytree(PROJECT / source, installed / target)
+    for source in ("config/harness-roles", "pi-extensions"):
+        shutil.copytree(PROJECT / source, installed / includes[source])
     package = installed / "researchrelay"
     monkeypatch.setattr(pi_launch, "PACKAGE_ROOT", package)
     monkeypatch.setattr(pi_launch, "PROJECT", tmp_path / "no-checkout")
