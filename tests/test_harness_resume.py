@@ -79,8 +79,8 @@ def frozen_evaluation(tmp_path):
     value = json.loads(path.read_text())
     value["evaluator"].update(
         directory=str(package / "source/evaluator"),
-        generate=["generate"],
-        finalize=["finalize"],
+        generate=["/bin/generate"],
+        finalize=["/bin/finalize"],
         delivery_inputs={"delivery": str(delivery_input)},
         parameters={"count": 1},
     )
@@ -96,9 +96,9 @@ def frozen_evaluation(tmp_path):
 @pytest.mark.parametrize(
     ("field", "replacement"),
     [
-        ("command", ["different-score"]),
-        ("generate", ["different-generate"]),
-        ("finalize", ["different-finalize"]),
+        ("command", ["/bin/different-score"]),
+        ("generate", ["/bin/different-generate"]),
+        ("finalize", ["/bin/different-finalize"]),
         ("parameters", {"count": True}),
         ("private_inputs", {"other": "private/expected.txt"}),
         ("private_inputs", {"expected": "private/other.txt"}),
