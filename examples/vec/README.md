@@ -1,14 +1,17 @@
 # Virtual Embryo Challenge task bundle
 
 This bundle connects the three tasks of the
-[Virtual Embryo Challenge 2026](https://virtualembryo.ai) to the generic harness. Everything
-VEC-specific is here: scorers, prepare scripts, role guidance, audit plugins, the evidence
-packager and the competition API client. The core package `researchrelay` never imports
-this directory.
+[Virtual Embryo Challenge 2026](https://virtualembryo.ai) to the generic harness. It contains
+the VEC scorers, prepare scripts, role guidance, audit plugins, evidence packager and API client.
+The core package `researchrelay` never imports this directory.
 
 This is the adapter for archived competition research. Challenge data and the historical runtime
 JSON are not included. For a new task, start with the [toy example](../toy/) and the
 [task-writing guide](../../docs/writing-a-task.md).
+
+From the repository root, install the optional dependencies with `uv sync --locked --extra scoring`
+and run `make test-vec`. Tests live in `tests/vec/`, with three baseline test files at
+`tests/test_harness_t[123].py` because the baseline builder updates those files in place.
 
 ## The three tasks
 
@@ -123,6 +126,9 @@ command; it never submits.
 .venv/bin/researchrelay harness audit --run RUN --plugin examples/vec/vec_audit.py
 .venv/bin/python examples/vec/evidence.py --run RUN --launch LAUNCH_PACKAGE
 ```
+
+For the challenge-specific dashboard columns, run
+`scripts/dashboard.sh --profile examples/vec/dashboard.json` from the repository root.
 
 The audit writes a new report directory next to the run. It never reads private truth,
 reruns generation or scoring, or calls a model.

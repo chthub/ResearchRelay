@@ -1,23 +1,31 @@
 {
-  "provider": "openai-codex",
-  "model": "gpt-6.1-sol",
+  "provider": "glm-local",
+  "model": "glm-5.3-flash-local",
   "thinking": "high",
   "snapshot": "/absolute/path/to/models.json",
   "runtime_env": "/absolute/path/to/python-environment",
   "node_modules": "/absolute/path/to/node_modules",
-  "cpus": 2,
-  "max_workers": 2,
+  "cpus": 6,
+  "max_workers": 1,
   "max_worker_retries": 1,
-  "seconds": 3600,
-  "candidates": 10,
-  "model_calls": 200,
-  "default_tools": [
-    "read",
-    "write",
-    "edit",
-    "bash"
+  "seconds": 1800,
+  "candidates": 1,
+  "model_calls": 60,
+  "default_tools": ["+codemode"],
+  "extensions": [
+    {"mount": "~/.pi/agent/npm", "load": "node_modules/pi-web-access"},
+    {"mount": "~/pi_development/pi-lsp-adapter", "load": "."},
+    {"mount": "~/pi_development/pi-async-bash", "load": "."}
   ],
-  "extensions": [],
-  "skills": [],
-  "_gpu_example": "Optional; copy this as a top-level setting and supply your own account and partition: \"gpu\": {\"backend\": \"slurm\", \"roles\": [\"worker\"], \"max_gpus_per_job\": 1, \"max_minutes_per_job\": 30, \"slurm\": {\"account\": \"ACCOUNT\", \"partition\": \"PARTITION\", \"gpu_type\": \"a100\", \"cpus_per_gpu\": 32, \"memory_per_gpu\": \"80G\"}}"
+  "skills": ["/absolute/path/to/ResearchRelay/agent-skills/paper-lookup"],
+  "network": "logged_proxy",
+  "web_search_config": "~/.pi/agent/web-search.json",
+  "lsp_dir": "~/.pi/agent/lsp",
+  "roles": {
+    "planner": {"thinking": "high"},
+    "worker": {"thinking": "high"},
+    "experiment_reviewer": {"thinking": "high"},
+    "finish_reviewer": {"thinking": "high"}
+  },
+  "compaction": {"enabled": true, "reserveTokens": 50000, "keepRecentTokens": 20000}
 }

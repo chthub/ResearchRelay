@@ -3,9 +3,9 @@
 import json
 
 import pytest
-from test_closeout_plugins import load, put
-from test_harness_closeout import jsonl
-from test_spatial_closeout_plugins import score_candidate
+
+from .test_spatial_closeout_plugins import score_candidate
+from .test_vec_closeout_plugins import jsonl, load, put
 
 
 def test_outcomes_exact_rows_pending_and_declarations(tmp_path):

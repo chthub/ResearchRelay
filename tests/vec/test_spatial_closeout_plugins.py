@@ -7,9 +7,10 @@ import h5py
 import numpy as np
 import pytest
 from scipy import sparse
-from test_closeout_plugins import load, put
 
 from researchrelay.harness.plugins.mechanical import records
+
+from .test_vec_closeout_plugins import load, put
 
 BOARDS = ["T2:embryo:val_interp", "T2:heart:val_interp", "T2:heart:val_extrap"]
 T2_NAMES = [

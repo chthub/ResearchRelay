@@ -5,12 +5,20 @@ from argparse import Namespace
 import anndata as ad
 import numpy as np
 import pytest
-from conftest import BOARD_CONTRACTS, SNAPSHOT, T2_ANCHORS, T3_ANCHORS, write_stage
 from vec_tools.baseline import copy_last
 from vec_tools.contract import Panel, validate
 from vec_tools.scoring import local_score
 
 from researchrelay.common import RelayError, load_json, write_json
+
+from .conftest import (
+    BOARD_CONTRACTS,
+    SNAPSHOT,
+    T2_ANCHORS,
+    T3_ANCHORS,
+    make_board_fixture,
+    write_stage,
+)
 
 # Shared rejection paths need one board per task; happy paths retain all four boards.
 REPRESENTATIVE_BOARDS = ["T2:heart:val_interp", "T3:gata4"]
@@ -172,8 +180,6 @@ def test_wrong_floor_for_task_rejected(board_fixture):
 
 
 def test_t2_setting_must_match_board_name(tmp_path):
-    from conftest import make_board_fixture
-
     fixture = make_board_fixture(tmp_path / "b", "T2:heart:val_interp")
     index_path = fixture["panel_dir"] / "index.json"
     index = load_json(index_path)
@@ -184,8 +190,6 @@ def test_t2_setting_must_match_board_name(tmp_path):
 
 
 def test_wt_identity_refuses_knockout_source(tmp_path):
-    from conftest import make_board_fixture
-
     fixture = make_board_fixture(tmp_path / "b", "T3:gata4")
     fixture["source"] = fixture["target"]  # the Gata4 KO stage is not the wild type
     with pytest.raises(RelayError, match="knockout"):
@@ -251,8 +255,6 @@ def test_scoring_validates_input_against_board(board_fixture, tmp_path):
 @pytest.mark.integration
 def test_scoring_rejects_conflicting_task_or_setting(tmp_path):
     pytest.importorskip("veckit")
-    from conftest import make_board_fixture
-
     fixture = make_board_fixture(tmp_path / "b", "T2:embryo:val_interp")
     prediction, _ = floor(fixture, tmp_path)
     with pytest.raises(RelayError, match="setting"):
@@ -264,8 +266,6 @@ def test_scoring_rejects_conflicting_task_or_setting(tmp_path):
 @pytest.mark.integration
 def test_target_needs_celltypes_for_probe(tmp_path):
     pytest.importorskip("veckit")
-    from conftest import make_board_fixture
-
     fixture = make_board_fixture(tmp_path / "b", "T3:gata4")
     prediction, _ = floor(fixture, tmp_path)
     fixture["target"] = write_stage(

@@ -1,13 +1,11 @@
 PY := .venv/bin/python
 CLI := .venv/bin/researchrelay
-# VEC competition tools (task bundle, not part of the core package).
-VEC := PYTHONPATH="$(CURDIR)/examples/vec" $(PY) -m vec_tools
 TESTS ?=
 PYTEST_ARGS ?=
 TEST_ENV := PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
 	PYTHONPATH="$(CURDIR)/src:$(CURDIR)/tests"
 
-.PHONY: setup doctor test test-integration test-all require-tests fixture baseline validate public help
+.PHONY: setup doctor test test-integration test-core test-vec test-all require-tests help
 setup:
 	uv sync --locked --link-mode=copy
 doctor:
@@ -18,16 +16,12 @@ test: require-tests
 	$(TEST_ENV) $(PY) -m pytest -m "not integration" $(TESTS) $(PYTEST_ARGS)
 test-integration: require-tests
 	$(TEST_ENV) $(PY) -m pytest -m integration $(TESTS) $(PYTEST_ARGS)
+test-core:
+	$(TEST_ENV) $(PY) -m pytest --full-suite --ignore=tests/vec --ignore-glob '*/test_harness_t[123].py' $(PYTEST_ARGS)
+# VEC's baseline builder updates these three test files at their original paths.
+test-vec:
+	$(TEST_ENV) $(PY) -m pytest --full-suite tests/vec tests/test_harness_t[123].py $(PYTEST_ARGS)
 test-all:
 	$(TEST_ENV) $(PY) -m pytest --full-suite $(PYTEST_ARGS)
-fixture: data/fixture/index.json
-data/fixture/index.json:
-	$(VEC) fixture --out data/fixture
-baseline: fixture
-	$(VEC) baseline --input data/fixture/synthetic.h5ad --out outputs/mock/prediction.h5ad --panel-dir data/fixture --board T1:mock --normalization log1p_normalized --seed 42
-validate:
-	$(VEC) validate --input outputs/mock/prediction.h5ad --panel-dir data/fixture --board T1:mock
-public:
-	$(VEC) public --out data/public/$$(date -u +%Y%m%dT%H%M%SZ)
 help:
 	$(CLI) --help

@@ -20,7 +20,7 @@ import pytest
 from researchrelay.harness.evaluator import EvaluatorRunner
 from researchrelay.harness.task import Evaluator, Task
 
-EXAMPLE = Path(__file__).parents[1] / "examples/vec"
+EXAMPLE = Path(__file__).parents[2] / "examples/vec"
 RUNTIME = Path(sys.prefix)
 PYTHON = "/opt/venv/bin/python"
 

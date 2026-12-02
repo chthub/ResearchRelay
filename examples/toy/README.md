@@ -32,7 +32,7 @@ researchrelay harness run --task /tmp/toy/task.json --runtime outputs/setup/runt
 ```
 
 `outputs/setup/runtime.json` names your model and resources; see
-[`config/harness-runtime.example.json`](../../config/harness-runtime.example.json).
+[`config/harness-runtime.minimal.example.json`](../../config/harness-runtime.minimal.example.json).
 
 ## Without a model
 

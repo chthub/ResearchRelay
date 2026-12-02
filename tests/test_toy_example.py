@@ -95,7 +95,7 @@ def test_toy_task_full_run_with_fake_model(tmp_path, monkeypatch):
     assert experiment["accepted"] and experiment["evaluation"]["passed"]
     assert experiment["evaluation"]["score"] > 0.95 > baseline["score"]
     assert result["selection"]["number"] == 1
-    assert "DEGREE = 5" in (out / "work/worker_reviewer1/output/predict.py").read_text()
+    assert "math.sin(2 * x)" in (out / "work/worker_reviewer1/output/predict.py").read_text()
     with (out / "delivery/predictions.csv").open() as handle:
         delivered = list(csv.DictReader(handle))
     assert len(delivered) == 200 and all(math.isfinite(float(row["y"])) for row in delivered)
