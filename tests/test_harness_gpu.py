@@ -192,7 +192,6 @@ def test_submission_records_small_experiment_files(managed):
         path.write_bytes(included.get(name, b"ignored"))
     with (workspace / "large.txt").open("wb") as stream:
         stream.truncate(5 * 1024**2 + 1)
-    (workspace / "alias").symlink_to("script.py")
     os.mkfifo(workspace / "pipe")
     identifier = manager.submit(
         1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}

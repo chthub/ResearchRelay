@@ -110,6 +110,18 @@ def test_real_generate_score_deliver_private_isolation(
 
 
 @pytest.mark.integration
+def test_run_path_can_include_a_symlink(setup, tmp_path: Path):
+    task, candidate, root = setup
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    instance = runner(task, alias / root.name)
+    try:
+        assert instance.evaluate(alias / candidate.name).score == 3
+    finally:
+        instance.close()
+
+
+@pytest.mark.integration
 def test_direct_score_and_valid_goal_unmet_delivery(setup, tmp_path: Path):
     task, candidate, root = setup
     task = dataclasses.replace(
