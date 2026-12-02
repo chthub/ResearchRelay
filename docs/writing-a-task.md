@@ -342,7 +342,14 @@ The built-in providers show the range:
   the model relay inserts the current access token for each request. Override the default login
   path (`~/.pi/agent/auth.json`) with `RELAY_CODEX_AUTH_FILE` or set `auth_file` in the runtime.
   Per-role `auth_refresh_wait_seconds` controls how long to wait for a refreshed login (default 60);
-  `auth_refresh_command` can replace the host-side Pi command with a list of argv strings.
+  `auth_refresh_command` can replace the host-side Pi CLI executable and its leading
+  arguments. The host sets `PI_CODING_AGENT_DIR` to the selected account file's parent
+  directory and appends Pi's noninteractive print arguments: `--print --no-session
+  --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes
+  --no-context-files --provider openai-codex --model <model> --thinking off
+  --system-prompt "Reply OK." OK`. A wrapper that uses Pi's usual profile layout
+  should update `auth.json` in that directory. Omit the hook to refresh an
+  arbitrarily named account file with Pi's OAuth resolver, without inference.
 - [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API reached through the
   same host-side relay. Set `RELAY_DEEPSEEK_KEY_FILE` to the private file holding the API key.
   Role sandboxes get a placeholder key.
