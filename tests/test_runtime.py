@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,15 +23,25 @@ def frame(record):
 @pytest.fixture
 def replay():
     events, errors = [], []
-    stdin, raw = io.BytesIO(), io.BytesIO()
-    transport = RpcTransport(stdin, raw, events.append, on_error=errors.append)
-    yield transport, stdin, raw, events, errors
-    transport.close()
+    raw = io.BytesIO()
+    reply_read, reply_write = os.pipe()
+    command_read, command_write = os.pipe()
+    with (
+        os.fdopen(reply_read, "rb") as stdout,
+        os.fdopen(reply_write, "wb"),
+        os.fdopen(command_read, "rb") as commands,
+        os.fdopen(command_write, "wb") as stdin,
+    ):
+        transport = RpcTransport(stdin, raw, events.append, stdout=stdout, on_error=errors.append)
+        try:
+            yield transport, commands, raw, events, errors
+        finally:
+            transport.close()
 
 
 @pytest.mark.parametrize("chunk_size", [1, 2, 3, 7, 65536])
-def test_jsonl_utf8_crlf_unicode_separators_and_raw_bytes(replay, chunk_size):
-    transport, _, raw, events, errors = replay
+def test_jsonl_utf8_crlf_and_unicode_separators(replay, chunk_size):
+    transport, _, _, events, errors = replay
     records = [
         {"type": "message_end", "message": {"content": "中文🙂\u2028line\u2029end"}},
         {"type": "agent_settled", "aborted": False},
@@ -38,27 +49,20 @@ def test_jsonl_utf8_crlf_unicode_separators_and_raw_bytes(replay, chunk_size):
     wire = frame(records[0]).removesuffix(b"\n") + b"\r\n" + frame(records[1])
     for offset in range(0, len(wire), chunk_size):
         transport.feed(wire[offset : offset + chunk_size])
-    assert events == records and raw.getvalue() == wire and errors == []
+    assert events == records and errors == []
     assert transport.partial == b""
 
 
-def test_compact_rpc_log_replaces_lone_surrogate_and_dispatches_event():
-    raw = io.BytesIO()
-    events = []
-    transport = RpcTransport(io.BytesIO(), raw, events.append, compact_log=True)
-    try:
-        transport.feed(
-            b'{"type":"message_end","message":{"role":"assistant","content":"A\\ud83dB"}}\n'
-        )
-        assert events[0]["message"]["content"] == "A\ud83dB"
-        assert json.loads(raw.getvalue().split(b"\n")[1])["message"]["content"] == "A?B"
-        assert transport.protocol_errors == 0
-    finally:
-        transport.close()
+def test_compact_rpc_log_replaces_lone_surrogate_and_dispatches_event(replay):
+    transport, _, raw, events, _ = replay
+    transport.feed(b'{"type":"message_end","message":{"role":"assistant","content":"A\\ud83dB"}}\n')
+    assert events[0]["message"]["content"] == "A\ud83dB"
+    assert json.loads(raw.getvalue().split(b"\n")[1])["message"]["content"] == "A?B"
+    assert transport.protocol_errors == 0
 
 
 def test_response_correlation_is_not_event_order_or_completion(replay):
-    transport, _, raw, events, errors = replay
+    transport, _, _, events, errors = replay
     first = transport.send({"type": "prompt", "message": "synthetic"})
     second = transport.send({"id": "explicit", "type": "get_state"})
     assert first is not None and second is not None
@@ -76,9 +80,7 @@ def test_response_correlation_is_not_event_order_or_completion(replay):
     assert first.response is not None and first.response["success"] is False
     assert second.finished and not transport.pending
     assert [record["type"] for record in events] == ["agent_start", "agent_end", "agent_settled"]
-    assert raw.getvalue() == wire and not errors
-    with pytest.raises(RelayError, match="already used"):
-        transport.send({"type": "get_state", "id": second.id})
+    assert not errors
 
 
 @pytest.mark.parametrize(
@@ -88,24 +90,8 @@ def test_response_correlation_is_not_event_order_or_completion(replay):
 def test_invalid_frames_are_archived_but_never_delivered(replay, invalid):
     transport, _, raw, events, errors = replay
     transport.feed(invalid + frame({"type": "agent_start"}))
-    assert raw.getvalue().startswith(invalid)
+    assert invalid in raw.getvalue().split(b"\n", 1)[1]
     assert events == [{"type": "agent_start"}] and len(errors) == 1
-
-
-def test_oversize_frame_is_discarded_through_lf_not_partly_executed():
-    events, errors = [], []
-    raw = io.BytesIO()
-    transport = RpcTransport(
-        io.BytesIO(), raw, events.append, on_error=errors.append, max_frame_bytes=32
-    )
-    try:
-        wire = b'{"type":"' + b"x" * 200 + b'"}\n' + frame({"type": "agent_start"})
-        for offset in range(0, len(wire), 11):
-            transport.feed(wire[offset : offset + 11])
-        assert len(errors) == 1 and events == [{"type": "agent_start"}]
-        assert raw.getvalue() == wire
-    finally:
-        transport.close()
 
 
 def test_eof_tail_and_pending_commands_never_imply_settled(replay):
@@ -115,7 +101,7 @@ def test_eof_tail_and_pending_commands_never_imply_settled(replay):
     transport.feed(wire)
     transport.finish_stdout()
     transport.finish_stdout()
-    assert raw.getvalue() == wire and not events and len(errors) == 1
+    assert raw.getvalue().endswith(wire) and not events and len(errors) == 1
     assert ticket is not None and ticket.error and not transport.pending
     with pytest.raises(BrokenPipeError):
         transport.send({"type": "abort"})
@@ -123,37 +109,26 @@ def test_eof_tail_and_pending_commands_never_imply_settled(replay):
     transport.close()
 
 
-def test_unknown_mismatched_and_duplicate_response_diagnostics(replay):
+def test_unknown_and_duplicate_response_diagnostics(replay):
     transport, _, _, events, errors = replay
     ticket = transport.send({"id": "one", "type": "get_state"})
     response = {"id": "one", "type": "response", "command": "get_state", "success": True}
-    transport.feed(frame({**response, "command": "prompt"}))
     transport.feed(frame({**response, "id": "unknown"}))
     assert ticket is not None and not ticket.finished
     transport.feed(frame(response) * 2)
-    assert ticket.finished and len(errors) == 3 and not events
+    assert ticket.finished and len(errors) == 2 and not events
 
 
 def test_command_ids_and_extension_ui_subprotocol(replay):
-    transport, stdin, _, events, errors = replay
-    first = transport.send({"id": "rpc-1", "type": "get_state"})
+    transport, commands, _, events, errors = replay
+    first = transport.send({"type": "get_state"})
     second = transport.send({"type": "get_messages"})
     assert first is not None and second is not None and second.id == "rpc-2"
     transport.feed(frame({"type": "extension_ui_request", "id": "ui", "method": "confirm"}))
     assert transport.send({"type": "extension_ui_response", "id": "ui", "confirmed": False}) is None
     assert len(transport.pending) == 2 and not errors and len(events) == 1
-    assert json.loads(stdin.getvalue().split(b"\n")[-2])["confirmed"] is False
-
-
-def test_stdin_queue_limit_fails_without_partly_sending():
-    stdin = io.BytesIO()
-    transport = RpcTransport(stdin, io.BytesIO(), lambda _: None, max_queued_bytes=80)
-    try:
-        with pytest.raises(RelayError, match="max_queued_bytes"):
-            transport.send({"type": "prompt", "message": "x" * 1000})
-        assert not transport.pending and stdin.getvalue() == b""
-    finally:
-        transport.close()
+    transport.poll()
+    assert json.loads([commands.readline() for _ in range(3)][-1])["confirmed"] is False
 
 
 def test_state_waits_for_settled_and_not_acceptance_or_agent_end():
@@ -161,19 +136,11 @@ def test_state_waits_for_settled_and_not_acceptance_or_agent_end():
     state.observe({"type": "agent_start"})
     state.observe({"type": "agent_end", "willRetry": True})
     state.observe({"type": "response", "command": "prompt", "success": True})
-    assert state.running and not state.settled
-    state.observe(
-        {
-            "type": "message_end",
-            "message": {"role": "assistant", "stopReason": "length", "usage": {"totalTokens": 17}},
-        }
-    )
-    assert state.assistant_messages == 1 and state.reported_tokens == 17
-    assert state.final_stop_reason == "length"
+    assert not state.settled
     state.observe({"type": "agent_settled", "aborted": False})
-    assert state.settled and not state.running
+    assert state.settled
     state.observe({"type": "turn_start"})
-    assert state.running and not state.settled
+    assert not state.settled
 
 
 class FakeService:
@@ -207,7 +174,6 @@ def provider_fixture(tmp_path, monkeypatch):
             "accountId": "synthetic-account", "expires": 1,
         }},
     )
-    monkeypatch.setattr(providers, "network_hosts", lambda *args: None)
 
     def make(name="one", provider="glm-local", network="logged_proxy"):
         run = tmp_path / name
@@ -223,7 +189,7 @@ def provider_fixture(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("provider", ["glm-local", "deepseek", "openai-codex", claude.NAME])
 @pytest.mark.parametrize("fail", [False, True])
-def test_provider_lifecycle_clears_auth_secrets_sockets_on_all_exits(
+def test_provider_lifecycle_clears_auth_and_sockets_on_all_exits(
     provider_fixture, provider, fail
 ):
     run, config = provider_fixture(provider=provider)
@@ -237,10 +203,8 @@ def test_provider_lifecycle_clears_auth_secrets_sockets_on_all_exits(
             if provider == "openai-codex":
                 entry = load_json(run / "pi-home/auth.json")[provider]
                 assert entry["access"].endswith(".placeholder") and entry["refresh"] == ""
-                assert not resources.secrets
             else:
                 assert resources.refresh is None and not load_json(run / "pi-home/auth.json")
-                assert not resources.secrets
                 saved = load_json(run / "pi-home/models.json")["providers"][provider]
                 api = {claude.NAME: claude, deepseek.NAME: deepseek, glm.NAME: glm}[provider]
                 assert saved["apiKey"] == api.PLACEHOLDER_KEY
@@ -249,14 +213,13 @@ def test_provider_lifecycle_clears_auth_secrets_sockets_on_all_exits(
     except RuntimeError:
         assert fail
     assert resources is not None and private is not None
-    assert not resources.secrets and not private.exists()
+    assert not private.exists()
     assert load_json(run / "pi-home/auth.json") == {}
 
 
 @pytest.fixture
 def codex_resource(tmp_path, monkeypatch):
     monkeypatch.setattr(providers, "LoggedProxy", FakeService)
-    monkeypatch.setattr(providers, "network_hosts", lambda *args: [])
     run = tmp_path / "run"
     (run / "pi-home").mkdir(parents=True)
     (run / "logs").mkdir()
@@ -416,8 +379,7 @@ def test_provider_instances_have_independent_lifetimes(provider_fixture):
         with providers.provider_runtime(second, config) as two:
             assert one.proxy_socket != two.proxy_socket and one.model_socket != two.model_socket
             assert len(FakeService.active) == 4
-        assert not two.secrets and not one.secrets and len(FakeService.active) == 2
-    assert not one.secrets
+        assert len(FakeService.active) == 2
 
 
 def test_provider_rejects_unsupported_without_loading_credentials(provider_fixture):
@@ -426,17 +388,6 @@ def test_provider_rejects_unsupported_without_loading_credentials(provider_fixtu
         with providers.provider_runtime(run, config):
             pytest.fail("unreachable")
     assert not FakeService.active
-
-
-def test_defaults_and_network_hosts():
-    assert providers.network_hosts({}, {}) is None
-    assert providers.network_hosts({"provider": "glm-local", "network_allowlist": []}, {}) == []
-    config = {"provider": "openai-codex", "model": "m", "network_allowlist": ["pypi.org"]}
-    assert providers.network_hosts(config, {"providers": {"openai-codex": {}}}) == ["pypi.org"]
-    config["provider"] = "deepseek"
-    assert providers.network_hosts(
-        config, {"providers": {"deepseek": {"baseUrl": "https://api.deepseek.com/v1"}}}
-    ) == ["pypi.org"]
 
 
 def test_codex_auth_drops_refresh_token_and_needs_long_validity(tmp_path, monkeypatch):

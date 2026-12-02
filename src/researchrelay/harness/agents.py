@@ -28,7 +28,6 @@ from ..agentbox import MODEL_PORT, PI_CLI, RestrictedMount, validate_role_mount_
 from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
 from ..runtime.providers import ProviderQuota, ProviderResources, provider_runtime
-from .contracts import Principal, digest
 from .evaluator import EvaluatorRunner, check_outputs
 from .events import emit
 from .gpu import GPUJobs
@@ -179,17 +178,11 @@ class PiAgents:
     ):
         if not math.isfinite(deadline) or deadline <= time.monotonic():
             raise AgentError("Run deadline has expired")
-        if type(max_model_calls) is not int or max_model_calls < 0:
-            raise AgentError("max_model_calls must be a nonnegative integer")
-        if type(cpus) is not int or not 1 <= cpus <= len(os.sched_getaffinity(0)):
-            raise AgentError("CPU request exceeds the current allocation")
         self.root = root.absolute()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.config = config
         self.runtime_env, self.node_modules = runtime_env, node_modules
         self.cpus, self.deadline, self.max_model_calls = cpus, deadline, max_model_calls
-        if type(used_model_calls) is not int or not 0 <= used_model_calls <= max_model_calls:
-            raise AgentError("Invalid previous model-call usage")
         self._model_calls = used_model_calls
         self._cpu_set = tuple(sorted(os.sched_getaffinity(0))[:cpus])
         self._batch_count = 1
@@ -241,15 +234,14 @@ class PiAgents:
                     fields.update(
                         role=session.role,
                         instance=session.private.name,
-                        instance_id=session.handle.context.principal.instance_id,
+                        instance_id=session.handle.context.instance_id,
                         experiment=self._experiment(session),
                     )
                     if (
                         event["killed"]
                         and not self._closed
                         and not session.disposed
-                        and session.handle.receipt is None
-                        and not session.handle.paused
+                        and session.handle.closure is None
                         and session.handle.process is not None
                         and session.handle.process.poll() is None
                     ):
@@ -293,13 +285,6 @@ class PiAgents:
 
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None:
         """Partition CPUs for assumptions; rolling roles claim each model call on demand."""
-        maximum = self.config.get("max_workers", 1)
-        if (
-            type(count) is not int
-            or type(maximum) is not int
-            or not 1 <= count <= min(self.cpus, maximum)
-        ):
-            raise AgentError("Worker batch exceeds cpus or max_workers")
         # The logical planner session persists on disk. Close its idle process so
         # an in-flight question can reopen it on the asking assumption's resources.
         if self._planner is not None:
@@ -435,8 +420,8 @@ class PiAgents:
             for name, source in sorted(sources.items()):
                 validate_role_mount_name(name)
                 source = source.absolute()
-                if source.is_symlink() or not source.exists():
-                    raise AgentError(f"Missing or symlinked role material: {name}")
+                if source.is_symlink():
+                    raise AgentError(f"Symlinked role material: {name}")
                 result.append(RestrictedMount(source, prefix + name))
         return tuple(result)
 
@@ -508,7 +493,7 @@ class PiAgents:
                 data = entry.get("data", {})
                 if (
                     entry.get("customType") == "harness_call_request"
-                    and data.get("instance_id") == session.handle.context.principal.instance_id
+                    and data.get("instance_id") == session.handle.context.instance_id
                 ):
                     self._grant_call(session, data["id"])
         return result
@@ -529,7 +514,7 @@ class PiAgents:
                             "model_usage",
                             role=session.role,
                             instance=session.private.name,
-                            instance_id=session.handle.context.principal.instance_id,
+                            instance_id=session.handle.context.instance_id,
                             experiment=session.request.get(
                                 "number",
                                 session.request.get(
@@ -578,7 +563,7 @@ class PiAgents:
                     prices=data.get("prices"),
                     trajectory=str(session.private / "logs/trajectory.jsonl"),
                 )
-            if data.get("instance_id") != session.handle.context.principal.instance_id:
+            if data.get("instance_id") != session.handle.context.instance_id:
                 continue
             if entry.get("customType") == "research_model_call" and data.get("phase") == "start":
                 identifier = data["call_id"]
@@ -737,10 +722,10 @@ class PiAgents:
             if time.monotonic() >= deadline:
                 raise AgentError("Role deadline exceeded")
             if not observation.running:
-                reason = observation.closure.reason if observation.closure else "process_exit"
+                reason = observation.closure[1] if observation.closure else "process_exit"
                 raise AgentError(
                     f"Pi exited before the role settled: {session.role} "
-                    f"{session.handle.context.principal.instance_id}; "
+                    f"{session.handle.context.instance_id}; "
                     f"reason={reason}; returncode={observation.returncode}"
                 )
             time.sleep(min(0.005, max(0, deadline - time.monotonic())))
@@ -768,7 +753,7 @@ class PiAgents:
         )
         private = self.root / folder
         private.mkdir(mode=0o700, exist_ok=True)
-        for name in ("logs", "host", "host/launches"):
+        for name in ("logs", "host"):
             (private / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         (private / "pi-home").mkdir(mode=0o700, exist_ok=True)
         with self._lock:
@@ -895,10 +880,8 @@ class PiAgents:
                 if pairs
                 else pi
             )
-            principal = Principal("harness", instance, role, instance, 1)
             context = RuntimeContext(
-                principal,
-                {"id": instance, "sha256": digest({"role": role, "instance": instance})},
+                instance,
                 workspace,
                 private / "logs",
                 self.runtime_env,
@@ -909,7 +892,6 @@ class PiAgents:
                     RestrictedMount(host / "request.jsonl", "/materials/host/request.jsonl"),
                 ),
                 pi_home=home,
-                compact_log=True,
                 append_logs=True,
                 output_limit=128 * 1024 * 1024,
                 node=Path(shutil.which("node") or "/missing"),
@@ -921,9 +903,7 @@ class PiAgents:
                 startup_seconds=min(NAMESPACE_STARTUP_SECONDS, max(0, deadline - time.monotonic())),
                 model_socket=resources.model_socket,
                 proxy_socket=resources.proxy_socket,
-                secret_env=resources.secrets,
                 lock_pi_config=True,
-                account_calls=True,
                 extra_ro=(
                     *read_only_mounts(config),
                     (host / "prompt.md", "/task.md"),
@@ -960,15 +940,7 @@ class PiAgents:
             original_affinity = os.sched_getaffinity(0)
             try:
                 os.sched_setaffinity(0, reservation.cpus)
-                handle = RuntimeRegistry().launch(
-                    {
-                        "id": instance,
-                        "kind": {"planner": "launch_planner", "worker": "launch_worker"}.get(
-                            role, "launch_review"
-                        ),
-                    },
-                    context,
-                )
+                handle = RuntimeRegistry().launch(context)
             finally:
                 os.sched_setaffinity(0, original_affinity)
             session = _Session(
@@ -1001,7 +973,6 @@ class PiAgents:
                         "paths": _mount_paths([str(a) for a in argv]),
                         "resources": sandbox_resources,
                     }
-                    _json(host / "launches" / f"{launch_number}.json", evidence)
                     _json(host / "paths.json", evidence)
             return session
         except BaseException:
@@ -1035,7 +1006,7 @@ class PiAgents:
         fields = {
             "role": session.role,
             "instance": session.private.name,
-            "instance_id": session.handle.context.principal.instance_id,
+            "instance_id": session.handle.context.instance_id,
             "experiment": self._experiment(session),
         }
         with self._condition:
@@ -1182,16 +1153,9 @@ class PiAgents:
         ):
             raise AgentError("Pi startup model/thinking does not match config")
         commands = self._command(session, {"type": "get_commands"}, deadline)
-        readiness = [
-            item
+        if not any(
+            item.get("name") == "__harness_ready"
             for item in (commands or {}).get("data", {}).get("commands", [])
-            if item.get("name") == "__harness_ready"
-        ]
-        if (
-            len(readiness) != 1
-            or readiness[0].get("source") != "extension"
-            or readiness[0].get("sourceInfo", {}).get("path")
-            != "/opt/harness/harness-accounting/index.ts"
         ):
             # Unknown slash commands can invoke a model: verify before sending.
             raise AgentError("Pi accounting readiness command is unavailable")
@@ -1203,16 +1167,6 @@ class PiAgents:
             },
             deadline,
         )
-        if self.gpu is not None and session.role == "worker":
-            commands = self._command(session, {"type": "get_commands"}, deadline)
-            if not any(
-                item.get("name") == "__harness_gpu_reply"
-                and item.get("source") == "extension"
-                and item.get("sourceInfo", {}).get("path")
-                == "/opt/harness/harness-accounting/index.ts"
-                for item in (commands or {}).get("data", {}).get("commands", [])
-            ):
-                raise AgentError("Pi GPU reply command is unavailable")
 
     def _shutdown(self, session: _Session) -> None:
         with session.closing:
@@ -1226,7 +1180,7 @@ class PiAgents:
                 self._events(session, session.handle.poll().events)
             finally:
                 session.resources.close()
-                if session.handle.receipt is not None:
+                if session.handle.closure is not None:
                     with self._condition:
                         session.disposed = True
                         session.reservation.remaining -= session.grants
@@ -1255,7 +1209,7 @@ class PiAgents:
         on_question: Callable[[str], str] | None = None,
     ) -> dict:
         effective = min(self.deadline, deadline)
-        if not math.isfinite(deadline) or time.monotonic() >= effective:
+        if time.monotonic() >= effective:
             raise AgentError("Role deadline exceeded")
         scoped = getattr(self._local, "reservation", None) is not None
         pending_workers = len(request.get("running_experiments", [])) + len(
@@ -1518,7 +1472,7 @@ class PiAgents:
                                 "provider_quota",
                                 role=role,
                                 instance=session.private.name,
-                                instance_id=session.handle.context.principal.instance_id,
+                                instance_id=session.handle.context.instance_id,
                                 experiment=self._experiment(session),
                                 action="resume",
                                 account=session.provider.auth_file.parent.name
@@ -1536,7 +1490,7 @@ class PiAgents:
                         fields = {
                             "role": role,
                             "instance": session.private.name,
-                            "instance_id": session.handle.context.principal.instance_id,
+                            "instance_id": session.handle.context.instance_id,
                             "experiment": request.get(
                                 "number",
                                 request.get(
@@ -1585,7 +1539,7 @@ class PiAgents:
                             "provider_auth_refresh",
                             **fields,
                             result="restarted",
-                            new_instance_id=session.handle.context.principal.instance_id,
+                            new_instance_id=session.handle.context.instance_id,
                         )
                         message = _with_restart_note(AUTH_RESTART_NOTE, message)
                         provider_retried = True

@@ -102,25 +102,11 @@ const { createModels } = await load("@earendil-works/pi-ai/dist/models.js");
 const { openaiCodexProvider } = await load("@earendil-works/pi-ai/dist/providers/openai-codex.js");
 const models = createModels({ credentials: AuthStorage.create(authFile) });
 models.setProvider(openaiCodexProvider());
-const auth = await models.getAuth("openai-codex", { minOAuthValidityMs: Number(minimum) });
-if (auth?.source !== "OAuth") process.exitCode = 1;
+await models.getAuth("openai-codex", { minOAuthValidityMs: Number(minimum) });
 """.strip()
 
 
 def _refresh_pi_command(config: dict, path: Path, minimum_ms: int) -> list[str]:
-    override = config.get("auth_refresh_command")
-    if override is not None:
-        if not isinstance(override, list) or not override or any(
-            not isinstance(item, str) or not item for item in override
-        ):
-            raise RelayError("auth_refresh_command must be a nonempty command list")
-        return [
-            *override,
-            "--print", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
-            "--no-prompt-templates", "--no-themes", "--no-context-files",
-            "--provider", NAME, "--model", config.get("model", MODEL),
-            "--thinking", "off", "--system-prompt", "Reply OK.", "OK",
-        ]
     # Use the same Node and pinned Pi installation as the research runtime.
     runtime = Path(config.get("runtime_env", "/missing"))
     node = shutil.which("node") or str(runtime / "bin/node")
@@ -136,8 +122,6 @@ def _refresh_pi_command(config: dict, path: Path, minimum_ms: int) -> list[str]:
 def _minimal_pi_refresh(path: Path, config: dict, deadline: float, minimum_ms: int) -> None:
     command = _refresh_pi_command(config, path, minimum_ms)
     environment = dict(os.environ)
-    if config.get("auth_refresh_command") is not None:
-        environment["PI_CODING_AGENT_DIR"] = str(path.parent)
     for key in ("PI_SESSION_ID", "PI_SESSION_FILE", "PI_PARENT_SESSION_ID"):
         environment.pop(key, None)
     # OAuth resolution is host-only; never expose stdout or stderr to role tools.
@@ -337,8 +321,6 @@ def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
 
 class CodexProvider(Provider):
     name = NAME
-    default_model = MODEL
-    harness = True
     accounts = True
 
     def acquire(

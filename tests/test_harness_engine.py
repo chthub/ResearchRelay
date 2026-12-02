@@ -95,7 +95,6 @@ class FakeEvaluator:
         self.fail = fail
         self.closed = False
         self.evaluated = []
-        self.restored = []
         self.contents = []
 
     def evaluate(self, candidate):
@@ -109,12 +108,7 @@ class FakeEvaluator:
         self.contents.append(number)
         return Evaluation(True, -abs(number - 42), passed=number == 42)
 
-    def restore_evaluation(self, candidate, evaluation):
-        assert evaluation.valid
-        self.restored.append(candidate)
-
     def deliver(self, candidate, destination) -> dict[str, Path]:
-        assert candidate in self.evaluated or candidate in self.restored
         destination.mkdir()
         shutil.copyfile(candidate / "answer.txt", destination / "answer.txt")
         return {}
@@ -499,7 +493,7 @@ def test_repair_with_undeclared_symlink_cannot_reuse_a_score(tmp_path):
     repaired = result["history"][0]
     assert not repaired["accepted"] and not repaired["evaluation"]["valid"]
     assert "optional.txt" in repaired["evaluation"]["feedback"]
-    assert len(evaluator.evaluated) == 1 and not evaluator.restored
+    assert len(evaluator.evaluated) == 1
     assert not agents.calls["finish_reviewer"]
 
 
@@ -1049,7 +1043,6 @@ def test_selected_baseline_can_be_repaired_for_delivery(tmp_path, finalizer_fail
     repaired = root / "work/worker_reviewer0/output"
     assert evaluator.deliveries == [baseline, repaired]
     assert evaluator.evaluated == ([baseline, repaired] if finalizer_fails else [baseline])
-    assert evaluator.restored == ([] if finalizer_fails else [repaired])
     failures = [event for event in events(root) if event["type"] == "delivery_generation_failed"]
     assert [(event["experiment"], event["attempt"]) for event in failures] == (
         [(0, 0)] if finalizer_fails else []

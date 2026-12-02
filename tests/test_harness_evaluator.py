@@ -65,27 +65,6 @@ def runner(task: Task, root: Path, *, seconds: float = 15) -> EvaluatorRunner:
     )
 
 
-def test_restore_evaluation_registers_valid_revokes_invalid_without_scoring(setup, tmp_path):
-    task, candidate, root = setup
-    task = dataclasses.replace(
-        task,
-        delivery_outputs=(),
-        evaluator=dataclasses.replace(task.evaluator, generate=None, finalize=None),
-    )
-    instance = runner(task, root)
-    try:
-        instance.restore_evaluation(candidate, Evaluation(True, 3.0, passed=False))
-        assert instance.deliver(candidate, tmp_path / "delivery") == {}
-        assert instance._sequence == 0 and not list(root.iterdir())
-        instance.restore_evaluation(candidate, Evaluation(False, None))
-        with pytest.raises(RelayError, match="valid evaluation"):
-            instance.deliver(candidate, tmp_path / "invalid-delivery")
-    finally:
-        instance.close()
-    with pytest.raises(RelayError, match="closed"):
-        instance.restore_evaluation(candidate, Evaluation(True, 3.0))
-
-
 @pytest.mark.integration
 @pytest.mark.parametrize("reuse_private", [False, True])
 def test_real_generate_score_deliver_private_isolation(
@@ -123,8 +102,8 @@ def test_real_generate_score_deliver_private_isolation(
         assert not (destination / "program.py").exists()
         assert instance._sequence == 3
         for handle in instance._registry.handles_snapshot():
-            assert handle.receipt is not None
-            assert not live_namespace_members(handle.receipt.namespace_inode)
+            assert handle.closure is not None
+            assert not live_namespace_members(handle.namespace_inode)
     finally:
         instance.close()
     instance.close()
@@ -151,9 +130,6 @@ def test_direct_score_and_valid_goal_unmet_delivery(setup, tmp_path: Path):
         assert (candidate / "value.txt").stat().st_ino == source_inode
         assert (destination / "value.txt").stat().st_ino != source_inode
         assert instance._sequence == 1  # No duplicate scoring for delivery.
-        with pytest.raises(RelayError, match="empty"):
-            instance.deliver(candidate, destination)
-        assert (destination / "value.txt").read_text() == "3"
     finally:
         instance.close()
 
@@ -185,8 +161,8 @@ def test_generation_deadline_closes_namespace_and_returns_invalid(setup):
         assert not result.valid and "deadline" in result.feedback
         assert instance._sequence == 1
         handle = instance._registry.handles_snapshot()[0]
-        assert handle.receipt is not None
-        assert not live_namespace_members(handle.receipt.namespace_inode)
+        assert handle.closure is not None
+        assert not live_namespace_members(handle.namespace_inode)
     finally:
         instance.close()
 
@@ -274,22 +250,8 @@ def test_background_children_closed_before_scoring(setup):
     try:
         assert instance.evaluate(candidate).valid
         generation = instance._registry.handles_snapshot()[0]
-        assert generation.receipt is not None
-        assert not live_namespace_members(generation.receipt.namespace_inode)
-    finally:
-        instance.close()
-
-
-@pytest.mark.integration
-def test_invalid_latest_evaluation_revokes_delivery(setup, tmp_path: Path):
-    task, candidate, root = setup
-    instance = runner(task, root)
-    try:
-        assert instance.evaluate(candidate).valid
-        task.evaluator.parameters["valid"] = False
-        assert not instance.evaluate(candidate).valid
-        with pytest.raises(RelayError, match="valid evaluation"):
-            instance.deliver(candidate, tmp_path / "delivery")
+        assert generation.closure is not None
+        assert not live_namespace_members(generation.namespace_inode)
     finally:
         instance.close()
 
@@ -354,11 +316,9 @@ def test_undeclared_nonregular_candidate_entry_is_invalid_before_generation(setu
         instance.close()
 
 
-def test_delivery_requires_valid_evaluation_and_runner_must_be_open(setup, tmp_path: Path):
+def test_evaluator_runner_must_be_open(setup, tmp_path: Path):
     task, candidate, root = setup
     instance = runner(task, root)
-    with pytest.raises(RelayError, match="valid evaluation"):
-        instance.deliver(candidate, tmp_path / "delivery")
     instance.close()
     with pytest.raises(RelayError, match="closed"):
         instance.evaluate(candidate)

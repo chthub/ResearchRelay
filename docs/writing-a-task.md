@@ -183,10 +183,7 @@ their mount paths, the skill path, model settings, and budgets for your environm
 | `gpu` | optional worker GPU jobs; omit for a CPU-only run |
 
 Keep CPU, runtime environment, GPU settings and budgets at the top level.
-`_gpu_example` in the minimal example is an illustration; add a real `gpu` object to enable jobs.
-The bundled `no-detach` Pi extension also recognizes `RELAY_REJECT_SLEEP=1` and
-`RELAY_BASH_PIPEFAIL=1` in Pi's environment for standalone use. The harness does not set them,
-and they are not runtime JSON options.
+`_gpu_example` in the example JSON is an illustration; add a real `gpu` object to enable jobs.
 
 ```bash
 researchrelay harness prepare --task /tmp/toy/task.json --runtime outputs/setup/runtime.json
@@ -313,19 +310,15 @@ interface (`providers/base.py`):
 
 | Member | Purpose |
 |---|---|
-| `name`, `default_model` | registry key and default for `model-snapshot` |
-| `harness` | the role runner may use it; requires Pi-side request accounting |
-| `proxied` | the endpoint is reached only through the logged proxy |
+| `name` | provider registry key |
 | `accounts` | `auth_file` / `auth_fallbacks` name switchable billing accounts |
-| `sandbox_env` | credential variable names the provider may pass into a role sandbox |
 | `validate_role(role, config)` | offline validation of the effective role configuration |
 | `secret_files()` | host credential files that evidence scans must search for |
-| `endpoint_hosts(config, models)` | hosts the proxy must allow for model traffic |
 | `acquire(stack, run, private, config, resources, on_refresh)` | fill `ProviderResources` for one role instance, registering every cleanup on `stack` first |
 | `snapshot(out, profile_dir=, model=, catalog=)` | write a Pi `models.json` holding one model, without copying credentials |
 
-`ProviderResources` is what a role instance receives: a proxy or model socket, secrets to
-export into the sandbox, and optional `refresh` (reloadable authentication), `quota` (parse
+`ProviderResources` holds a role instance’s proxy or model socket and optional
+`refresh` (reloadable authentication), `quota` (parse
 a usage-limit error into a reset time), `auth_file` and `covers` (whether an account can
 serve until a deadline). The core handles account switching and waiting generically through
 these hooks.
@@ -344,15 +337,8 @@ The built-in providers show the range:
   It supports account switching on usage-limit errors. The host refreshes OAuth tokens and
   the model relay inserts the current access token for each request. Override the default login
   path (`~/.pi/agent/auth.json`) with `RELAY_CODEX_AUTH_FILE` or set `auth_file` in the runtime.
-  Per-role `auth_refresh_wait_seconds` controls how long to wait for a refreshed login (default 60);
-  `auth_refresh_command` can replace the host-side Pi CLI executable and its leading
-  arguments. The host sets `PI_CODING_AGENT_DIR` to the selected account file's parent
-  directory and appends Pi's noninteractive print arguments: `--print --no-session
-  --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes
-  --no-context-files --provider openai-codex --model <model> --thinking off
-  --system-prompt "Reply OK." OK`. A wrapper that uses Pi's usual profile layout
-  should update `auth.json` in that directory. Omit the hook to refresh an
-  arbitrarily named account file with Pi's OAuth resolver, without inference.
+  Per-role `auth_refresh_wait_seconds` controls how long to wait for a refreshed login (default 60).
+  Pi's OAuth resolver refreshes the configured account file without running inference.
 - [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API reached through the
   same host-side relay. Set `RELAY_DEEPSEEK_KEY_FILE` to the private file holding the API key.
   Role sandboxes get a placeholder key.

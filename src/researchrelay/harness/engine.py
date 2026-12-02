@@ -66,7 +66,6 @@ class Agents(Protocol):
 
 class Evaluations(Protocol):
     def evaluate(self, candidate: Path) -> Evaluation: ...
-    def restore_evaluation(self, candidate: Path, evaluation: Evaluation) -> None: ...
     def deliver(self, candidate: Path, destination: Path) -> dict[str, Path]: ...
     def close(self) -> None: ...
 
@@ -104,8 +103,6 @@ class Harness:
         limits: Limits,
         deadline: float,
     ):
-        if type(limits.max_workers) is not int or limits.max_workers < 1:
-            raise RelayError("max_workers must be a positive integer")
         self.task, self.directory = task, directory
         self.agents, self.evaluator, self.limits = agents, evaluator, limits
         self.deadline = deadline
@@ -497,20 +494,17 @@ class Harness:
         self._record("worker_answer", experiment=job.number, answer=answer)
         return answer
 
-    def _restore_evaluations(self) -> None:
+    def _verify_resume_evaluations(self) -> None:
         records = [*self.history, *([self.baseline] if self.baseline is not None else [])]
         for record in records:
             evaluation = record.get("evaluation", {})
             if not evaluation.get("valid"):
                 continue
-            candidate = Path(record["candidate"])
             try:
                 verify_evaluation(self.task, record)
             except (OSError, RelayError) as error:
                 record["accepted"] = False
                 record["delivery_error"] = str(error)
-                continue
-            self.evaluator.restore_evaluation(candidate, Evaluation.parse(evaluation))
 
     def _assess(
         self,
@@ -543,7 +537,6 @@ class Harness:
                     attempt=job.attempt,
                     reused=True,
                 ):
-                    self.evaluator.restore_evaluation(candidate, Evaluation.parse(evaluation))
                     self._record("evaluation_reused", experiment=job.number, attempt=job.attempt)
             else:
                 self._record("evaluating", candidate=str(candidate.relative_to(self.directory)))
@@ -914,8 +907,6 @@ class Harness:
 
     def run(self, *, resume: Resume | None = None) -> dict:
         self.directory.mkdir(parents=True, exist_ok=True)
-        if (self.directory / "state.json").exists():
-            raise RelayError("Run directory already contains a run; choose a new directory")
         error: BaseException | None = None
         delivered = False
         try:
@@ -927,7 +918,7 @@ class Harness:
                 self.history = restored["history"]
                 baseline = restored.get("baseline")
                 self.baseline = dict(baseline) if baseline is not None else None
-                self._restore_evaluations()
+                self._verify_resume_evaluations()
                 if restored.get("selection") is not None:
                     self.selection = selected_result(
                         {"selection": restored["selection"]["number"]}, self.baseline, self.history

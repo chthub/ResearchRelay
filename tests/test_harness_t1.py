@@ -21,7 +21,6 @@ from threadpoolctl import threadpool_limits
 
 from researchrelay.agentbox import RestrictedMount
 from researchrelay.common import RelayError
-from researchrelay.harness.contracts import Principal
 from researchrelay.harness.evaluator import EvaluatorRunner
 from researchrelay.harness.role_runtime import RuntimeContext, RuntimeRegistry
 from researchrelay.harness.task import Evaluator, Task
@@ -809,8 +808,7 @@ def test_legacy_external_h5ad_path_uses_public_request_input(
             value["inputs"][name] = target
         request.write_text(json.dumps(value))
         context = RuntimeContext(
-            principal=Principal("helper_test", "worker", "worker", "public_check", 1),
-            spec_ref={"id": "helper_test", "sha256": "0" * 64},
+            instance_id="worker",
             workspace=workspace,
             shared_workspace=workspace.parent,
             workspace_writable=True,
@@ -828,16 +826,14 @@ def test_legacy_external_h5ad_path_uses_public_request_input(
             rpc=False,
         )
         registry = RuntimeRegistry()
-        handle = registry.launch(
-            {"id": "helper", "kind": "evaluate", "target_role": "host", "payload": {}}, context
-        )
+        handle = registry.launch(context)
         try:
             observed = handle.poll()
             while observed.closure is None and time.monotonic() < context.deadline:
                 time.sleep(0.005)
                 observed = handle.poll()
             assert observed.closure is not None
-            assert observed.closure.returncode == 0, (context.logs / "stderr.log").read_text()
+            assert observed.closure[0] == 0, (context.logs / "stderr.log").read_text()
         finally:
             handle.stop(time.monotonic() + 1)
             handle.dispose()

@@ -49,8 +49,6 @@ def snapshot(catalog: Path, output: Path, model_id: str = MODEL) -> dict:
 
 class ClaudeProvider(Provider):
     name = NAME
-    default_model = MODEL
-    harness = True
 
     def validate_role(self, role: str, config: dict) -> None:
         model_id = config["model"]

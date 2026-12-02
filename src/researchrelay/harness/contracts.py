@@ -5,8 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
-from dataclasses import dataclass
 from typing import Any
 
 from ..common import RelayError
@@ -67,71 +65,3 @@ def decode(data: bytes, *, limit: int = 65536) -> Any:
         raise ProtocolError("INVALID_JSON", "invalid UTF-8 JSON") from error
     finite_json(value)
     return value
-
-
-def _fields(value: Any, fields: set[str]) -> None:
-    finite_json(value)
-    if type(value) is not dict:
-        raise ProtocolError("SCHEMA", "$: wrong type")
-    if not fields <= value.keys():
-        raise ProtocolError("SCHEMA", "$: missing required fields")
-    extra = value.keys() - fields
-    if extra:
-        raise ProtocolError("SCHEMA", f"$: unknown fields {sorted(extra)}")
-
-
-def _identifier(value: Any, path: str, pattern: str, max_length: int) -> None:
-    if type(value) is not str:
-        raise ProtocolError("SCHEMA", f"{path}: wrong type")
-    if len(value) > max_length:
-        raise ProtocolError("SCHEMA", f"{path}: invalid string length")
-    if re.search(pattern, value) is None:
-        raise ProtocolError("SCHEMA", f"{path}: invalid identifier/hash")
-
-
-def validate_id(value: Any, path: str = "$") -> None:
-    finite_json(value)
-    _identifier(value, path, r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$", 128)
-
-
-def validate_ref(value: Any) -> None:
-    _fields(value, {"id", "sha256"})
-    for key, item in value.items():
-        if key == "id":
-            validate_id(item, "$.id")
-        else:
-            _identifier(item, "$.sha256", r"^[0-9a-f]{64}$", 64)
-
-
-@dataclass(frozen=True)
-class Principal:
-    run_id: str
-    instance_id: str
-    role: str
-    assignment_id: str
-    epoch: int
-
-    @classmethod
-    def parse(cls, value: dict) -> Principal:
-        _fields(value, {"run_id", "instance_id", "role", "assignment_id", "epoch"})
-        for key, item in value.items():
-            if key == "role":
-                if item not in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
-                    raise ProtocolError("SCHEMA", "$.role: value outside enum")
-            elif key == "epoch":
-                if type(item) is not int:
-                    raise ProtocolError("SCHEMA", "$.epoch: wrong type")
-                if not 1 <= item <= 2**31 - 1:
-                    raise ProtocolError("SCHEMA", "$.epoch: outside numeric range")
-            else:
-                validate_id(item, f"$.{key}")
-        return cls(**value)
-
-    def to_dict(self) -> dict:
-        return dict(
-            run_id=self.run_id,
-            instance_id=self.instance_id,
-            role=self.role,
-            assignment_id=self.assignment_id,
-            epoch=self.epoch,
-        )

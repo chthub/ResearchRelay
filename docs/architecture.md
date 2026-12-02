@@ -184,7 +184,7 @@ The scorer receives `/inputs/request/request.json` and writes `/work/result.json
 execute candidate code during development use `generate`; the trusted scorer reads artifacts
 without executing candidate code. Candidate and development generation trees may contain
 only regular files and directories. A symlink or special file anywhere in a candidate
-invalidates it before scoring, repair score reuse, or evaluation restoration on resume.
+invalidates it before scoring, repair score reuse, or fingerprint verification on resume.
 An evaluation is a JSON object
 `{valid, score, passed, metrics, feedback}` (`task.Evaluation`). An invalid candidate scores
 `null`. Failed development generation and evaluator terminations by the memory guard return
@@ -269,9 +269,9 @@ installation and global configuration untouched.
 
 - **Sandbox** (`agentbox.py`, `role_runtime.py`): bubblewrap with new user, PID, IPC, UTS and
   network namespaces and `--die-with-parent`; inputs are bind-mounted read-only. Each handle
-  owns one PID namespace and its shutdown, and records a closure receipt when its process tree
-  is gone. `agents/<role-folder>/host/launches/<number>.json` records each launch's
-  bind arguments and CPU set. `host/paths.json` also keeps the latest launch for existing readers.
+  owns one PID namespace and its shutdown, and records the exit status and reason when its
+  process tree is gone. `agents/<role-folder>/host/paths.json` records the latest launch's
+  sandbox mounts and CPU set.
 - **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`): a role sandbox has no route of
   its own. A host-side model relay on a Unix socket forwards requests to fixed endpoints:
   HTTPS for Codex, DeepSeek and Anthropic, and HTTP on host loopback for local GLM. Tools
@@ -321,9 +321,7 @@ installation and global configuration untouched.
   active account file for every request. On an authentication failure the host rereads the
   account file and restarts the role once in its native session. When the token cannot cover
   the remaining budget plus the one-hour margin, the host asks Pi's OAuth resolver to
-  refresh the exact configured account file under a lock. The default resolver does not
-  run inference. An explicit `auth_refresh_command` uses the Pi CLI calling convention
-  described in [Writing a task](writing-a-task.md#providers).
+  refresh the exact configured account file under a lock, without running inference.
 - **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): an
   interrupted run can continue in a *new* directory without modifying the source if it wrote
   a closed, current-format `result.json` before selection or during the initial delivery
@@ -342,7 +340,7 @@ installation and global configuration untouched.
   A continuation that fails to restore its checkpoint does not write a new `result.json`.
   A candidate without a matching evaluation fingerprint cannot be selected. An unfinished
   worker's response is reused only if the response and declared outputs are valid.
-  Otherwise the worker continues its native session if usable, or restarts with an empty
+  Otherwise the worker continues from a nonempty native session file, or restarts with an empty
   workspace. Resumed roles get an interruption message before their normal pending notification. Batch mode uses the saved planner notification count; rolling mode
   keeps queued work and acknowledged experiment IDs. Time extensions are recorded
   cumulatively in `state.json`.
@@ -369,8 +367,9 @@ The core provides deployment packaging for any task:
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
   and validation logs. Evaluator code outside the export is copied into the task directory
   with executables still runnable and in-tree symlinks pointing into the copy. Freeze rejects
-  links out of the copied evaluator and package paths inside a tree being copied. The copied
-  baseline may not contain symlinks. External inputs can remain path references. Declared
+  links out of the copied evaluator. The copied baseline may not contain symlinks.
+  `--reuse` reads deployment settings from the reused package's `deployment.json`.
+  External inputs can remain path references. Declared
   public input roots are resolved before validation, as in direct runs. Small Markdown and
   JSON files under those directories are archived by declared input name, skipping symlink
   entries and avoiding a separate copy of nested inputs. Freeze never submits a job or

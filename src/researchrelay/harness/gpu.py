@@ -235,8 +235,6 @@ class GPUJobs:
             raise RelayError(
                 f"GPU request exceeds the memory limit of {memory_max} MiB for {gpus} GPUs"
             )
-        if workspace != self.run / "work" / workspace.name:
-            raise RelayError("GPU jobs require an experiment directory under the shared /work")
         argv = args.get("args", [])
         if not isinstance(argv, list) or any(not isinstance(a, str) for a in argv):
             raise RelayError("args must be an argv list of strings")

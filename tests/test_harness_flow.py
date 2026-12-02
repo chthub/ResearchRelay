@@ -98,11 +98,11 @@ def prepare(
 
     launch = RuntimeRegistry.launch
 
-    def capture(self, action, context):
+    def capture(self, context):
         for previous in handles:
             if previous.context.workspace == context.workspace:
-                assert previous.receipt is not None and previous.process.poll() is not None
-        handle = launch(self, action, context)
+                assert previous.closure is not None and previous.process.poll() is not None
+        handle = launch(self, context)
         handles.append(handle)
         launches.append((context, handle, os.sched_getaffinity(0)))
         return handle
@@ -124,13 +124,13 @@ def prepare(
     )
     result = cli.dispatch(args)
     assert result["shutdown_confirmed"], result
-    assert handles and all(h.receipt is not None and h.process.poll() is not None for h in handles)
+    assert handles and all(h.closure is not None and h.process.poll() is not None for h in handles)
     assert json.loads((out / "result.json").read_text()) == result
     assert cli.dispatch(cli.parser().parse_args(["status", "--run", str(out)])) == result
     assert not (out / "candidates").exists()
     assert "best" not in result
     for context, *_ in launches:
-        if context.principal.run_id != "harness":
+        if not context.rpc:
             continue
         targets = {mount.target for mount in context.mounts}
         assert {p for p in targets if p.startswith("/materials/host/")} == {
@@ -210,7 +210,7 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
     assert contract["directory"] == "evaluator"
     assert contract["private_inputs"] == {"expected": "private/expected.txt"}
     for context, *_ in launches:
-        if context.principal.run_id == "harness":
+        if context.rpc:
             assert context.shared_workspace == out / "work"
             assert all(
                 not out.is_relative_to(source)
@@ -363,7 +363,7 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
     )
     cpu_sets = {}
     for context, _, cpus in launches:
-        if context.rpc and context.principal.role in ("worker", "experiment_reviewer"):
+        if context.rpc and context.instance_id.startswith(("worker_", "experiment_reviewer_")):
             cpu_sets.setdefault(context.workspace.name, cpus)
             assert cpu_sets[context.workspace.name] == cpus
         if not context.rpc:
@@ -482,14 +482,10 @@ def test_guard_killed_evaluation_repairs_and_run_continues(
     killed = []
     selected = False
 
-    def interrupt(self, action, context):
+    def interrupt(self, context):
         nonlocal selected
         is_scoring = "/inputs/evaluator/evaluate.py" in context.command
-        target = (
-            context.principal.run_id.startswith("evaluator_")
-            and not selected
-            and is_scoring == (stage == "scoring")
-        )
+        target = not context.rpc and not selected and is_scoring == (stage == "scoring")
         if target:
             selected = True
             # Keep one synthetic execution alive long enough for a deterministic SIGKILL.
@@ -501,7 +497,7 @@ def test_guard_killed_evaluation_repairs_and_run_continues(
                     "import time; time.sleep(30)",
                 ),
             )
-        handle = launch(self, action, context)
+        handle = launch(self, context)
         if target:
             poll = handle.poll
             assert handle.process is not None

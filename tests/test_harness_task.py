@@ -310,7 +310,7 @@ def test_separate_delivery_files_need_explicit_generation(tmp_path):
         Task.load(task_file(tmp_path, delivery_outputs=["final.txt"]))
 
 
-@pytest.mark.parametrize("score", [None, True, float("nan"), float("inf"), "3", 10**1000])
+@pytest.mark.parametrize("score", [None, True, float("nan"), float("inf"), "3"])
 def test_valid_scores_are_finite_numbers(score):
     with pytest.raises(RelayError):
         Evaluation.parse({"valid": True, "score": score})

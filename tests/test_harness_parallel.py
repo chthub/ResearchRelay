@@ -146,9 +146,6 @@ class OrderedEvaluator:
         self.evaluated.append(label)
         return Evaluation(True, 1.0, label in self.passed)
 
-    def restore_evaluation(self, candidate: Path, evaluation: Evaluation) -> None:
-        self.trace.add("restore_evaluation", (candidate / "answer.txt").read_text())
-
     def deliver(self, candidate: Path, destination: Path) -> dict[str, Path]:
         self.trace.add("deliver", (candidate / "answer.txt").read_text())
         destination.mkdir()
@@ -523,12 +520,6 @@ def test_rolling_resume_keeps_out_of_order_results_and_pending_experiments(tmp_p
                 second_turn_answered.set()
             return response
 
-        def _work(self, label, request, workspace, deadline):
-            path = (workspace.parents[1] / "agents" / f"{workspace.name}-worker/host/request.jsonl")
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps({"number": request["number"]}) + "\n")
-            return super()._work(label, request, workspace, deadline)
-
     labels = list("ABCDEF")
     agents = InterruptingAgents([proposal(*labels), proposal()], labels, trace)
     source = harness(
@@ -758,8 +749,8 @@ def test_real_namespaces_overlap_and_close_without_real_models(
     lock = threading.Lock()
     launch = RuntimeRegistry.launch
 
-    def capture_launch(self, action, context):
-        handle = launch(self, action, context)
+    def capture_launch(self, context):
+        handle = launch(self, context)
         with lock:
             handles.append(handle)
             if sum(item.process.poll() is None for item in handles) == 2:
@@ -777,8 +768,8 @@ def test_real_namespaces_overlap_and_close_without_real_models(
         assert both_live.is_set() and len(handles) == 2
         assert len(released) == 2 and not backend._sessions
         for handle in handles:
-            assert handle.receipt is not None and handle.process.poll() is not None
-            assert not live_namespace_members(handle.receipt.namespace_inode)
+            assert handle.closure is not None and handle.process.poll() is not None
+            assert not live_namespace_members(handle.namespace_inode)
         assert_closed(result, agents, evaluator)
         if fail:
             assert result["status"] == "interrupted" and not result["delivered"]

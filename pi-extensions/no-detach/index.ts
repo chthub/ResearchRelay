@@ -179,56 +179,6 @@ export function detachReason(command: string): string | undefined {
   return background >= 0 && waited < background ? "background &" : undefined;
 }
 
-const WAIT_REJECTION =
-  "Rejected: waiting with sleep. Do other work or end your turn instead of polling.";
-
-/** Recognise commands, not mentions in strings/comments/heredocs. This is not a shell sandbox. */
-export function waitReason(command: string, background = false, depth = 0): string | undefined {
-  if (background || depth > 8) return undefined;
-  const tokens = tokenize(command);
-  let atStart = true;
-  let wrapped = false;
-  let loops = 0;
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    if ("op" in token) {
-      if (REDIRECTS.has(token.op)) i++;
-      else if (SEPARATORS.has(token.op)) { atStart = true; wrapped = false; }
-      continue;
-    }
-    const word = token.word;
-    const name = word.split("/").at(-1) ?? "";
-    if (!atStart && !wrapped) continue;
-    if (atStart && ["while", "until", "for"].includes(word)) {
-      loops++;
-      atStart = word !== "for";
-      continue;
-    }
-    if (atStart && word === "done") { loops = Math.max(0, loops - 1); continue; }
-    if (RESERVED.has(word) || ASSIGNMENT.test(word)) continue;
-    if (PREFIXES.has(name)) { wrapped = true; atStart = false; continue; }
-    if (wrapped && (word.startsWith("-") || /^\d+(\.\d+)?[smhd]?$/.test(word))) continue;
-    if (name === "sleep") {
-      let seconds = 0;
-      for (let j = i + 1; j < tokens.length; j++) {
-        const arg = tokens[j];
-        if (!("word" in arg)) break;
-        const match = /^(\d+(?:\.\d+)?|\.\d+)([smhd]?)$/.exec(arg.word);
-        if (match) seconds += Number(match[1]) * ({s: 1, m: 60, h: 3600, d: 86400}[match[2]] ?? 1);
-      }
-      if (loops > 0 || seconds >= 10) return loops > 0 ? "sleep loop" : "sleep >=10s";
-    }
-    if (["bash", "sh"].includes(name)) {
-      const option = tokens[i + 1], body = tokens[i + 2];
-      if (option && "word" in option && /^-[a-z]*c[a-z]*$/.test(option.word)
-          && body && "word" in body && waitReason(body.word, false, depth + 1)) return "shell sleep";
-    }
-    atStart = false;
-    wrapped = false;
-  }
-  return undefined;
-}
-
 export default function noDetach(pi: ExtensionAPI) {
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return undefined;
@@ -241,15 +191,6 @@ export default function noDetach(pi: ExtensionAPI) {
         ? REJECTION + " You can also use `background: true` with the bash tool."
         : REJECTION;
       return { block: true, reason };
-    }
-    if (typeof command === "string") {
-      const background = (event.input as { background?: unknown }).background === true;
-      if (process.env.RELAY_REJECT_SLEEP === "1" && waitReason(command, background)) {
-        return { block: true, reason: WAIT_REJECTION };
-      }
-      // In-place tool_call input mutation is supported by Pi, including pi-async-bash calls.
-      // Do not export SHELLOPTS: it would alter every child shell as well.
-      if (process.env.RELAY_BASH_PIPEFAIL === "1") event.input.command = "set -o pipefail;\n" + command;
     }
     return undefined;
   });

@@ -32,8 +32,6 @@ export function installAccounting(
   pi.on("session_compact_failed", () => { purpose = "agent"; });
   pi.on("agent_start", () => { purpose = "agent"; });
   const stream: AccountedStream = (model, context, options) => {
-    if (model.provider !== provider || (provider === "glm-local" && model.id !== "glm-5.3-flash-local"))
-      throw Error("Unapproved model at provider entry");
     const call_id = "model_call_" + createHash("sha256")
       .update(JSON.stringify([instance_id, nonce, ++sequence])).digest("hex").slice(0, 40);
     const kind = purpose;

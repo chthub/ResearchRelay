@@ -132,7 +132,7 @@ def event(root, *, killed=True):
     }
 
 
-def session(root, role, *, closed=False, paused=False, send_error=False):
+def session(root, role, *, closed=False, send_error=False):
     sent = []
 
     def send(command):
@@ -153,9 +153,8 @@ def session(root, role, *, closed=False, paused=False, send_error=False):
         prompt="role prompt",
         handle=SimpleNamespace(
             process=SimpleNamespace(pid=root, poll=lambda: 0 if closed else None),
-            context=SimpleNamespace(principal=SimpleNamespace(instance_id=instance + "-launch")),
-            receipt=object() if closed else None,
-            paused=paused,
+            context=SimpleNamespace(instance_id=instance + "-launch"),
+            closure=object() if closed else None,
             send=send,
         ),
     ), sent
@@ -206,7 +205,7 @@ def test_only_affected_live_role_is_steered_and_host_message_recorded(tmp_path):
         assert rows[0][key] == value
 
 
-@pytest.mark.parametrize("state", ["closed", "paused", "closing", "send_error"])
+@pytest.mark.parametrize("state", ["closed", "closing", "send_error"])
 def test_ended_or_unsendable_role_only_records(tmp_path, state):
     role, sent = session(100, "worker", **({state: True} if state != "closing" else {}))
     runner = runner_with(tmp_path, [event(100)], {100: role})

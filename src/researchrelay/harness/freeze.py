@@ -161,8 +161,6 @@ def export_source(
 
 
 def copy_tree(source: Path, target: Path, *, scorer: bool = False) -> None:
-    if target.is_relative_to(source):
-        raise RelayError(f"Cannot copy a tree into itself: {source}")
     links: dict[Path, Path] = {}
     if scorer:
         for path in source.rglob("*"):
@@ -302,32 +300,6 @@ def snapshot_input_texts(task: dict, target: Path) -> None:
                 shutil.copyfile(path, destination)
 
 
-def slurm_settings(reuse: Path | None) -> dict:
-    settings: dict = {}
-    if reuse is not None:
-        if (reuse / "deployment.json").exists():
-            return read_json(reuse / "deployment.json")
-        files = list(reuse.glob("*.sbatch"))
-        if len(files) != 1:
-            raise RelayError("Expected exactly one inherited Slurm script")
-        for key, value in re.findall(r"^#SBATCH --([\w-]+)=(.*)$", files[0].read_text(), re.M):
-            if key in {"job-name", "account", "partition", "time", "mem", "cpus-per-task"}:
-                settings[key.replace("-", "_")] = value
-        if "cpus_per_task" in settings:
-            settings["cpus"] = int(settings.pop("cpus_per_task"))
-        launcher = reuse / "launch.py"
-        if launcher.exists():
-            text = launcher.read_text()
-            root_match = re.search(r'ROOT = Path\("([^"]+)"\)', text)
-            output_match = re.search(r'output = ROOT / "([^"]+)" / f"([^"{]+)-\{job_id\}"', text)
-            if root_match and output_match:
-                root = Path(root_match[1])
-                settings.update(output_root=str(root / output_match[1]), run_prefix=output_match[2])
-                settings["python"] = str(root / ".venv/bin/python")
-                settings["log_dir"] = str(root / "logs")
-    return settings
-
-
 def fill(text: str, replacements: dict) -> str:
     """Replace @FIELD@ and @FIELD_Q@ (shell-quoted) placeholders with single-line values."""
     for key, value in replacements.items():
@@ -394,12 +366,8 @@ def freeze(args: argparse.Namespace) -> dict:
         check_evaluator_inputs(Path(path), private, original_evaluator, f"Public inputs.{key}")
     for key, path in task["evaluator"].get("delivery_inputs", {}).items():
         check_evaluator_inputs(Path(path), (), original_evaluator, f"Delivery inputs.{key}")
-    if out.is_relative_to(original_evaluator) and not original_evaluator.is_relative_to(repo):
-        raise RelayError("Package directory cannot be inside the external evaluator directory")
     if original is not None:
         check_evaluator_inputs(original, private, original_evaluator, "Baseline")
-        if out.is_relative_to(original):
-            raise RelayError("Package directory cannot be inside the baseline directory")
         if any(path.is_symlink() for path in original.rglob("*")):
             raise RelayError("Cannot archive a baseline containing symlinks")
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
@@ -518,7 +486,8 @@ def freeze(args: argparse.Namespace) -> dict:
         "python": str(repo / ".venv/bin/python"),
         **template.get("settings", {}),
     }
-    settings.update(slurm_settings(reuse))
+    if reuse is not None:
+        settings.update(read_json(reuse / "deployment.json"))
     if args.deployment:
         settings.update(read_json(args.deployment))
     for field in (

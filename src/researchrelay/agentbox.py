@@ -10,15 +10,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import socket
-import socketserver
 import stat
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 from .common import RelayError
-from .host_timeouts import NETWORK_CONNECT_SECONDS
 
 SYSTEM_MOUNTS = ("/usr", "/lib", "/lib64")
 TLS_MOUNTS = ("/etc/pki", "/etc/ssl", "/etc/crypto-policies")
@@ -26,52 +22,6 @@ PROXY_URL = "http://127.0.0.1:3128"
 MODEL_PORT = 18080
 PI_CLI = "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-
-
-class _Relay(socketserver.BaseRequestHandler):
-    server: TcpRelay
-
-    def handle(self) -> None:
-        with socket.create_connection(
-            self.server.target, timeout=NETWORK_CONNECT_SECONDS
-        ) as upstream:
-            upstream.settimeout(None)
-            back = threading.Thread(target=_pipe, args=(upstream, self.request), daemon=True)
-            back.start()
-            _pipe(self.request, upstream)
-            back.join()
-
-
-def _pipe(source: socket.socket, sink: socket.socket) -> None:
-    try:
-        while chunk := source.recv(65536):
-            sink.sendall(chunk)
-    except OSError:
-        pass
-    finally:
-        try:
-            sink.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-
-
-class TcpRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    """Unix socket to one fixed host TCP endpoint (the model gateway); nothing else."""
-
-    daemon_threads = True
-
-    def __init__(self, socket_path: Path, target: tuple[str, int]):
-        self.target = target
-        super().__init__(str(socket_path), _Relay)
-        socket_path.chmod(0o600)
-
-    def __enter__(self) -> TcpRelay:
-        threading.Thread(target=self.serve_forever, daemon=True).start()
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.shutdown()
-        self.server_close()
 
 
 def root_fd(path: Path) -> int:
@@ -127,11 +77,10 @@ def regular_fd(parent: int, name: str, *, single_link: bool = True) -> int:
 
 @dataclass(frozen=True)
 class RestrictedMount:
-    """Host-selected readonly input; data_role is checked by executor adapters."""
+    """Host-selected read-only input."""
 
     source: Path
     target: str
-    data_role: str = "material"
 
 
 def validate_role_mount_name(name: str) -> None:

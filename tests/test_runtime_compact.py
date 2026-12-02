@@ -1,12 +1,11 @@
 """Compact archival does not alter RPC delivery, accounting or completion."""
 
-import io
 import json
 
-from researchrelay.runtime.rpc import RpcTransport
+from test_runtime import replay as replay
 
 
-def test_compact_log_omits_duplicates_and_keeps_complete_tools_and_control():
+def test_compact_log_omits_duplicates_and_keeps_complete_tools_and_control(replay):
     records = [
         {"type": "message_update", "assistantMessageEvent": {"delta": "x" * 5000}},
         {"type": "message_start", "message": {"content": "duplicate"}},
@@ -18,8 +17,7 @@ def test_compact_log_omits_duplicates_and_keeps_complete_tools_and_control():
         {"type": "agent_end", "messages": [{"content": "x" * 20000}], "willRetry": False},
         {"type": "agent_settled", "aborted": False},
     ]
-    raw, events = io.BytesIO(), []
-    transport = RpcTransport(io.BytesIO(), raw, events.append, compact_log=True)
+    transport, _, raw, events, _ = replay
     wire = b"".join((json.dumps(record) + "\n").encode() for record in records)
     for index in range(0, len(wire), 7):
         transport.feed(wire[index : index + 7])
@@ -35,11 +33,8 @@ def test_compact_log_omits_duplicates_and_keeps_complete_tools_and_control():
     assert transport.protocol_errors == 0
 
 
-def test_compact_log_preserves_malformed_frame_and_eof_tail():
-    raw, errors = io.BytesIO(), []
-    transport = RpcTransport(
-        io.BytesIO(), raw, lambda _: None, compact_log=True, on_error=errors.append
-    )
+def test_compact_log_preserves_malformed_frame_and_eof_tail(replay):
+    transport, _, raw, _, errors = replay
     transport.feed(b'bad-json\n{"type":')
     transport.finish_stdout()
     assert raw.getvalue().endswith(b'bad-json\n{"type":')

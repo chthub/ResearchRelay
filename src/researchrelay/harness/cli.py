@@ -305,12 +305,8 @@ def dispatch(args: argparse.Namespace) -> dict:
         return {"task": task.name, "task_valid": True, "model_calls": 0, "scorer_calls": 0}
     resume = None
     extra_seconds = getattr(args, "extra_seconds", None)
-    if extra_seconds is not None and (
-        type(extra_seconds) is not int
-        or extra_seconds <= 0
-        or not getattr(args, "resume_from", None)
-    ):
-        raise RelayError("--extra-seconds requires --resume-from and a positive integer")
+    if extra_seconds is not None and not getattr(args, "resume_from", None):
+        raise RelayError("--extra-seconds requires --resume-from")
     if getattr(args, "resume_from", None) is not None:
         from .resume import load_resume
 
