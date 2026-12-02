@@ -4,7 +4,6 @@ Polling intervals, explicit experiment/scorer budgets and operator-supplied shor
 limits are separate. Long waits preserve unknown commit outcomes: no auto-retry.
 """
 
-OWNER_WAIT_SECONDS = 300.0
 MATERIAL_IO_SECONDS = 180.0
 NAMESPACE_STARTUP_SECONDS = 30.0
 ROLE_PREFLIGHT_SECONDS = 120.0

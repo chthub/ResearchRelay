@@ -1,8 +1,4 @@
-"""Strict finite-JSON helpers and the sandbox principal record (standard library).
-
-The small validator implements only the schema vocabulary used here. Scientific
-meaning, file existence and actual hash verification are not JSON-schema facts.
-"""
+"""Strict finite-JSON helpers and sandbox protocol checks (standard library)."""
 
 from __future__ import annotations
 
@@ -73,86 +69,38 @@ def decode(data: bytes, *, limit: int = 65536) -> Any:
     return value
 
 
-def obj(properties: dict, required: list[str] | None = None) -> dict:
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": list(properties) if required is None else required,
-        "additionalProperties": False,
-    }
-
-
-ID = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,127}$", "maxLength": 128}
-HASH = {"type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64}
-POS = {"type": "integer", "minimum": 1, "maximum": 2**31 - 1}
-REF = obj({"id": ID, "sha256": HASH})
-ROLES = ["planner", "worker", "experiment_reviewer", "finish_reviewer"]
-PRINCIPAL = obj(
-    {"run_id": ID, "instance_id": ID, "role": {"enum": ROLES}, "assignment_id": ID, "epoch": POS}
-)
-
-
-def validate(value: Any, schema: dict, path: str = "$") -> None:
+def _fields(value: Any, fields: set[str]) -> None:
     finite_json(value)
-    for keyword in ("oneOf", "anyOf"):
-        if keyword in schema:
-            passed = 0
-            for branch in schema[keyword]:
-                try:
-                    validate(value, branch, path)
-                    passed += 1
-                except ProtocolError:
-                    pass
-            if passed < 1 or (keyword == "oneOf" and passed != 1):
-                raise ProtocolError("SCHEMA", f"{path}: no unique permitted shape")
-            return
-    if "const" in schema and (type(value) is not type(schema["const"]) or value != schema["const"]):
-        raise ProtocolError("SCHEMA", f"{path}: wrong constant")
-    if "enum" in schema and value not in schema["enum"]:
-        raise ProtocolError("SCHEMA", f"{path}: value outside enum")
-    types = {
-        "object": dict,
-        "array": list,
-        "string": str,
-        "boolean": bool,
-        "integer": int,
-        "null": type(None),
-    }
-    kind = schema.get("type")
-    if kind == "number":
-        okay = type(value) in {int, float}
-    else:
-        okay = kind is None or type(value) is types[kind]
-    if not okay:
+    if type(value) is not dict:
+        raise ProtocolError("SCHEMA", "$: wrong type")
+    if not fields <= value.keys():
+        raise ProtocolError("SCHEMA", "$: missing required fields")
+    extra = value.keys() - fields
+    if extra:
+        raise ProtocolError("SCHEMA", f"$: unknown fields {sorted(extra)}")
+
+
+def _identifier(value: Any, path: str, pattern: str, max_length: int) -> None:
+    if type(value) is not str:
         raise ProtocolError("SCHEMA", f"{path}: wrong type")
-    if kind == "object":
-        if not set(schema.get("required", [])) <= set(value):
-            raise ProtocolError("SCHEMA", f"{path}: missing required fields")
-        extra = set(value) - set(schema.get("properties", {}))
-        additional = schema.get("additionalProperties", True)
-        if extra and additional is False:
-            raise ProtocolError("SCHEMA", f"{path}: unknown fields {sorted(extra)}")
-        for key, item in value.items():
-            rule = schema.get("properties", {}).get(key, additional)
-            if isinstance(rule, dict):
-                validate(item, rule, f"{path}.{key}")
-    if kind == "array":
-        if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
-            raise ProtocolError("SCHEMA", f"{path}: invalid array length")
-        if schema.get("uniqueItems") and len({canonical(item) for item in value}) != len(value):
-            raise ProtocolError("SCHEMA", f"{path}: duplicate items")
-        for index, item in enumerate(value):
-            validate(item, schema["items"], f"{path}[{index}]")
-    if kind == "string":
-        if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", math.inf):
-            raise ProtocolError("SCHEMA", f"{path}: invalid string length")
-        if "pattern" in schema and re.search(schema["pattern"], value) is None:
-            raise ProtocolError("SCHEMA", f"{path}: invalid identifier/hash")
-    if kind in {"integer", "number"}:
-        if value < schema.get("minimum", -math.inf) or value > schema.get("maximum", math.inf):
-            raise ProtocolError("SCHEMA", f"{path}: outside numeric range")
-        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
-            raise ProtocolError("SCHEMA", f"{path}: below exclusive bound")
+    if len(value) > max_length:
+        raise ProtocolError("SCHEMA", f"{path}: invalid string length")
+    if re.search(pattern, value) is None:
+        raise ProtocolError("SCHEMA", f"{path}: invalid identifier/hash")
+
+
+def validate_id(value: Any, path: str = "$") -> None:
+    finite_json(value)
+    _identifier(value, path, r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$", 128)
+
+
+def validate_ref(value: Any) -> None:
+    _fields(value, {"id", "sha256"})
+    for key, item in value.items():
+        if key == "id":
+            validate_id(item, "$.id")
+        else:
+            _identifier(item, "$.sha256", r"^[0-9a-f]{64}$", 64)
 
 
 @dataclass(frozen=True)
@@ -165,7 +113,18 @@ class Principal:
 
     @classmethod
     def parse(cls, value: dict) -> Principal:
-        validate(value, PRINCIPAL)
+        _fields(value, {"run_id", "instance_id", "role", "assignment_id", "epoch"})
+        for key, item in value.items():
+            if key == "role":
+                if item not in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
+                    raise ProtocolError("SCHEMA", "$.role: value outside enum")
+            elif key == "epoch":
+                if type(item) is not int:
+                    raise ProtocolError("SCHEMA", "$.epoch: wrong type")
+                if not 1 <= item <= 2**31 - 1:
+                    raise ProtocolError("SCHEMA", "$.epoch: outside numeric range")
+            else:
+                validate_id(item, f"$.{key}")
         return cls(**value)
 
     def to_dict(self) -> dict:

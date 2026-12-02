@@ -28,7 +28,7 @@ from ..host_timeouts import (
 )
 from ..runtime.rpc import RpcTransport
 from ..runtime.state import PiState
-from .contracts import ID, REF, Principal, ProtocolError, clone, digest, validate
+from .contracts import Principal, ProtocolError, clone, digest, validate_id, validate_ref
 
 
 def synchronized(method):
@@ -325,7 +325,7 @@ class ManagedHandle:
         ):
             data = event["entry"].get("data", {})
             call_id = data.get("call_id")
-            validate(call_id, ID)
+            validate_id(call_id)
             if data.get("instance_id") != self.context.principal.instance_id:
                 raise RuntimeError("CALL_BINDING", "provider attempt belongs to another instance")
             if data.get("phase") == "start":
@@ -548,9 +548,9 @@ class RuntimeRegistry:
 
     @synchronized
     def launch(self, action: dict, context: RuntimeContext) -> ManagedHandle:
-        validate(action["id"], ID)
+        validate_id(action["id"])
         Principal.parse(context.principal.to_dict())
-        validate(context.spec_ref, REF)
+        validate_ref(context.spec_ref)
         allowed = (
             {"launch_worker", "launch_review", "launch_planner"} if context.rpc else {"evaluate"}
         )
