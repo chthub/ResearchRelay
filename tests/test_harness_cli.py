@@ -13,7 +13,7 @@ from researchrelay.common import RelayError
 from researchrelay.harness import cli
 from researchrelay.providers import claude
 
-EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
+EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
 
 
 @pytest.fixture

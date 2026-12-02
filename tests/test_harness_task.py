@@ -16,7 +16,8 @@ from researchrelay.harness.task import (
     read_json,
 )
 
-EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
+PROJECT = Path(__file__).parents[1]
+EXAMPLE = PROJECT / "tests/fixtures/sum/task.json"
 
 
 def task_file(tmp_path, **changes):
@@ -42,7 +43,7 @@ def test_experiments_keep_instruction_and_parent(legacy):
 
 
 def test_planner_prompt_includes_valid_rolling_wait():
-    planner = EXAMPLE.parents[3] / "config/harness-roles/planner.md"
+    planner = PROJECT / "config/harness-roles/planner.md"
     response = '{"stop":false,"experiments":[]}'
     assert response in planner.read_text()
     assert parse_experiments(json.loads(response), remaining=0, allow_empty=True) == []
@@ -185,7 +186,7 @@ def test_role_instructions_use_known_roles_and_text(tmp_path, guidance):
 
 @pytest.mark.parametrize("name", ["prepare_t2", "prepare_t3"])
 def test_vec_smoke_preparation_embeds_shared_role_files_only(tmp_path, monkeypatch, name):
-    example = EXAMPLE.parents[2] / "vec"
+    example = PROJECT / "examples/vec"
     monkeypatch.syspath_prepend(str(example))
     prepare = importlib.import_module(name).prepare
     root = tmp_path / "inputs"
@@ -221,7 +222,7 @@ def test_delivery_only_input_can_reuse_private_scoring_file(tmp_path):
 
 @pytest.mark.parametrize("name", ["prepare_t1", "prepare_t2"])
 def test_prepared_vec_research_tasks_load(tmp_path, monkeypatch, name):
-    monkeypatch.syspath_prepend(str(EXAMPLE.parents[2] / "vec"))
+    monkeypatch.syspath_prepend(str(PROJECT / "examples/vec"))
     prepare = importlib.import_module(name).prepare
     root = tmp_path / "legacy"
     source = root / "source/predict.py"
