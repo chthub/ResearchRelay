@@ -23,7 +23,7 @@ from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, 
 from researchrelay.harness.gpu_backends import JobSpec, JobStatus, LocalBackend
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
 from researchrelay.modelrelay import ModelRelay
-from researchrelay.providers import claude, claude_spend, codex, deepseek, glm
+from researchrelay.providers import claude, codex, deepseek, glm
 from researchrelay.runtime import providers
 from researchrelay.runtime.providers import ProviderResources
 
@@ -1979,8 +1979,8 @@ def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch)
         key_file.chmod(0o600)
         monkeypatch.setenv(api.KEY_FILE_ENV, str(key_file))
     ledger = tmp_path / "mixed-spend.jsonl"
-    monkeypatch.setenv(claude_spend.LIMIT_ENV, "1")
-    monkeypatch.setenv(claude_spend.FILE_ENV, str(ledger))
+    monkeypatch.setenv(claude.LIMIT_ENV, "1")
+    monkeypatch.setenv(claude.FILE_ENV, str(ledger))
     planner_snapshot, default_snapshot = tmp_path / "planner.json", tmp_path / "default.json"
     claude.snapshot(claude.CATALOG, planner_snapshot, opus)
     # Use only bundled DeepSeek model metadata; production evidence scans are not needed here.
@@ -2042,7 +2042,10 @@ def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch)
             monkeypatch.setattr(ModelRelay, "connect", connect)
             for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
                 target = claude.MESSAGES_PATH if role == "planner" else deepseek.COMPLETIONS_PATH
-                act(runner, tmp_path / "shared" / role, role, model_relay_probe=target)
+                act(
+                    runner, tmp_path / "shared" / role, role, model_relay_probe=target,
+                    usage_on_entry=True, synthetic_usage={"cost": {"total": 0.0123}},
+                )
         finally:
             upstream.shutdown()
             worker.join()
@@ -2053,7 +2056,7 @@ def test_mixed_provider_roles_use_their_own_relays(setup, tmp_path, monkeypatch)
         *[(deepseek.COMPLETIONS_PATH, deepseek.MODEL, None, "Bearer synthetic-deepseek-key")] * 3,
     ]
     (spend,) = request_records(ledger)
-    assert spend["model"] == opus and spend["usd"] == pytest.approx(0.00008)
+    assert spend["model"] == opus and spend["usd"] == 0.0123
 
 
 @pytest.mark.parametrize(
@@ -2078,8 +2081,8 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
     key_file.chmod(0o600)
     monkeypatch.setenv(claude.KEY_FILE_ENV, str(key_file))
     ledger = tmp_path / "spend.jsonl"
-    monkeypatch.setenv(claude_spend.LIMIT_ENV, "100")
-    monkeypatch.setenv(claude_spend.FILE_ENV, str(ledger))
+    monkeypatch.setenv(claude.LIMIT_ENV, "100")
+    monkeypatch.setenv(claude.FILE_ENV, str(ledger))
     snapshot = tmp_path / "claude.json"
     claude.snapshot(claude.CATALOG, snapshot, model)
     (descriptor,) = json.loads(snapshot.read_text())["providers"][claude.NAME]["models"]
@@ -2208,12 +2211,11 @@ def test_anthropic_planner_streams_through_relay_and_records_usage(
     if fallback_model:
         (fallback,) = descriptor["compat"]["allowedFallbackModels"]
         assert messages[-1]["responseModel"] == fallback["model"] == fallback_model
-        assert spend["response_model"] == call["data"]["response_model"] == fallback_model
+        assert call["data"]["response_model"] == fallback_model
         cost = fallback["cost"]
     assert call["prices"] == cost
     assert call["cost"]["total"] == pytest.approx((10 * cost["input"] + 2 * cost["output"]) / 1e6)
-    assert spend["usd"] == pytest.approx(call["cost"]["total"])
-    assert spend["input_tokens"] == 10 and spend["output_tokens"] == 2
+    assert spend == {"utc": spend["utc"], "model": model, "usd": call["cost"]["total"]}
     assert all(key not in path.read_text() for path in logs.iterdir() if path.is_file())
 
 

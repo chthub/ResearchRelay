@@ -308,15 +308,15 @@ installation and global configuration untouched.
   the same request in the same native session. When every account is exhausted, the
   affected roles wait for the reset time or retry every 15 minutes if no reset time is known.
   Waiting counts against the wall-clock budget. Events record the account directory name only.
-- **Local Anthropic spend cap** (`providers/claude_spend.py`): set
+- **Local Anthropic spend cap** (`providers/claude.py`): set
   `RELAY_CLAUDE_SPEND_LIMIT_USD` to a positive USD amount to enable the cap and ledger.
-  The host relay prices the token usage Anthropic reports for forwarded requests using
-  the model snapshot and appends it to the host-only ledger (`RELAY_CLAUDE_SPEND_FILE`,
-  default `<key file>.spend.jsonl`).
-  The relay refuses new requests once the recorded total reaches the cap. In-flight
-  requests can still finish and take the total over the cap. After a downstream write
-  fails, the relay reads the upstream SSE for up to five more seconds to collect
-  terminal usage. Unreadable or missing terminal usage does not count toward the total.
+  On each live `research_model_call` end entry, the host passes Pi's model ID and
+  reported USD total to the role's `ProviderResources.on_call` hook (a no-op by default).
+  The Anthropic provider appends the amount to its host-only ledger
+  (`RELAY_CLAUDE_SPEND_FILE`, default `<key file>.spend.jsonl`) and supplies the generic
+  relay's `allow` predicate. The relay returns 403 once the recorded total reaches the cap.
+  Calls admitted before the host records the completions can take the total over the cap.
+  A call with no cost reported to the host is not counted.
 - **Token refresh** (`providers/codex.py`): the relay reads the current access token from the
   active account file for every request. On an authentication failure the host rereads the
   account file and restarts the role once in its native session. When the token cannot cover

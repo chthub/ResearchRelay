@@ -1,5 +1,4 @@
 import http.client
-import io
 import json
 import socket
 import time
@@ -9,14 +8,13 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread, current_thread
-from unittest.mock import MagicMock, Mock
 
 import pytest
 
 from researchrelay import modelrelay
 from researchrelay.common import write_json
 from researchrelay.modelrelay import ModelRelay
-from researchrelay.providers import claude, claude_spend, codex, glm
+from researchrelay.providers import claude, codex, glm
 from researchrelay.runtime.providers import provider_runtime
 
 
@@ -263,10 +261,6 @@ def test_api_key_relay_replaces_auth_and_accepts_only_exact_targets(tmp_path, mo
     assert key not in raw and "fake-placeholder" not in raw
 
 
-def _sse(*events):
-    return b"".join(b"data: " + json.dumps(event).encode() + b"\r\n\r\n" for event in events)
-
-
 @pytest.fixture
 def claude_relay(tmp_path, monkeypatch):
     key_file = tmp_path / "test-key"
@@ -274,64 +268,28 @@ def claude_relay(tmp_path, monkeypatch):
     key_file.chmod(0o600)
     ledger = tmp_path / "test-key.spend.jsonl"
     monkeypatch.setenv(claude.KEY_FILE_ENV, str(key_file))
-    monkeypatch.setenv(claude_spend.LIMIT_ENV, "1")
-    monkeypatch.delenv(claude_spend.FILE_ENV, raising=False)
-    usage = {
-        "input_tokens": 10, "output_tokens": 4,
-        "cache_creation_input_tokens": 3, "cache_read_input_tokens": 2,
-        "cache_creation": {"ephemeral_1h_input_tokens": 1},
-    }
-    responses = {
-        "json": ("application/json", json.dumps({"usage": usage}).encode()),
-        "stream": ("text/event-stream", _sse(
-            {"type": "message_start", "message": {"usage": usage}},
-            {"type": "message_delta", "usage": {"output_tokens": 5}},
-            {"type": "message_delta", "usage": {
-                "input_tokens": 15, "output_tokens": 6, "cache_read_input_tokens": 4,
-            }},
-            {"type": "message_stop"},
-        )),
-        "interrupted": ("text/event-stream", _sse(
-            {"type": "message_start", "message": {"usage": usage}},
-        )),
-        "malformed": ("application/json", b'{"usage": {"input_tokens": "unreadable"}}'),
-    }
+    monkeypatch.setenv(claude.LIMIT_ENV, "1")
+    monkeypatch.delenv(claude.FILE_ENV, raising=False)
     received = []
 
     class Upstream(BaseHTTPRequestHandler):
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            received.append((body, self.headers.get_all("Accept-Encoding")))
-            content_type, payload = responses[body["metadata"]["user_id"]]
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append(self.headers.get_all("Accept-Encoding"))
             self.send_response_only(200)
-            self.send_header("Content-Type", content_type)
-            # Split in the middle of the first SSE line to exercise incremental parsing.
-            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            for chunk in (payload[:15], payload[15:]):
-                self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.write(body)
 
     @contextmanager
-    def launch(name, model=claude.MODEL, base_input=1):
+    def launch(name):
         run = tmp_path / name
         (run / "logs").mkdir(parents=True)
-        cost = {
-            "input": base_input, "output": 4, "cacheWrite": 1.25, "cacheRead": 0.1,
-            "tiers": [
-                {"inputTokensAbove": 20, "input": 2, "output": 8,
-                 "cacheWrite": 2.5, "cacheRead": 0.2},
-                {"inputTokensAbove": 15, "input": 1.5, "output": 6,
-                 "cacheWrite": 1.875, "cacheRead": 0.15},
-            ],
-        }
         write_json(run / "pi-home/models.json", {"providers": {claude.NAME: {
-            "models": [{"id": model, "cost": cost}],
+            "models": [{"id": claude.MODEL}],
         }}})
-        config = {"provider": claude.NAME, "model": model, "network": "off"}
-        with provider_runtime(run, config) as resources:
-            assert resources.model_socket is not None
-            yield resources.model_socket
+        with provider_runtime(run, {"provider": claude.NAME, "network": "off"}) as resources:
+            yield resources
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
         worker = Thread(target=upstream.serve_forever)
@@ -342,146 +300,66 @@ def claude_relay(tmp_path, monkeypatch):
                 return http.client.HTTPConnection("127.0.0.1", upstream.server_port, timeout=5)
 
             monkeypatch.setattr(ModelRelay, "connect", connect)
-            yield launch, ledger, responses, received
+            yield launch, ledger, received
         finally:
             upstream.shutdown()
             worker.join()
 
 
-def _claude_request(socket_path, reply, model=claude.MODEL):
+def _claude_request(socket_path: Path):
     with closing(UnixHTTPConnection(socket_path)) as client:
-        body = json.dumps({"model": model, "metadata": {"user_id": reply}})
-        client.request("POST", claude.MESSAGES_PATH, body, {"Accept-Encoding": "gzip"})
+        client.request("POST", claude.MESSAGES_PATH, b'{}', {"Accept-Encoding": "gzip"})
         with client.getresponse() as response:
             return response.status, response.read()
 
 
-def test_claude_prices_both_response_formats_and_blocks_at_cap(claude_relay, tmp_path, monkeypatch):
-    launch, ledger, responses, received = claude_relay
-    monkeypatch.setenv(claude_spend.LIMIT_ENV, "0.0001185")
-    with launch("role") as socket_path:
-        for reply in ("json", "stream"):
-            assert _claude_request(socket_path, reply) == (200, responses[reply][1])
-        status, payload = _claude_request(socket_path, "stream")
+def test_claude_charges_pi_cost_and_blocks_at_cap(claude_relay, tmp_path, monkeypatch):
+    launch, ledger, received = claude_relay
+    monkeypatch.setenv(claude.LIMIT_ENV, "0.3")
+    ledger.write_text('{"utc":"2026-12-02T00:00:00Z","model":"old","input_tokens":42,"usd":0.1}\n')
+    with launch("role") as resources:
+        assert _claude_request(resources.model_socket) == (200, b'{}')
+        assert claude.ledger_total(ledger) == Decimal("0.1")
+        resources.on_call(claude.MODEL, 0.2)
+        status, payload = _claude_request(resources.model_socket)
         assert status == 403
-        assert "local spend cap of this Anthropic key" in json.loads(payload)["error"]["message"]
-    assert [encoding for _, encoding in received] == [["identity"], ["identity"]]
-    plain, stream = map(json.loads, ledger.read_text().splitlines())
-    for row, tokens, usd in (
-        (plain, (10, 4, 3, 2), 0.0000307),
-        (stream, (15, 6, 3, 4), 0.0000878),
-    ):
-        assert tuple(row[key] for key in claude_spend.TOKEN_RATES) == tokens
-        assert row["usd"] == usd and row["model"] == claude.MODEL
-        assert row["utc"] and "reason" not in row
-    assert claude_spend.ledger_total(ledger) == Decimal("0.0001185")
+        assert json.loads(payload)["error"]["message"] == (
+            "The local spend cap of this Anthropic key has been reached."
+        )
+    assert received == [["gzip"]]
+    _, row = map(json.loads, ledger.read_text().splitlines())
+    assert row == {"utc": row["utc"], "model": claude.MODEL, "usd": 0.2}
+    assert row["utc"]
+    assert claude.ledger_total(ledger) == Decimal("0.3")
     *_, blocked = map(json.loads, (tmp_path / "role/logs/network.jsonl").read_text().splitlines())
-    assert blocked["status"] == "blocked" and blocked["reason"] == "spend_cap_reached"
+    assert blocked["status"] == "blocked"
     assert blocked["http_status"] == 403 and blocked["bytes_up"] == 0
 
 
-def test_claude_spend_prices_each_model_in_shared_ledger(claude_relay, tmp_path, monkeypatch):
-    launch, default_path, responses, received = claude_relay
+def test_claude_records_concurrent_calls_in_shared_ledger(claude_relay, tmp_path, monkeypatch):
+    launch, default_path, _ = claude_relay
     ledger = tmp_path / "shared.jsonl"
-    monkeypatch.setenv(claude_spend.FILE_ENV, str(ledger))
+    monkeypatch.setenv(claude.FILE_ENV, str(ledger))
     opus = "claude-opus-5-5"
-    with (
-        launch("planner", opus, base_input=3) as planner,
-        launch("worker") as worker,
-        ThreadPoolExecutor(8) as pool,
-    ):
-        calls = [(planner, opus), (worker, claude.MODEL)] * 6
-        replies = list(pool.map(lambda call: _claude_request(call[0], "json", call[1]), calls))
-    assert replies == [(200, responses["json"][1])] * 12
+    with launch("planner") as planner, launch("worker") as worker, ThreadPoolExecutor(8) as pool:
+        calls = [(planner, opus, 0.02), (worker, claude.MODEL, 0.01)] * 6
+        list(pool.map(lambda call: call[0].on_call(call[1], call[2]), calls))
     rows = list(map(json.loads, ledger.read_text().splitlines()))
-    assert len(received) == len(rows) == 12
     assert sorted((row["model"], row["usd"]) for row in rows) == (
-        [(claude.MODEL, 0.0000307)] * 6 + [(opus, 0.0000547)] * 6
+        [(claude.MODEL, 0.01)] * 6 + [(opus, 0.02)] * 6
     )
-    assert claude_spend.ledger_total(ledger) == Decimal("0.0000854") * 6
+    assert claude.ledger_total(ledger) == Decimal("0.18")
     assert not default_path.exists()
 
 
-@pytest.mark.parametrize("kind", ["stream", "interrupted"])
-def test_claude_spend_keeps_terminal_sse_usage_after_disconnect(tmp_path, claude_relay, kind):
-    _, _, responses, _ = claude_relay
-    ledger = tmp_path / "observer.jsonl"
-    spend = claude_spend.ClaudeSpend(
-        Decimal("1"), ledger, claude.MODEL,
-        {"cost": {"input": 1, "output": 1, "cacheRead": 1, "cacheWrite": 1}},
-    )
-    usage = spend.observe()
-    content_type, payload = responses[kind]
-    usage.start(200, content_type, "")
-    usage.feed(payload)
-    usage.finish(complete=False)
-    row = json.loads(ledger.read_text())
-    if kind == "stream":
-        assert row["usd"] > 0 and row["output_tokens"] == 6
-    else:
-        assert row["usd"] is None and row["reason"] == "response interrupted"
-
-
-def test_claude_relay_prices_terminal_sse_in_a_later_chunk_after_disconnect(tmp_path):
-    ledger = tmp_path / "ledger.jsonl"
-    request = json.dumps({"model": claude.MODEL}).encode()
-    client = Mock()
-    client.makefile.return_value = io.BytesIO(
-        f"POST /messages HTTP/1.1\r\nContent-Length: {len(request)}\r\n\r\n".encode()
-        + request
-    )
-    client.sendall.side_effect = [None, BrokenPipeError()]
-    response = MagicMock(status=200, length=None)
-    response.__enter__.return_value = response
-    response.getheader.side_effect = lambda name, default: (
-        "text/event-stream" if name == "Content-Type" else default
-    )
-    response.getheaders.return_value = [("Content-Type", "text/event-stream")]
-    response.read1.side_effect = [
-        _sse({"type": "message_start", "message": {
-            "usage": {"input_tokens": 10, "output_tokens": 0},
-        }}),
-        _sse({"type": "message_delta", "usage": {"output_tokens": 6}},
-             {"type": "message_stop"}),
-    ]
-    upstream = Mock(sock=Mock())
-    upstream.getresponse.return_value = response
-    server = Mock(
-        spec=ModelRelay, host="example.invalid", port=443, scheme="https", paths=("/messages",),
-        credential=lambda: "synthetic", credential_header="x-api-key",
-        connect=lambda: upstream, track=Mock(), untrack=Mock(),
-        log_path=tmp_path / "network.jsonl",
-        spend=claude_spend.ClaudeSpend(
-            Decimal("1"), ledger, claude.MODEL,
-            {"cost": {"input": 1, "output": 1, "cacheRead": 1, "cacheWrite": 1}},
-        ),
-    )
-    modelrelay._Handler(client, None, server)
-
-    assert client.sendall.call_count == 2
-    assert response.read1.call_count == 2
-    row = json.loads(ledger.read_text())
-    assert row["usd"] == 0.000016 and row["output_tokens"] == 6
-
-
-def test_claude_spend_records_unreadable_usage(claude_relay):
-    launch, ledger, responses, _ = claude_relay
-    with launch("role") as socket_path:
-        for reply in ("malformed", "interrupted"):
-            assert _claude_request(socket_path, reply) == (200, responses[reply][1])
-    malformed, interrupted = map(json.loads, ledger.read_text().splitlines())
-    assert malformed["usd"] is None and "malformed" in malformed["reason"]
-    assert interrupted["usd"] is None and "interrupted" in interrupted["reason"]
-    assert claude_spend.ledger_total(ledger) == 0
-
-
 def test_claude_without_cap_does_not_open_ledger(claude_relay, monkeypatch):
-    launch, ledger, responses, received = claude_relay
-    monkeypatch.delenv(claude_spend.LIMIT_ENV)
-    with launch("role") as socket_path:
-        assert _claude_request(socket_path, "stream") == (200, responses["stream"][1])
+    launch, ledger, received = claude_relay
+    monkeypatch.delenv(claude.LIMIT_ENV)
+    with launch("role") as resources:
+        assert _claude_request(resources.model_socket) == (200, b'{}')
+        resources.on_call(claude.MODEL, 0.2)
     assert not ledger.exists()
-    assert [encoding for _, encoding in received] == [["gzip"]]
+    assert received == [["gzip"]]
 
 
 @pytest.mark.parametrize("stream_started", [False, True])

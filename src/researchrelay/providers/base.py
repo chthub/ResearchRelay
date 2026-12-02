@@ -95,6 +95,8 @@ class ProviderResources:
 
     proxy_socket: Path | None = None
     model_socket: Path | None = None
+    # Called with the model ID and USD total from a completed Pi call entry.
+    on_call: Callable[[str, float], None] = field(default=lambda model, usd: None, repr=False)
     refresh: ProviderRefresh | None = field(default=None, repr=False)
     quota: Callable[[str], ProviderQuota | None] | None = field(default=None, repr=False)
     auth_file: Path | None = field(default=None, repr=False)
