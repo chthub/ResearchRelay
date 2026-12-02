@@ -22,7 +22,7 @@ from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, 
 from researchrelay.harness.gpu_backends import JobSpec, JobStatus
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
 from researchrelay.modelrelay import ModelRelay
-from researchrelay.providers import claude, claude_spend, codex, deepseek
+from researchrelay.providers import claude, claude_spend, codex, deepseek, glm
 from researchrelay.runtime import providers
 from researchrelay.runtime.providers import ProviderResources
 
@@ -58,7 +58,7 @@ def setup(tmp_path, monkeypatch):
 
     @contextmanager
     def provider(run, config, **kwargs):
-        if config.get("auth_file") or config["provider"] in {deepseek.NAME, claude.NAME}:
+        if config.get("auth_file") or config["provider"] in {deepseek.NAME, claude.NAME, glm.NAME}:
             with providers.provider_runtime(run, config, **kwargs) as resources:
                 yield resources
             released.append(run)
@@ -1704,7 +1704,7 @@ def test_relocated_boot_and_forwarder_with_model_socket(setup, tmp_path, monkeyp
     assert runner.model_calls == 1  # fake provider event, no model IO
 
 
-@pytest.mark.parametrize("api", [codex, deepseek, claude], ids=lambda api: api.NAME)
+@pytest.mark.parametrize("api", [codex, deepseek, claude, glm], ids=lambda api: api.NAME)
 def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, api):
     make, _ = setup
     runner = make()
@@ -1743,10 +1743,14 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
     else:
         host_file.write_text(real)
         host_file.chmod(0o600)
-        vendor_env = "ANTHROPIC_API_KEY" if api is claude else "DEEPSEEK_API_KEY"
-        monkeypatch.setenv(api.KEY_FILE_ENV, str(host_file))
-        monkeypatch.setenv(api.KEY_ENV, real)
-        monkeypatch.setenv(vendor_env, real)
+        key_file_env = glm.TOKEN_FILE_ENV if api is glm else api.KEY_FILE_ENV
+        key_env = "RELAY_GLM_TOKEN" if api is glm else api.KEY_ENV
+        key_envs = {key_env}
+        if api is not glm:
+            key_envs.add("ANTHROPIC_API_KEY" if api is claude else "DEEPSEEK_API_KEY")
+        monkeypatch.setenv(key_file_env, str(host_file))
+        for env in key_envs:
+            monkeypatch.setenv(env, real)
 
     result = act(runner, tmp_path / "shared/work", sandbox_credential_probe=str(host_file))
     visible = result["sandbox_credentials"]
@@ -1763,7 +1767,14 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
         assert "OPENAI_API_KEY" not in visible["env"]
     else:
         assert saved["apiKey"] == api.PLACEHOLDER_KEY and not visible["auth"]
-        assert not {api.KEY_ENV, api.KEY_FILE_ENV, vendor_env}.intersection(visible["env"])
+        assert not (key_envs | {key_file_env}).intersection(visible["env"])
+        if api is glm:
+            base_url += "/v1"
+            events = runner.root.parent / "events.jsonl"
+            assert real.encode() not in events.read_bytes()
+            for path in runner.root.rglob("*"):
+                if path.is_file():
+                    assert real.encode() not in path.read_bytes(), path
     assert saved["baseUrl"] == saved["models"][0]["baseUrl"] == base_url
     paths = json.loads(next(runner.root.glob("*-worker/host/paths.json")).read_text())["paths"]
     assert "/run/relay-model.sock" in {entry["target"] for entry in paths}

@@ -14,7 +14,7 @@ import pytest
 from researchrelay import modelrelay
 from researchrelay.common import write_json
 from researchrelay.modelrelay import ModelRelay
-from researchrelay.providers import claude, claude_spend, codex
+from researchrelay.providers import claude, claude_spend, codex, glm
 from researchrelay.runtime.providers import provider_runtime
 
 
@@ -147,6 +147,62 @@ def test_codex_relay_streams_to_fixed_endpoint_with_current_host_credential(tmp_
         assert row["status"] == "ok" and row["transport"] == "model_relay"
         assert row["utc"] and row["seconds"] >= 0
         assert row["bytes_up"] == len(body) and row["bytes_down"] == len(first + last)
+
+
+def test_glm_relay_injects_gateway_token_over_http(tmp_path, monkeypatch):
+    token = "synthetic-glm-gateway-token"
+    received = []
+    path = "/v1/chat/completions"
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(
+                (self.path, self.headers.get_all("Authorization"), self.headers["x-api-key"])
+            )
+            self.send_response_only(204)
+            self.end_headers()
+
+    run = tmp_path / "role"
+    write_json(run / "pi-home/models.json", {})
+    (run / "logs").mkdir()
+    token_file = tmp_path / "gateway-token"
+    token_file.write_text(token)
+    token_file.chmod(0o600)
+    monkeypatch.setenv(glm.TOKEN_FILE_ENV, str(token_file))
+    assert glm.TARGET == ("127.0.0.1", 18080)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
+        port = upstream.server_port
+        monkeypatch.setattr(glm, "TARGET", ("127.0.0.1", port))
+        worker = Thread(target=upstream.serve_forever)
+        worker.start()
+        try:
+            config = {"provider": glm.NAME, "network": "logged_proxy", "run_seconds": 10}
+            with provider_runtime(run, config) as resources:
+                assert resources.model_socket is not None
+                with closing(UnixHTTPConnection(resources.model_socket)) as client:
+                    client.request("POST", path + "?extra", body=b"")
+                    with client.getresponse() as response:
+                        assert response.status == 404
+                    assert not received
+                    client.request(
+                        "POST", path, body=b"",
+                        headers={"Authorization": "Bearer placeholder", "x-api-key": "placeholder"},
+                    )
+                    with client.getresponse() as response:
+                        assert response.status == 204
+                        assert token.encode() not in response.read()
+        finally:
+            upstream.shutdown()
+            worker.join()
+
+    assert received == [(path, [f"Bearer {token}"], None)]
+    raw = (run / "logs/network.jsonl").read_text()
+    assert token not in raw
+    blocked, forwarded = [json.loads(line) for line in raw.splitlines()]
+    assert blocked["http_status"] == 404
+    assert forwarded["http_status"] == 204 and forwarded["transport"] == "model_relay"
+    assert forwarded["host"] == "127.0.0.1" and forwarded["port"] == port
+    assert forwarded["url"] == f"http://127.0.0.1:{port}"
 
 
 def test_api_key_relay_replaces_auth_and_accepts_only_exact_targets(tmp_path, monkeypatch):

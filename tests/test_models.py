@@ -1,5 +1,6 @@
 import pytest
 
+from researchrelay import evidence
 from researchrelay.common import RelayError, load_json, write_json
 from researchrelay.providers import claude, get
 from researchrelay.providers.codex import snapshot
@@ -8,7 +9,7 @@ from researchrelay.providers.deepseek import snapshot as snapshot_deepseek
 from researchrelay.providers.glm import snapshot as snapshot_glm
 
 
-def test_snapshot_keeps_model_and_override_not_auth(tmp_path):
+def test_snapshot_keeps_model_and_override_not_auth(tmp_path, monkeypatch):
     profile = tmp_path / "profile"
     write_json(
         profile / "models-store.json",
@@ -35,12 +36,25 @@ def test_snapshot_keeps_model_and_override_not_auth(tmp_path):
             }
         },
     )
-    # An invalid auth file makes any accidental credential read observable.
-    (profile / "auth.json").write_text("THIS MUST NOT BE PARSED")
-    result = snapshot(profile, tmp_path / "snapshot.json")
-    assert result["model_called"] is False
-    assert result["credentials_read"] is False
-    model = load_json(tmp_path / "snapshot.json")["providers"]["openai-codex"]["models"][0]
+    auth = profile / "auth.json"
+    access = "synthetic-credential-read-by-scan"
+    write_json(auth, {"openai-codex": {"access": access}})
+    monkeypatch.setattr(evidence, "PI_AUTH_FILE", str(auth))
+    monkeypatch.setattr(evidence, "secret_files", lambda _: {})
+    reads = []
+
+    def read_scan_login(path):
+        reads.append(path)
+        return load_json(path)
+
+    monkeypatch.setattr(evidence, "load_json", read_scan_login)
+    output = tmp_path / "snapshot.json"
+    result = snapshot(profile, output)
+    assert reads == [auth]
+    assert "credentials_read" not in result
+    assert result["model_called"] is False and result["credentials_copied"] is False
+    assert access not in output.read_text()
+    model = load_json(output)["providers"]["openai-codex"]["models"][0]
     assert model["contextWindow"] == 1050000
     assert model["id"] == "gpt-6.1-sol"
     assert "provider" not in model
@@ -59,21 +73,22 @@ def test_snapshot_rejects_routing_secrets(tmp_path):
         snapshot(tmp_path, tmp_path / "out.json")
 
 
-def test_glm_snapshot_replaces_key_with_env_reference(tmp_path):
+def test_glm_snapshot_replaces_key_with_placeholder(tmp_path):
     profile = tmp_path / "profile"
     profile.mkdir()
     provider = {
         "baseUrl": "http://127.0.0.1:18080/v1",
         "api": "openai-completions",
-        "apiKey": "!cat /private/token",
+        "apiKey": "synthetic-profile-gateway-token",
         "compat": {"supportsStore": False},
         "models": [{"id": "glm-5.3-flash-local", "contextWindow": 1000, "maxTokens": 100}],
     }
     write_json(profile / "models.json", {"providers": {"glm-local": provider}})
-    snapshot_glm(profile, tmp_path / "glm.json")
+    result = snapshot_glm(profile, tmp_path / "glm.json")
+    assert result["model_called"] is False and result["credentials_copied"] is False
     saved = load_json(tmp_path / "glm.json")["providers"]["glm-local"]
-    assert saved["apiKey"] == "$RELAY_GLM_TOKEN"
-    assert "/private/token" not in (tmp_path / "glm.json").read_text()
+    assert saved["apiKey"] == "model-relay-placeholder"
+    assert provider["apiKey"] not in (tmp_path / "glm.json").read_text()
     provider["baseUrl"] = "http://10.0.0.5:18080/v1"
     write_json(profile / "models.json", {"providers": {"glm-local": provider}}, exclusive=False)
     with pytest.raises(RelayError, match="loopback"):
@@ -86,7 +101,7 @@ def test_deepseek_snapshot_copies_catalog_entry_with_key_reference(tmp_path, mon
     # Split so this source (and the harness diff) does not look like a key to check_secrets.
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-" + "must-not-be-copied-0123456789abcdef")
     result = snapshot_deepseek(DEEPSEEK_CATALOG, tmp_path / "ds.json")
-    assert result["model_called"] is False and result["credentials_read"] is False
+    assert result["model_called"] is False and result["credentials_copied"] is False
     text = (tmp_path / "ds.json").read_text()
     assert "must-not-be-copied" not in text
     saved = load_json(tmp_path / "ds.json")["providers"]["deepseek"]
@@ -126,7 +141,7 @@ def test_anthropic_snapshot_without_credentials(tmp_path, monkeypatch, model):
 
     expected = model or claude.MODEL
     assert result["model"] == expected
-    assert result["model_called"] is False and result["credentials_read"] is False
+    assert result["model_called"] is False and result["credentials_copied"] is False
     assert "synthetic-must-not-be-copied" not in output.read_text()
     descriptor = load_json(claude.CATALOG)[claude.API][f"chat:{expected}"]
     assert descriptor.pop("provider") == claude.NAME

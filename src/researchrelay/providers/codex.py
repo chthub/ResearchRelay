@@ -252,7 +252,7 @@ class _CodexAuthRefresh:
 
 
 def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
-    """Copy one model descriptor from an existing Pi profile; no credentials or model calls."""
+    """Copy one model descriptor from a Pi profile and scan it for known secrets."""
     store = load_json(profile / "models-store.json")
     models = store.get(NAME, {}).get("models", [])
     candidates = [m for m in models if m.get("id") == model_id]
@@ -288,7 +288,7 @@ def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
         "context_window": model.get("contextWindow"),
         "output": str(output),
         "model_called": False,
-        "credentials_read": False,
+        "credentials_copied": False,
     }
 
 

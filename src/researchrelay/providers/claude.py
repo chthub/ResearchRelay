@@ -70,7 +70,7 @@ def snapshot(catalog: Path, output: Path, model_id: str = MODEL) -> dict:
         "max_tokens": model.get("maxTokens"),
         "output": str(output),
         "model_called": False,
-        "credentials_read": False,
+        "credentials_copied": False,
     }
 
 

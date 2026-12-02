@@ -87,8 +87,8 @@ class _Handler(BaseHTTPRequestHandler):
             "utc": utc_now(),
             "transport": "model_relay",
             "host": relay.host,
-            "port": 443,
-            "url": f"https://{relay.host}:443",
+            "port": relay.port,
+            "url": f"{relay.scheme}://{relay.host}:{relay.port}",
             "status": "blocked",
             "bytes_up": 0,
             "bytes_down": 0,
@@ -245,10 +245,13 @@ class ModelRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         *,
         credential_header: Literal["Authorization", "x-api-key"] = "Authorization",
         spend: ClaudeSpend | None = None,
+        http_port: int | None = None,
     ):
         log_path.touch(exist_ok=True)
         self.log_path = log_path
         self.host = host
+        self.port = 443 if http_port is None else http_port
+        self.scheme = "https" if http_port is None else "http"
         self.paths = (path,) if isinstance(path, str) else path
         self.credential = credential
         self.credential_header = credential_header
@@ -257,6 +260,8 @@ class ModelRelay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         socket_path.chmod(0o600)
 
     def connect(self) -> http.client.HTTPConnection:
+        if self.scheme == "http":
+            return http.client.HTTPConnection(self.host, self.port, timeout=NETWORK_CONNECT_SECONDS)
         return http.client.HTTPSConnection(self.host, timeout=NETWORK_CONNECT_SECONDS)
 
     def handle_error(self, request, client_address) -> None:

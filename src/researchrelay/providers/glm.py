@@ -1,9 +1,4 @@
-"""A local GLM endpoint on host loopback (e.g. an SSH tunnel), relayed into the role sandbox.
-
-The host endpoint and the sandbox loopback port are both ``MODEL_PORT``: the descriptor's
-baseUrl works on the host and inside the sandbox. The gateway token is read from a private
-host file and passed to the sandbox as ``KEY_ENV``, which the descriptor names as its apiKey.
-"""
+"""A local GLM gateway on host loopback, reached through the host-side model relay."""
 
 from __future__ import annotations
 
@@ -13,16 +8,18 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 
-from ..agentbox import MODEL_PORT, TcpRelay
+from ..agentbox import MODEL_PORT
 from ..common import RelayError, load_json, write_json
+from ..modelrelay import ModelRelay, route_model
 from .base import MODEL_FIELDS, Provider, ProviderResources, secret_line
 
 NAME = "glm-local"
 MODEL = "glm-5.3-flash-local"
-URL = f"http://127.0.0.1:{MODEL_PORT}/v1"
+BASE_PATH = "/v1"
+URL = f"http://127.0.0.1:{MODEL_PORT}{BASE_PATH}"
 TARGET = ("127.0.0.1", MODEL_PORT)
-# The snapshot names this variable; only the host controller process ever sets it.
-KEY_ENV = "RELAY_GLM_TOKEN"
+COMPLETIONS_PATH = f"{BASE_PATH}/chat/completions"
+PLACEHOLDER_KEY = "model-relay-placeholder"
 TOKEN_FILE_ENV = "RELAY_GLM_TOKEN_FILE"
 DEFAULT_TOKEN_FILE = "~/.config/glm/gateway-token"
 
@@ -32,7 +29,7 @@ def glm_token() -> str:
 
 
 def snapshot(profile: Path, output: Path) -> dict:
-    """Local GLM over the host loopback endpoint; the key is replaced by an env reference."""
+    """Copy the local GLM descriptor with a placeholder key for the relay."""
     provider = load_json(profile / "models.json").get("providers", {}).get(NAME)
     if not provider or provider.get("baseUrl") != URL:
         raise RelayError("Local GLM provider missing or not on the reviewed loopback tunnel")
@@ -48,7 +45,7 @@ def snapshot(profile: Path, output: Path) -> dict:
                 NAME: {
                     "baseUrl": URL,
                     "api": provider["api"],
-                    "apiKey": "$" + KEY_ENV,
+                    "apiKey": PLACEHOLDER_KEY,
                     "compat": provider.get("compat", {}),
                     "models": [copy.deepcopy(candidates[0])],
                 }
@@ -64,7 +61,7 @@ def snapshot(profile: Path, output: Path) -> dict:
         "context_window": candidates[0].get("contextWindow"),
         "output": str(output),
         "model_called": False,
-        "credentials_read": False,
+        "credentials_copied": False,
     }
 
 
@@ -72,7 +69,6 @@ class GlmProvider(Provider):
     name = NAME
     default_model = MODEL
     harness = True
-    sandbox_env = frozenset({KEY_ENV})
 
     def secret_files(self) -> Mapping[str, str]:
         files = {DEFAULT_TOKEN_FILE: "GLM_GATEWAY_TOKEN"}
@@ -89,9 +85,14 @@ class GlmProvider(Provider):
         resources: ProviderResources,
         on_refresh: Callable[[str, bool], None] | None,
     ) -> None:
+        token = glm_token()
+        route_model(run, NAME, BASE_PATH, api_key=PLACEHOLDER_KEY)
         resources.model_socket = private / "m.sock"
-        stack.enter_context(TcpRelay(resources.model_socket, TARGET))
-        resources.secrets[KEY_ENV] = glm_token()
+        host, port = TARGET
+        stack.enter_context(ModelRelay(
+            resources.model_socket, run / "logs/network.jsonl", host, COMPLETIONS_PATH,
+            lambda: token, http_port=port,
+        ))
 
     def snapshot(
         self, out: Path, *, profile_dir: Path | None, model: str | None, catalog: Path | None

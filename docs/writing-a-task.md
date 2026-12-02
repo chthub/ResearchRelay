@@ -270,7 +270,7 @@ interface (`providers/base.py`):
 | `secret_files()` | host credential files that evidence scans must search for |
 | `endpoint_hosts(config, models)` | hosts the proxy must allow for model traffic |
 | `acquire(stack, run, private, config, resources, on_refresh)` | fill `ProviderResources` for one role instance, registering every cleanup on `stack` first |
-| `snapshot(out, profile_dir=, model=, catalog=)` | write a Pi `models.json` holding one model, with keys replaced by environment references |
+| `snapshot(out, profile_dir=, model=, catalog=)` | write a Pi `models.json` holding one model, without copying credentials |
 
 `ProviderResources` is what a role instance receives: a proxy or model socket, secrets to
 export into the sandbox, and optional `refresh` (reloadable authentication), `quota` (parse
@@ -278,11 +278,16 @@ a usage-limit error into a reset time), `auth_file` and `covers` (whether an acc
 serve until a deadline). The core handles account switching and waiting generically through
 these hooks.
 
+The `model-snapshot` receipt reports `credentials_copied: false` for the descriptor and
+`model_called: false`. Codex, DeepSeek and GLM may read known host credentials to scan
+the written descriptor for leaks.
+
 The built-in providers show the range:
 
-- [`glm.py`](../src/researchrelay/providers/glm.py) (~100 lines): a local OpenAI-compatible
-  endpoint on host loopback, relayed into the sandbox over a Unix socket. The token is read
-  from a private file and passed as one environment variable.
+- [`glm.py`](../src/researchrelay/providers/glm.py): a local OpenAI-compatible gateway on
+  `http://127.0.0.1:18080`. Set `RELAY_GLM_TOKEN_FILE` to the private file holding the gateway
+  token, or use `~/.config/glm/gateway-token`. The host relay inserts the token; Pi gets a
+  placeholder key.
 - [`codex.py`](../src/researchrelay/providers/codex.py): subscription accounts through Pi OAuth.
   It supports account switching on usage-limit errors. The host refreshes OAuth tokens and
   the model relay inserts the current access token for each request.
