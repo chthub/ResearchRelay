@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import ClassVar, Protocol
 from urllib.parse import urlsplit
 
-from ..common import RelayError
+from ..common import RelayError, load_json, write_json
 
 # Pi model descriptor fields a snapshot may copy.
 MODEL_FIELDS = {
@@ -29,6 +29,45 @@ MODEL_FIELDS = {
     "type",
     "promptCache",
 }
+
+
+def snapshot_catalog_model(
+    catalog: Path,
+    output: Path,
+    model_id: str,
+    provider: str,
+    api: str,
+    url: str,
+    key_env: str,
+    *,
+    label: str,
+    missing_model: str,
+) -> dict:
+    entries = load_json(catalog).get(api, {}).values()
+    candidates = [m for m in entries if m.get("id") == model_id and m.get("type") == "chat"]
+    if len(candidates) != 1:
+        raise RelayError(missing_model)
+    model = candidates[0].copy()
+    if model.pop("provider", None) != provider or set(model) - MODEL_FIELDS:
+        raise RelayError(f"Unexpected {label} model descriptor; review before snapshotting")
+    if model.get("baseUrl") != url or model.get("api") != api:
+        raise RelayError(f"{label} model is not on the reviewed public endpoint")
+    descriptor = {
+        "baseUrl": url,
+        "api": api,
+        "apiKey": "$" + key_env,
+        "models": [model],
+    }
+    write_json(output, {"providers": {provider: descriptor}})
+    return {
+        "provider": provider,
+        "model": model_id,
+        "context_window": model.get("contextWindow"),
+        "max_tokens": model.get("maxTokens"),
+        "output": str(output),
+        "model_called": False,
+        "credentials_copied": False,
+    }
 
 
 @dataclass(frozen=True)
