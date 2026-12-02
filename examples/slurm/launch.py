@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import subprocess
@@ -96,6 +97,16 @@ def main() -> int:
         *resume,
     ]
     stamp(f"stage=run output={output} cpus={config['cpus']}")
+    seconds = config.get("seconds", 3600)
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Runtime seconds must be finite and positive")
+    prior = json.loads((args.resume_from / "result.json").read_text()) if args.resume_from else {}
+    remaining = (
+        seconds
+        + sum(item["seconds"] for item in prior.get("time_extensions", []))
+        + (args.extra_seconds or 0)
+        - prior.get("elapsed_seconds", 0)
+    )
     child = subprocess.Popen(command, env=environment, start_new_session=True)
 
     def forward(_signum: int, _frame: object) -> None:
@@ -104,13 +115,6 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
-    prior = json.loads((args.resume_from / "result.json").read_text()) if args.resume_from else {}
-    remaining = (
-        config["seconds"]
-        + sum(item["seconds"] for item in prior.get("time_extensions", []))
-        + (args.extra_seconds or 0)
-        - prior.get("elapsed_seconds", 0)
-    )
     start = time.monotonic()
     while True:
         try:

@@ -86,7 +86,6 @@ def prepare_named_task(args: argparse.Namespace, temporary: Path) -> None:
     )
     args.task = temporary / "task/task.json"
     args.temporary_prepare_dir = temporary
-    args.run_prefix = args.run_prefix or name
 
 
 def default_runtime(root: Path) -> dict:

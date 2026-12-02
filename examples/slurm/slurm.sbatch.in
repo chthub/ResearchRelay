@@ -41,6 +41,8 @@ if [[ "${1:-}" != "--startup-check" ]]; then
     [[ -n "${SLURM_JOB_ID:-}" ]] || { printf 'ERROR: Slurm required\n' >&2; exit 2; }
     OUTPUT_DIR=@OUTPUT_ROOT_Q@/@RUN_PREFIX@-${SLURM_JOB_ID}
     [[ ! -e "${OUTPUT_DIR}" ]] || { printf 'ERROR: output exists: %s\n' "${OUTPUT_DIR}" >&2; exit 2; }
+    export MPLCONFIGDIR="${TMPDIR:-/tmp}/mpl-${SLURM_JOB_ID}"
+    mkdir -p "${MPLCONFIGDIR}"
 fi
 export PYTHONUNBUFFERED=1
 export PYTHONDONTWRITEBYTECODE=1
@@ -48,8 +50,6 @@ export PYTHONPATH="${LAUNCH_DIR}/source/src"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
-export MPLCONFIGDIR="${TMPDIR:-/tmp}/mpl-${SLURM_JOB_ID:-startup}"
-mkdir -p "${MPLCONFIGDIR}"
 stamp() { printf '[%s] [@JOB_NAME@] %s\n' "$(date -Is)" "$*" >&2; }
 stamp "status=started host=$(hostname)"
 exec "${PYTHON_BIN}" -B "${LAUNCH_DIR}/launch.py" "$@"

@@ -21,16 +21,21 @@ def score(request: dict) -> dict:
     truth = column(Path(request["private_inputs"]["answers"]), "y")
     try:
         predicted = column(Path(request["generated"]) / "predictions.csv", "y")
-    except (OSError, KeyError, ValueError) as error:
+    except (OSError, KeyError, TypeError, ValueError) as error:
         return invalid(f"predictions.csv must have a numeric column y: {error}")
     if len(predicted) != len(truth):
         return invalid(f"expected {len(truth)} predictions, got {len(predicted)}")
     if not all(math.isfinite(value) for value in predicted):
         return invalid("predictions must be finite")
     mean = math.fsum(truth) / len(truth)
-    residual = math.fsum((p - t) ** 2 for p, t in zip(predicted, truth, strict=True))
     total = math.fsum((t - mean) ** 2 for t in truth)
+    try:
+        residual = math.fsum((p - t) ** 2 for p, t in zip(predicted, truth, strict=True))
+    except OverflowError:
+        return invalid("prediction errors are too large to score")
     r2 = 1 - residual / total
+    if not math.isfinite(r2):
+        return invalid("prediction errors are too large to score")
     rmse = math.sqrt(residual / len(truth))
     target = request["parameters"]["target_r2"]
     return {
@@ -46,5 +51,6 @@ def invalid(feedback: str) -> dict:
     return {"valid": False, "score": None, "passed": False, "feedback": feedback}
 
 
-result = score(json.loads(Path(sys.argv[1]).read_text()))
-Path(sys.argv[2]).write_text(json.dumps(result) + "\n")
+if __name__ == "__main__":
+    result = score(json.loads(Path(sys.argv[1]).read_text()))
+    Path(sys.argv[2]).write_text(json.dumps(result) + "\n")

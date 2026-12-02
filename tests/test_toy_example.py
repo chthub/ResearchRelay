@@ -2,6 +2,8 @@
 
 import csv
 import json
+import math
+import runpy
 import shutil
 import subprocess
 import sys
@@ -15,9 +17,17 @@ from researchrelay.runtime.providers import ProviderResources
 
 PROJECT = Path(__file__).parents[1]
 TOY = PROJECT / "examples/toy"
-pytestmark = pytest.mark.integration
+@pytest.mark.parametrize("prediction", ["a,\n", "b\n", "a,1e200\n", "a,inf\n"])
+def test_toy_scorer_rejects_bad_candidate_values(tmp_path, prediction):
+    scorer = runpy.run_path(str(TOY / "evaluator/score.py"))["score"]
+    answers = tmp_path / "answers.csv"
+    answers.write_text("id,y\na,1\nb,2\n")
+    (tmp_path / "predictions.csv").write_text("id,y\n" + prediction + "b,2\n")
+    result = scorer({"private_inputs": {"answers": str(answers)}, "generated": str(tmp_path)})
+    assert not result["valid"] and not result["passed"] and result["score"] is None
 
 
+@pytest.mark.integration
 def test_toy_task_full_run_with_fake_model(tmp_path, monkeypatch):
     task_dir = tmp_path / "toy"
     subprocess.run(
@@ -77,7 +87,7 @@ def test_toy_task_full_run_with_fake_model(tmp_path, monkeypatch):
     assert "DEGREE = 5" in (out / "work/worker_reviewer1/output/predict.py").read_text()
     with (out / "delivery/predictions.csv").open() as handle:
         delivered = list(csv.DictReader(handle))
-    assert len(delivered) == 200 and all(float(row["y"]) == float(row["y"]) for row in delivered)
+    assert len(delivered) == 200 and all(math.isfinite(float(row["y"])) for row in delivered)
     assert not (out / "delivery/METHOD.md").exists()
 
     # The held-out answers reach only the evaluator sandbox.
