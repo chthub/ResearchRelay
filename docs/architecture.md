@@ -326,18 +326,20 @@ installation and global configuration untouched.
   and finish review.
   Resume requires the saved `runtime-config.json` and a matching `evaluation-contract.json`.
   The contract checks evaluator settings, input locations, whether a baseline is configured,
-  and a SHA-256 of evaluator files by relative path and contents. It skips Python bytecode and does not hash data inputs.
+  and a SHA-256 of evaluator files by relative path and contents. It skips Python bytecode
+  and does not hash data inputs.
   Ctrl-C, SIGTERM, and reaching the time budget can close a run; a host killed outright by
   SIGKILL or a node failure cannot be resumed from `state.json`. Interrupted repairs are
   unsupported. An interrupted run with a recorded selection must pass selection
   verification before a continuation directory is created. The continuation then retries
   initial delivery and finish review without replanning. If the run has a configured
   baseline, resume requires its recorded evaluation; start a new run if initial scoring
-  was interrupted. Sessions, request history, evaluations and budgets are carried over. A candidate without a matching evaluation fingerprint
-  cannot be selected. An unfinished worker's response is reused only if the response and
-  declared outputs are valid. Otherwise the worker continues its native session if usable,
-  or restarts with an empty workspace. Resumed roles get an interruption message before their normal
-  pending notification. Batch mode uses the saved planner notification count; rolling mode
+  was interrupted. Sessions, request history, evaluations and budgets are carried over.
+  A continuation that fails to restore its checkpoint does not write a new `result.json`.
+  A candidate without a matching evaluation fingerprint cannot be selected. An unfinished
+  worker's response is reused only if the response and declared outputs are valid.
+  Otherwise the worker continues its native session if usable, or restarts with an empty
+  workspace. Resumed roles get an interruption message before their normal pending notification. Batch mode uses the saved planner notification count; rolling mode
   keeps queued work and acknowledged experiment IDs. Time extensions are recorded
   cumulatively in `state.json`.
 
@@ -391,11 +393,12 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   current-format run evidence and leaves missing measurements unavailable. The generic
   plugin reports per-experiment scores and repairs, stage timings and concurrency, model
   latency, provider-error classes, tool usage, writes outside a role's workspace and
-  continuation accounting. The write check excludes each role's response path from its
-  saved host request. Polling counts include `gpu_status` calls with no job ID as list-all
-  queries; per-job polling counts require a nonempty string ID. Background bash starts
-  are counted per role from recorded job
-  acknowledgements, then matched by role instance and job ID to native Pi
+  continuation accounting. Assistant errors come from the current segment's trajectory,
+  including errors before a provider stream starts. The write check excludes each role's
+  response path from its saved host request. Polling counts include `gpu_status` calls
+  with no job ID as list-all queries; per-job polling counts require a nonempty string ID.
+  Background bash starts are counted per role from recorded job acknowledgements,
+  then matched by role instance and job ID to native Pi
   `async_bash_result` notifications. Successful completions, failures, cancellations and
   unavailable outcomes are reported separately from tool-call errors. Bash status 1 from
   `diff`, `cmp`, `grep`, `rg`, `test` or `[` is listed separately from errors, including after
@@ -439,7 +442,7 @@ groups, and every requested path must match. Review the file for sensitive conte
 | `state.json`, `result.json` | status, history, selection, budgets, quota waits |
 | `events.jsonl` | typed lifecycle events |
 | `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
-| `evaluation-contract.json` | host-only evaluator settings, evaluator file digest, and input paths required for resume |
+| `evaluation-contract.json` | host-only evaluator settings, evaluator file digest, input paths, and baseline presence required for resume |
 | `work/` | the shared research tree above |
 | `experiments/NNN/attempt-K/` | per-attempt links to task, evaluation, review; `snapshot/` copy before each formal repair |
 | `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |
