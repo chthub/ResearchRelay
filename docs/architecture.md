@@ -123,7 +123,7 @@ escalating from SIGTERM to SIGKILL if needed, before releasing the GPUs.
 Both backends require `max_gpus_per_job` and `max_minutes_per_job` and cap requested CPUs
 and host RAM according to `cpus_per_gpu` and `memory_per_gpu`. The worker's startup message
 (`harness/worker_resources.py`) reports these per-request limits from the active backend's
-configuration, plus the local CPU affinity cap if it further restricts a request. Three
+configuration, plus the GPU manager's CPU cap if it further restricts a local request. Three
 admission caps are independently optional: `max_gpu_hours` for the whole run,
 `max_jobs_per_experiment` for total admitted jobs per experiment, and
 `max_running_jobs_per_experiment` for unfinished jobs per experiment. Omitting a key
