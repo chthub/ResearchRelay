@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -746,10 +747,14 @@ def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
     assert "--unshare-net" in gpu and "/run/relay-model.sock" not in gpu
     assert gpu[gpu.index("--") + 1 :] == list(command)
 
+    assert gpu_runner.run_job(spec | {"cpus": 1, "minutes": 1}, local_selection=selection) == 0
+    local_gpu = sandbox_commands[-1]
+    assert "--new-session" in gpu and "--new-session" not in local_gpu
+
     (workspace / "script.py").write_text("print(43)\n")
     with pytest.raises(RelayError, match="entry script changed after submission"):
         gpu_runner.run_job(spec)
-    assert sandbox_commands == [gpu]
+    assert sandbox_commands == [gpu, local_gpu]
 
 
 @pytest.mark.integration
@@ -783,20 +788,94 @@ def test_discovery_failure_writes_nvidia_smi_stderr(tmp_path, monkeypatch, fake_
 
 
 @pytest.mark.integration
+def test_local_launch_record_failure_kills_and_reaps_child(tmp_path, monkeypatch):
+    backend = LocalBackend()
+    backend._devices = ((ASSIGNED_UUID, 1),)
+    popen = subprocess.Popen
+    children = []
+
+    def start(_argv, **kwargs):
+        child = popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+        children.append(child)
+        return child
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError("launch record write failed")
+
+    spec = JobSpec(tmp_path, "job", 1, 1, 1, 1, tmp_path / "out", tmp_path / "err")
+    (tmp_path / "launch.json").write_text(
+        json.dumps({"gpus": 1, "stdout": str(spec.stdout), "stderr": str(spec.stderr)})
+    )
+    monkeypatch.setattr(gpu_backends.subprocess, "Popen", start)
+    monkeypatch.setattr(Path, "write_text", fail_write)
+    handle = backend.submit(spec)
+    try:
+        status = backend.poll([handle])[handle]
+        assert status.state == "failed" and not status.never_started
+        assert status.message == "launch record write failed"
+        assert children[0].returncode == -signal.SIGKILL
+        assert handle not in backend._children
+    finally:
+        for child in children:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def test_local_cancel_waits_for_group_after_leader_exit(tmp_path, monkeypatch):
+    backend = LocalBackend()
+    handle = str(tmp_path)
+    pid = 12345
+    (tmp_path / "local-state.json").write_text(
+        json.dumps(
+            {
+                "host": gpu_backends.socket.gethostname(),
+                "pid": pid,
+                "identity": 1,
+                "started": 1,
+                "devices": [ASSIGNED_UUID],
+            }
+        )
+    )
+    signals = []
+    checks_after_sigkill = 0
+
+    def killpg(group, sig):
+        nonlocal checks_after_sigkill
+        assert group == pid
+        if sig:
+            signals.append(sig)
+        elif signal.SIGKILL in signals:
+            checks_after_sigkill += 1
+            if checks_after_sigkill == 2:
+                raise ProcessLookupError
+
+    monkeypatch.setattr(gpu_backends.os, "killpg", killpg)
+    monkeypatch.setattr(gpu_backends, "process_status", lambda _pid: None)
+    monkeypatch.setattr(gpu_backends, "LOCAL_TERMINATE_SECONDS", 0, raising=False)
+
+    assert backend.cancel(handle).state == "cancelled"
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert checks_after_sigkill == 2
+
+
+@pytest.mark.integration
 @pytest.mark.usefixtures("fake_nvidia_smi")
 def test_local_queue_assigns_each_gpu_once_and_releases_on_cancel(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-    monkeypatch.setattr(gpu_backends, "same_live_process", lambda *_: True)
+    monkeypatch.setattr(gpu_backends, "process_status", lambda _pid: None)
     backend = LocalBackend()
     starts = []
+    live_groups = set()
 
     def start(directory, spec, devices):
         starts.append(devices)
+        pid = len(starts)
+        live_groups.add(pid)
         (directory / "local-state.json").write_text(
             json.dumps(
                 {
                     "host": gpu_backends.socket.gethostname(),
-                    "pid": 1,
+                    "pid": pid,
                     "identity": 0,
                     "started": 42,
                     "devices": devices,
@@ -807,7 +886,15 @@ def test_local_queue_assigns_each_gpu_once_and_releases_on_cancel(tmp_path, monk
 
     monkeypatch.setattr(backend, "_start", start)
     signals = []
-    monkeypatch.setattr(gpu_backends.os, "killpg", lambda pid, signum: signals.append(pid))
+
+    def killpg(pid, signum):
+        if pid not in live_groups:
+            raise ProcessLookupError
+        if signum:
+            live_groups.remove(pid)
+            signals.append((pid, signum))
+
+    monkeypatch.setattr(gpu_backends.os, "killpg", killpg)
     first = JobSpec(tmp_path / "first", "first", 1, 1, 1, 1, tmp_path / "out", tmp_path / "err")
     second = replace(first, directory=tmp_path / "second")
     for spec in (first, second):
@@ -820,5 +907,5 @@ def test_local_queue_assigns_each_gpu_once_and_releases_on_cancel(tmp_path, monk
     two = backend.submit(second)
     backend.cancel(one)
     assert set(backend.poll([two])) == {two}
-    assert starts == [[ASSIGNED_UUID], [ASSIGNED_UUID]] and signals == [1]
+    assert starts == [[ASSIGNED_UUID], [ASSIGNED_UUID]] and signals == [(1, signal.SIGTERM)]
     assert LocalBackend().poll([two])[two].state == "running"

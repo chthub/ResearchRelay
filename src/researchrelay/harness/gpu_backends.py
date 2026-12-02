@@ -18,10 +18,13 @@ from typing import Protocol
 
 from ..common import RelayError
 from .gpu_runner import assigned_devices, gpu_inventory
-from .role_runtime import process_status, same_live_process
+from .role_runtime import process_status
+from .task import write_json
 
 ACTIVE = {"queued", "running", "unknown"}
 SLURM_ACCOUNTING_GRACE_SECONDS = 30
+LOCAL_TERMINATE_SECONDS = 1
+LOCAL_KILL_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -259,6 +262,7 @@ class LocalBackend:
     def __init__(self):
         self._devices: tuple[tuple[str, int], ...] | None = None
         self._children: dict[str, subprocess.Popen] = {}
+        self._unpublished: dict[str, tuple[dict, str]] = {}
         self._queue: set[str] = set()
 
     def submit(self, spec: JobSpec) -> str:
@@ -269,42 +273,74 @@ class LocalBackend:
     def _start(self, directory: Path, spec: dict, devices: list[str]) -> JobStatus:
         handle = str(directory)
         started = time.time()
-        with Path(spec["stdout"]).open("xb") as out, Path(spec["stderr"]).open("xb") as err:
-            process = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-I",
-                    "-m",
-                    "researchrelay.harness.gpu_runner",
-                    str(directory / "launch.json"),
-                    ",".join(devices),
-                ],
-                stdout=out,
-                stderr=err,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
-            )
-        self._children[handle] = process
-        witness = process_status(process.pid)
-        (directory / "local-state.json").write_text(
-            json.dumps(
-                {
-                    "host": socket.gethostname(),
-                    "pid": process.pid,
-                    "identity": witness[0] if witness else 0,
-                    "started": started,
-                    "devices": devices,
-                }
-            )
-        )
+        data: dict = {"host": socket.gethostname(), "started": started, "devices": devices}
+        try:
+            with Path(spec["stdout"]).open("xb") as out, Path(spec["stderr"]).open("xb") as err:
+                process = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-m",
+                        "researchrelay.harness.gpu_runner",
+                        str(directory / "launch.json"),
+                        ",".join(devices),
+                    ],
+                    stdout=out,
+                    stderr=err,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                    env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                )
+                self._children[handle] = process
+                witness = process_status(process.pid)
+                data.update(pid=process.pid, identity=witness[0] if witness else 0)
+            write_json(directory / "local-state.json", data)
+        except OSError as error:
+            if handle not in self._children:
+                return JobStatus("failed", message=str(error), never_started=True)
+            # Keep the GPU reserved in memory if even SIGKILL cannot be confirmed.
+            self._unpublished[handle] = (data, str(error))
+            self._stop_group(handle, data, graceful=False)
+            self._unpublished.pop(handle)
+            return JobStatus("failed", started=started, message=str(error))
         return JobStatus("running", started=started)
 
-    def _result(self, handle: str, result: Path, started: float) -> JobStatus:
-        child = self._children.pop(handle, None)
-        if child is not None:
-            child.wait(timeout=5)
-        return JobStatus(started=started, **json.loads(result.read_text()))
+    def _group_running(self, handle: str, data: dict) -> bool:
+        child = self._children.get(handle)
+        if child is not None and child.poll() is None:
+            return True
+        pid = data["pid"]
+        witness = process_status(pid)
+        if witness is not None and witness[0] != data["identity"]:
+            return False  # The launcher PID was reused.
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def _stop_group(self, handle: str, data: dict, *, graceful: bool = True) -> None:
+        steps = [(signal.SIGKILL, LOCAL_KILL_SECONDS)]
+        if graceful:
+            steps.insert(0, (signal.SIGTERM, LOCAL_TERMINATE_SECONDS))
+        for signum, seconds in steps:
+            if not self._group_running(handle, data):
+                break
+            try:
+                os.killpg(data["pid"], signum)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + seconds
+            while self._group_running(handle, data):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.05, remaining))
+            else:
+                break
+        else:
+            raise RelayError("Could not confirm local GPU process group exit")
+        self._children.pop(handle, None)
 
     def poll(self, handles: list[str]) -> dict[str, JobStatus]:
         statuses = {}
@@ -314,10 +350,12 @@ class LocalBackend:
             directory = Path(handle)
             result = directory / "local-result.json"
             launch = directory / "local-state.json"
-            child = self._children.get(handle)
-            if child is not None and child.poll() is not None:
-                self._children.pop(handle)
-            if not launch.is_file():
+            unpublished = self._unpublished.get(handle)
+            if unpublished is not None:
+                data, message = unpublished
+            elif launch.is_file():
+                data, message = json.loads(launch.read_text()), None
+            else:
                 if handle in self._queue and (directory / "launch.json").is_file():
                     queued.append(handle)
                 else:
@@ -325,16 +363,18 @@ class LocalBackend:
                         "lost", message="Local queue entry no longer exists"
                     )
                 continue
-            data = json.loads(launch.read_text())
-            if result.is_file():
-                statuses[handle] = self._result(handle, result, data["started"])
-            elif data["host"] == socket.gethostname() and same_live_process(
-                data["pid"], data["identity"]
-            ):
+            if data["host"] == socket.gethostname() and self._group_running(handle, data):
                 statuses[handle] = JobStatus("running", started=data["started"])
                 used.update(data["devices"])
-            elif result.is_file():  # The launcher can publish its exit while we check its PID.
-                statuses[handle] = self._result(handle, result, data["started"])
+                continue
+            self._children.pop(handle, None)
+            if unpublished is not None:
+                self._unpublished.pop(handle)
+                statuses[handle] = JobStatus("failed", started=data["started"], message=message)
+            elif result.is_file():
+                statuses[handle] = JobStatus(
+                    started=data["started"], **json.loads(result.read_text())
+                )
             else:
                 statuses[handle] = JobStatus("lost", message="Local job process no longer found")
         if queued and self._devices is None:
@@ -365,13 +405,9 @@ class LocalBackend:
                 )
             elif count <= len(available):
                 self._queue.discard(handle)
-                try:
-                    statuses[handle] = self._start(Path(handle), spec, available[:count])
+                statuses[handle] = self._start(Path(handle), spec, available[:count])
+                if statuses[handle].state in ACTIVE:
                     used.update(available[:count])
-                except OSError as error:
-                    statuses[handle] = JobStatus(
-                        "failed", message=str(error), never_started=handle not in self._children
-                    )
         return statuses
 
     def cancel(self, handle: str) -> JobStatus:
@@ -379,22 +415,22 @@ class LocalBackend:
         self._queue.discard(handle)
         directory = Path(handle)
         launch = directory / "local-state.json"
-        if not launch.is_file():
+        unpublished = self._unpublished.get(handle)
+        if unpublished is not None:
+            data, _ = unpublished
+        elif launch.is_file():
+            data = json.loads(launch.read_text())
+        else:
             return JobStatus("cancelled" if queued else "lost", never_started=queued)
-        data = json.loads(launch.read_text())
-        result = directory / "local-result.json"
-        if result.is_file():
-            return self._result(handle, result, data["started"])
-        if data["host"] != socket.gethostname():
+        local = data["host"] == socket.gethostname()
+        if local:
+            self._stop_group(handle, data)
+        if unpublished is not None:
+            self._unpublished.pop(handle)
+        elif (result := directory / "local-result.json").is_file():
+            return JobStatus(started=data["started"], **json.loads(result.read_text()))
+        if not local:
             return JobStatus("lost", started=data["started"], message="Original local node differs")
-        if same_live_process(data["pid"], data["identity"]):
-            try:
-                os.killpg(data["pid"], signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        child = self._children.pop(handle, None)
-        if child is not None:
-            child.wait(timeout=5)
         return JobStatus("cancelled", started=data["started"])
 
 

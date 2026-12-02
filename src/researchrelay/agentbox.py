@@ -165,6 +165,7 @@ def restricted_sandbox_command(
     pi_session_dir: Path | None = None,
     gpus: tuple[tuple[str, int], ...] = (),
     driver_library_dir: Path | None = None,
+    new_session: bool = True,
 ) -> list[str]:
     """Network-isolated sandbox with host-selected mounts and argv.
 
@@ -202,7 +203,7 @@ def restricted_sandbox_command(
         "--unshare-ipc",
         "--unshare-uts",
         "--die-with-parent",
-        "--new-session",
+        *(["--new-session"] if new_session else []),
         "--cap-drop",
         "ALL",
         "--hostname",
