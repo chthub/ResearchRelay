@@ -428,6 +428,25 @@ def test_summary_answers_304_until_the_run_changes(server):
     assert fetch(url, etag)[0] == 200
 
 
+def test_summary_etag_tracks_run_completion_with_recently_cached_facts(server, monkeypatch):
+    monkeypatch.setattr("researchrelay.dashboard.registry.time.time", lambda: 100.0)
+    base, runs = server
+    url = f"{base}/api/run/summary?run=live-2"
+    status, live_tag, body = fetch(url)
+    assert status == 200 and live_tag and not json.loads(body)["ended"]
+
+    run = runs / "live-2/run"
+    state = json.loads((run / "state.json").read_text())
+    state.update(status="completed", goal_met=True)
+    (run / "state.json").write_text(json.dumps(state))
+    (run / "result.json").write_text("{}")
+
+    status, final_tag, body = fetch(url, live_tag)
+    assert status == 200 and final_tag and final_tag != live_tag
+    assert json.loads(body)["ended"]
+    assert fetch(url, final_tag)[0] == 304
+
+
 def test_quiet_live_run_still_gets_fresh_answers(server, monkeypatch):
     # With no new writes a stuck run keeps its rev, so its tag must still move with time.
     _, runs = server

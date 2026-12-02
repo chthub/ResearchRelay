@@ -11,7 +11,6 @@ from .model import facts as run_facts
 from .model.records import EventLog, HarnessRecords, records, timestamp
 from .model.sessions import SessionFile
 
-LIVE_REFRESH_S = 4  # a running run changes every few seconds; rebuild at most this often
 USAGE_REFRESH_S = 30
 
 
@@ -37,7 +36,7 @@ class Run:
         self.records = HarnessRecords(path)
         self.sessions: dict[Path, SessionFile] = {}
         self.lock = threading.RLock()
-        self._facts: tuple[str, float, dict] | None = None
+        self._facts: tuple[str, dict] | None = None
         self._usage: tuple[float, dict] | None = None
         self.card: tuple[str, dict] | None = None
         self.segments: tuple[Run, ...] = ()
@@ -92,10 +91,10 @@ class Run:
         with self.lock:
             rev = self.rev()
             cached = self._facts
-            if cached and (cached[0] == rev or time.time() - cached[1] < LIVE_REFRESH_S):
-                return cached[2]
+            if cached and cached[0] == rev:
+                return cached[1]
             value = run_facts.collect(self)
-            self._facts = (rev, time.time(), value)
+            self._facts = (rev, value)
             return value
 
     def usage(self) -> dict:
