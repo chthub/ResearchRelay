@@ -19,7 +19,7 @@ import pytest
 
 from researchrelay.dashboard import page
 from researchrelay.dashboard.__main__ import main as dashboard_main
-from researchrelay.dashboard.model import facts, gpu, prompt
+from researchrelay.dashboard.model import facts, gpu
 from researchrelay.dashboard.model import run as views
 from researchrelay.dashboard.model.health import health
 from researchrelay.dashboard.profile import Profiles
@@ -994,71 +994,6 @@ def test_server_never_writes_into_a_run(server):
     assert fetch(f"{base}/api/events?run=done-1&hide=model_request")[0] == 200
     assert sorted(str(p) for p in runs.rglob("*")) == before
     assert {p: os.stat(p).st_mtime_ns for p in times} == times
-
-
-ACCOUNTING = Path(__file__).parents[1] / "pi-extensions/harness-accounting/index.ts"
-NATIVE = [
-    {"name": "preamble", "text": "You are an expert coding assistant operating inside pi."},
-    {"name": "tools", "text": "- read: Read file contents"},
-    {
-        "name": "rules",
-        "text": "- Use bash\n"
-        "- You can inspect PI_* environment variables for current model and session details.\n"
-        "- Be concise",
-    },
-    {"name": "docs", "text": "Pi documentation"},
-    {"name": "addendum", "text": "role text"},
-]
-
-
-def test_rewrite_rules_come_from_the_source_file():
-    source = ACCOUNTING.read_text()
-    rules = prompt.parse_rules(source)
-    assert rules["state"] == "rewritten" and rules["preamble"] in source
-    sent, changes = prompt.project(NATIVE, rules)
-    assert [s["name"] for s in sent] == ["preamble", "tools", "rules", "addendum"]
-    assert sent[0]["text"] == rules["preamble"]
-    assert sent[2]["text"] == "- Use bash\n- Be concise"
-    assert changes == ["preamble", "rules", "docs"]
-
-
-def test_source_without_the_rewrite_keeps_the_original():
-    rules = prompt.parse_rules("export function install() {}")
-    assert rules == {"state": "original"}
-    assert prompt.project(NATIVE, rules) == (NATIVE, [])
-
-
-def test_first_version_of_the_rewrite_had_no_rule_removal():
-    # Commit 0bef058 replaced the preamble and dropped docs; the PI_* removal came later.
-    source = ACCOUNTING.read_text()
-    older = re.sub(r"if \(typeof sections\.rules.*?\n\s*\);\n", "", source, flags=re.S)
-    assert "sections.rules" not in older
-    sent, changes = prompt.project(NATIVE, prompt.parse_rules(older))
-    assert changes == ["preamble", "docs"]
-    assert "PI_*" in sent[2]["text"]
-
-
-def agent_with_source(tmp_path, text):
-    agent = tmp_path / "agents/worker"
-    (agent / "host").mkdir(parents=True)
-    source = tmp_path / "frozen/harness-accounting"
-    source.mkdir(parents=True)
-    if text is not None:
-        (source / "index.ts").write_text(text)
-    paths = [{"target": "/opt/harness/harness-accounting", "source": str(source)}]
-    (agent / "host/paths.json").write_text(json.dumps({"paths": paths}))
-    return agent
-
-
-def test_rules_follow_each_runs_frozen_source(tmp_path):
-    new = agent_with_source(tmp_path / "new", ACCOUNTING.read_text())
-    old = agent_with_source(tmp_path / "old", "export function install() {}")
-    gone = agent_with_source(tmp_path / "gone", None)
-    (tmp_path / "bare/host").mkdir(parents=True)
-    assert prompt.rules_for(new)["state"] == "rewritten"
-    assert prompt.rules_for(old)["state"] == "original"
-    assert prompt.rules_for(gone)["state"] == "unknown"
-    assert prompt.rules_for(tmp_path / "bare")["state"] == "unknown"
 
 
 def test_unreadable_reference_is_reported_not_dropped(tmp_path):

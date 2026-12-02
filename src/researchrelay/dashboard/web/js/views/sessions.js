@@ -71,17 +71,9 @@ function attachResult(log, e, open) {
   if (box) box.outerHTML = resultHtml(e, box.open ?? open);
   else log.insertAdjacentHTML("beforeend", html`<div class="${callClass(e.name)}"><div class="h">${e.name}</div>${resultHtml(e, open)}</div>`);
 }
-function rewriteNote(w) {
-  if (w?.state === "rewritten") {
-    const done = {preamble: "opening sentence replaced", docs: "docs section removed", rules: "PI_* environment line removed"};
-    return `Shown as rewritten at send time${w.changes.length ? `: ${w.changes.map(c => done[c]).join(", ")}` : " (no change needed for this record)"}.`;
-  }
-  if (w?.state === "original") return "This run's harness did not rewrite prompts at send time; below is exactly what the model received.";
-  return "The harness source for this run is unavailable, so send-time rewriting cannot be confirmed; below is the text as recorded in the session.";
-}
 function DocPane(r, pane) {
   const first = t => String(t || "").split("\n").find(l => l.trim())?.slice(0, 140) || "";
   if (pane === "tools") return r.tools.length ? html`<p class="viewnote">${r.tools.length} tools, taken from the session record.</p>${r.tools.map(t => html`<details class="sec"><summary><span class="nm">${t.name}</span><span class="ds">${first(t.description)}</span></summary><pre class="code">${t.description || ""}\n\n${JSON.stringify(t.parameters, null, 1)}</pre></details>`)}` : Empty("No tool definitions", "The session has not recorded its tools yet.");
   if (!r.sections.length) return r.prompt_md ? html`<p class="viewnote">The session has not recorded a system prompt yet; below is the role prompt the host wrote.</p><pre class="code">${r.prompt_md}</pre>` : Empty("No system prompt", "The session has not started yet.");
-  return html`<p class="viewnote">${rewriteNote(r.rewrite)}</p>${r.sections.map(s => html`<details class="sec" ${unsafe(s.name === "addendum" ? "open" : "")}><summary><span class="nm">${s.name}</span><span class="ds">${first(s.text)}</span><span class="ln">${fmtNum(s.text.length)} chars</span></summary><pre class="code">${s.text}</pre></details>`)}`;
+  return html`<p class="viewnote">These are the stored sections. The harness-accounting extension replaces Pi’s preamble before sending the prompt.</p>${r.sections.map(s => html`<details class="sec" ${unsafe(s.name === "addendum" ? "open" : "")}><summary><span class="nm">${s.name}</span><span class="ds">${first(s.text)}</span><span class="ln">${fmtNum(s.text.length)} chars</span></summary><pre class="code">${s.text}</pre></details>`)}`;
 }
