@@ -177,11 +177,11 @@ every role in real sandboxes:
 PYTHONPATH=src:tests python -m pytest tests/test_toy_example.py --full-suite
 ```
 
-When an experiment starts, the worker's opening message reports the CPU count for
-its sandbox and the configured parallel worker limit. Concurrent experiments get
-disjoint CPU subsets. The message also reports the smallest readable cgroup memory
-limit shared by experiments in the run, or the host's physical memory if there is no
-readable cgroup limit.
+When an experiment starts, the worker's opening message reports the CPU count
+assigned to that experiment and the configured parallel worker limit. Concurrent
+experiments get disjoint CPU subsets. All roles and evaluations in the run share
+memory. The message reports the smallest readable cgroup memory limit, or the host's
+physical memory if there is no readable cgroup limit.
 
 ### Worker GPU jobs
 

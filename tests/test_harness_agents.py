@@ -1896,12 +1896,17 @@ def test_concurrent_assumptions_hold_reservations_through_review_and_repair(
     assert len(first_cpus) == len(second_cpus) == 2
     assert first_cpus.isdisjoint(second_cpus)
     assert first_cpus | second_cpus == set(runner._cpu_set)
-    for i in range(2):
+    for i, cpus in enumerate((first_cpus, second_cpus)):
         workspace = tmp_path / "shared" / f"worker_reviewer{i + 1}"
         assert (workspace / "output/candidate.txt").read_text() == f"candidate-{i}"
+        paths = runner.root / f"{workspace.name}-worker" / "host/paths.json"
+        resources = json.loads(paths.read_text())["resources"]
+        assert set(resources["cpu_ids"]) == cpus
+        assert resources["cpus"] == len(cpus)
         opening = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[0])
         assert opening["message"].endswith(
-            "Worker sandbox CPUs: 2. Memory limit: 32.0 GB, shared by experiments in this run. "
+            f"CPUs assigned to this experiment: {resources['cpus']}. "
+            "Memory limit: 32.0 GB, shared by all roles and evaluations in this run. "
             "Configured parallel workers: 2."
         )
     assert os.sched_getaffinity(0) == original_affinity

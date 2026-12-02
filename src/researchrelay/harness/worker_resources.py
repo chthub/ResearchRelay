@@ -1,6 +1,5 @@
-"""Measure resources from the host before launching a worker sandbox."""
+"""Report the worker's assigned CPUs and the host's shared memory capacity."""
 
-import os
 import re
 from pathlib import Path
 
@@ -67,19 +66,14 @@ def memory_capacity(
     return (int(total[1]) * 1024 if total else None), False
 
 
-def worker_resource_message(max_workers: int) -> str:
-    """Describe this worker's CPU affinity and the run's shared memory capacity."""
-    facts = []
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except OSError:
-        pass
-    else:
-        if cpus:
-            facts.append(f"Worker sandbox CPUs: {cpus}.")
+def worker_resource_message(cpus: int, max_workers: int) -> str:
+    """Describe the experiment's assigned CPUs and the run's shared memory capacity."""
+    facts = [f"CPUs assigned to this experiment: {cpus}."]
     memory, limited = memory_capacity()
     if memory is not None:
         label = "Memory limit" if limited else "Physical memory"
-        facts.append(f"{label}: {memory / 1e9:.1f} GB, shared by experiments in this run.")
+        facts.append(
+            f"{label}: {memory / 1e9:.1f} GB, shared by all roles and evaluations in this run."
+        )
     facts.append(f"Configured parallel workers: {max_workers}.")
     return " ".join(facts)

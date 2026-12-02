@@ -72,10 +72,8 @@ def test_memory_capacity_without_readable_cgroups_or_meminfo(proc, tmp_path):
     assert worker_resources.memory_capacity(proc, mount) == (None, False)
 
 
-def test_worker_resource_message_omits_unavailable_facts(monkeypatch):
-    def no_affinity(_):
-        raise OSError("affinity unavailable")
-
-    monkeypatch.setattr(worker_resources.os, "sched_getaffinity", no_affinity)
+def test_worker_resource_message_omits_unavailable_memory(monkeypatch):
     monkeypatch.setattr(worker_resources, "memory_capacity", lambda: (None, False))
-    assert worker_resources.worker_resource_message(3) == "Configured parallel workers: 3."
+    assert worker_resources.worker_resource_message(2, 3) == (
+        "CPUs assigned to this experiment: 2. Configured parallel workers: 3."
+    )

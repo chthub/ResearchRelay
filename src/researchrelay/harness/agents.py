@@ -905,16 +905,24 @@ class PiAgents:
                     (PROJECT / "src/researchrelay/harness/pi_boot.py", "/opt/harness/boot.py"),
                 ),
             )
+            sandbox_resources = {
+                "cpus": context.cpus,
+                "cpu_ids": list(reservation.cpus[: context.cpus]),
+                "gpus": 0,  # This restricted sandbox exposes no GPU devices.
+                "memory_scope": "shared_job",
+            }
+            worker_resources = (
+                worker_resource_message(
+                    sandbox_resources["cpus"], self.config.get("max_workers", 1)
+                )
+                if role == "worker"
+                else ""
+            )
             # Linux affinity is thread-local. Popen and the existing taskset builder
             # inherit this slot; restoring this thread cannot expand the child's CPUs.
             original_affinity = os.sched_getaffinity(0)
             try:
                 os.sched_setaffinity(0, reservation.cpus)
-                worker_resources = (
-                    worker_resource_message(self.config.get("max_workers", 1))
-                    if role == "worker"
-                    else ""
-                )
                 handle = RuntimeRegistry().launch(
                     {
                         "id": instance,
@@ -954,12 +962,7 @@ class PiAgents:
                         host / "paths.json",
                         {
                             "paths": _mount_paths([str(a) for a in argv]),
-                            "resources": {
-                                "cpus": context.cpus,
-                                "cpu_ids": list(reservation.cpus[: context.cpus]),
-                                "gpus": 0,  # This restricted sandbox exposes no GPU devices.
-                                "memory_scope": "shared_job",
-                            },
+                            "resources": sandbox_resources,
                         },
                     )
             return session
