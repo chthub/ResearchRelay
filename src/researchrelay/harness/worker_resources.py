@@ -1,9 +1,11 @@
 """Report the worker's assigned CPUs and the host's shared memory capacity."""
 
+import os
 import re
 from pathlib import Path
 
 from .. import memguard
+from .gpu_config import memory_mib
 
 _MEMINFO = Path("/proc/meminfo")
 
@@ -32,8 +34,8 @@ GPU_JOB_RESOURCES = {
 }
 
 
-def worker_resource_message(cpus: int, max_workers: int, gpu_backend: str | None = None) -> str:
-    """Describe the experiment's assigned CPUs and the run's shared memory capacity."""
+def worker_resource_message(cpus: int, max_workers: int, gpu: dict | None = None) -> str:
+    """Describe the experiment's resources and GPU request limits, if enabled."""
     facts = [f"CPUs assigned to this experiment: {cpus}."]
     memory, limited = memory_capacity()
     if memory is not None:
@@ -42,6 +44,17 @@ def worker_resource_message(cpus: int, max_workers: int, gpu_backend: str | None
             f"{label}: {memory / 1e9:.1f} GB, shared by all roles and evaluations in this run."
         )
     facts.append(f"Configured parallel workers: {max_workers}.")
-    if gpu_backend is not None:
-        facts.append(GPU_JOB_RESOURCES[gpu_backend])
+    if gpu is not None:
+        backend = gpu["backend"]
+        resources = gpu[backend]
+        gpus = gpu["max_gpus_per_job"]
+        cpus_per_gpu = resources["cpus_per_gpu"]
+        memory_per_gpu = memory_mib(resources["memory_per_gpu"], "memory_per_gpu")
+        facts.append(GPU_JOB_RESOURCES[backend])
+        facts.append(
+            f"run_gpu limits per job: GPU count {gpus}, time {gpu['max_minutes_per_job']} minutes. "
+            f"Limits per requested GPU: CPU count {cpus_per_gpu}, host RAM {memory_per_gpu} MiB."
+        )
+        if backend == "local" and (host_cpus := len(os.sched_getaffinity(0))) < cpus_per_gpu * gpus:
+            facts.append(f"Local GPU jobs are also limited to {host_cpus} CPUs per job.")
     return " ".join(facts)

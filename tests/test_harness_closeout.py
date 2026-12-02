@@ -164,6 +164,108 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     assert report["model_latency"]["status"] == "unavailable"
 
 
+def test_boundaries_exclude_only_the_roles_recorded_response(tmp_path):
+    run = tmp_path / "run"
+    reviewer = run / "agents/worker_reviewer1-reviewer"
+    protected_path = "/pi/review.json"
+    put(reviewer / "host/role.json", {"role": "experiment_reviewer"})
+    jsonl(
+        reviewer / "host/request.jsonl",
+        [{"workspace": "/work/worker_reviewer1", "response_path": protected_path}],
+    )
+    jsonl(
+        reviewer / "logs/trajectory.jsonl",
+        [
+            {
+                "type": "tool_execution_start",
+                "toolCallId": "review",
+                "toolName": "write",
+                "args": {"path": "/pi/./review.json"},
+            },
+            {
+                "type": "tool_execution_start",
+                "toolCallId": "extra",
+                "toolName": "bash",
+                "args": {"command": "echo x >/pi/review.json.extra"},
+            },
+        ],
+    )
+    roles = closeout.boundaries(closeout.tool_calls(run))["roles"]
+    assert roles["experiment_reviewer"]["outside_write_calls"] == 1
+    assert roles["experiment_reviewer"]["outside_writes"][0]["paths"] == [
+        "/pi/review.json.extra"
+    ]
+
+
+def test_background_bash_counts_recorded_jobs_separately_from_tool_errors(tmp_path):
+    run, out = tmp_path / "run", tmp_path / "out"
+    out.mkdir()
+    instance = "worker_reviewer1-worker"
+    agent = run / "agents" / instance
+    put(agent / "host/role.json", {"role": "worker"})
+    put(run / "agents/planner/host/role.json", {"role": "planner"})
+    events = []
+    for i, state in enumerate(("completed", "failed", "cancelled", "missing", "rejected")):
+        events.extend(
+            [
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": str(i),
+                    "toolName": "bash",
+                    "args": {"background": state != "completed", "command": "python check.py"},
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": str(i),
+                    "toolName": "bash",
+                    "isError": state == "rejected",
+                    "result": (
+                        {}
+                        if state == "rejected"
+                        else {"structuredContent": {"status": "running", "job_id": f"bg-{state}"}}
+                    ),
+                },
+            ]
+        )
+    jsonl(agent / "logs/trajectory.jsonl", events)
+    session(
+        run / "sessions" / instance / "worker.jsonl",
+        [
+            {
+                "type": "custom_message",
+                "id": str(i),
+                "customType": "async_bash_result",
+                "details": {"job_id": f"bg-{state}", "state": state},
+            }
+            for i, state in enumerate(("completed", "failed", "cancelled", "failed"))
+        ],
+    )
+    # The same job ID in an unrelated instance does not supply the missing outcome.
+    session(
+        run / "sessions/planner/planner.jsonl",
+        [
+            {
+                "type": "custom_message",
+                "id": "other",
+                "customType": "async_bash_result",
+                "details": {"job_id": "bg-missing", "state": "completed"},
+            }
+        ],
+    )
+    report = audit(run, out)
+    assert report["totals"]["tool_errors"] == 1
+    counts = report["background_bash"]["roles"]
+    assert counts["worker"] == {
+        "started": 4,
+        "completed": 1,
+        "failed": 1,
+        "cancelled": 1,
+        "outcome_unavailable": 1,
+    }
+    assert not any(counts["planner"].values())
+    assert "| worker | 4 | 1 | 1 | 1 | 1 |" in (out / "report.md").read_text()
+
+
 def test_unavailable_native_and_interruption_evidence(tmp_path):
     run, out = tmp_path / "run", tmp_path / "out"
     out.mkdir()
@@ -173,6 +275,7 @@ def test_unavailable_native_and_interruption_evidence(tmp_path):
     assert report["model_latency"]["status"] == "unavailable"
     assert report["anomalies"]["interrupt_status"] == "unavailable"
     assert report["waiting"]["status"] == "unavailable"
+    assert report["background_bash"]["status"] == "unavailable"
     assert report["anomalies"]["pending_experiments"] == [7]
     assert report["role_boundaries"]["status"] == "unavailable"
 

@@ -114,8 +114,11 @@ queues work until the current run's GPUs are free. If launch recording fails, th
 stops and reaps the child. On local cancellation it waits for the process group to exit,
 escalating from SIGTERM to SIGKILL if needed, before releasing the GPUs.
 
-Both backends require `max_gpus_per_job` and `max_minutes_per_job`. Three admission caps
-are independently optional: `max_gpu_hours` for the whole run,
+Both backends require `max_gpus_per_job` and `max_minutes_per_job` and cap requested CPUs
+and host RAM according to `cpus_per_gpu` and `memory_per_gpu`. The worker's startup message
+(`harness/worker_resources.py`) reports these per-request limits from the active backend's
+configuration, plus the local CPU affinity cap if it further restricts a request. Three
+admission caps are independently optional: `max_gpu_hours` for the whole run,
 `max_jobs_per_experiment` for total admitted jobs per experiment, and
 `max_running_jobs_per_experiment` for unfinished jobs per experiment. Omitting a key
 leaves that cap unset. See [worker GPU jobs](writing-a-task.md#worker-gpu-jobs)
@@ -331,9 +334,14 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   current-format run evidence and leaves missing measurements unavailable. The generic
   plugin reports per-experiment scores and repairs, stage timings and concurrency, model
   latency, provider-error classes, tool usage, writes outside a role's workspace and
-  continuation accounting. Bash status 1 from `diff`, `cmp`, `grep`, `rg`, `test` or `[`
-  is listed separately from errors, including after a leading `cd ... &&`, environment
-  assignments or `timeout N`. Task plugins add domain statistics; `examples/vec/vec_audit.py`
+  continuation accounting. The write check excludes each role's response path from its
+  saved host request. Background bash starts are counted per role from recorded job
+  acknowledgements, then matched by role instance and job ID to native Pi
+  `async_bash_result` notifications. Successful completions, failures, cancellations and
+  unavailable outcomes are reported separately from tool-call errors. Bash status 1 from
+  `diff`, `cmp`, `grep`, `rg`, `test` or `[` is listed separately from errors, including after
+  a leading `cd ... &&`, environment assignments or `timeout N`. Task plugins add domain
+  statistics; `examples/vec/vec_audit.py`
   adds paired-seed gains, parent lineage, source diffs and checks on whether reviewers ran
   the candidate.
 - **Evidence export** (`evidence.py`, `examples/vec/evidence.py`): secret scanning and redaction

@@ -143,6 +143,7 @@ def tool_calls(run: Path, cache: dict | None = None) -> list[dict]:
                     "instance": agent.name,
                     "experiment": req.get("number"),
                     "cwd": req.get("workspace"),
+                    "response_path": req.get("response_path"),
                     "file": str(agent / "logs/trajectory.jsonl"),
                     "line": line,
                     "launch": launch,
@@ -161,7 +162,49 @@ def tool_calls(run: Path, cache: dict | None = None) -> list[dict]:
                     is_error=outcome == "error",
                     expected_nonzero=outcome == "expected_nonzero",
                 )
+                if starts[key]["tool"] == "bash" and outcome == "success":
+                    ack = (event.get("result") or {}).get("structuredContent") or {}
+                    if ack.get("status") == "running" and isinstance(ack.get("job_id"), str):
+                        starts[key]["background_job_id"] = ack["job_id"]
     return calls
+
+
+def background_bash(run: Path, calls: list[dict], roles: set[str], cache: dict) -> dict:
+    """Match recorded launches to terminal notifications, not shell tool errors."""
+    starts = {
+        (call["instance"], call["background_job_id"]): call["role"]
+        for call in calls
+        if "background_job_id" in call
+    }
+    counts = {
+        role: dict(started=0, completed=0, failed=0, cancelled=0, outcome_unavailable=0)
+        for role in sorted(roles)
+    }
+    outcomes = defaultdict(set)
+    if starts:
+        for meta, entry in native_entries(run, cache):
+            if (
+                entry.get("type") != "custom_message"
+                or entry.get("customType") != "async_bash_result"
+            ):
+                continue
+            details = entry.get("details") or {}
+            key = (meta["instance"], details.get("job_id"))
+            state = details.get("state")
+            if key in starts and state in ("completed", "failed", "cancelled"):
+                outcomes[key].add(state)
+    for key, role in starts.items():
+        row = counts[role]
+        row["started"] += 1
+        states = outcomes[key]
+        row[next(iter(states)) if len(states) == 1 else "outcome_unavailable"] += 1
+    return {
+        "status": "available" if calls else "unavailable",
+        "roles": counts,
+        "note": "Starts use recorded bash acknowledgements (explicit or automatic backgrounding). "
+        "Outcomes use matching native Pi terminal notifications; missing or conflicting "
+        "outcomes are unavailable. Job outcomes are separate from tool-call errors.",
+    }
 
 
 def write_paths(tool: str, args: dict) -> list[str]:
@@ -207,6 +250,8 @@ def boundaries(calls: list[dict]) -> dict:
                 group["unresolved_writes"].append({**call, "path": path})
                 continue
             path = posixpath.normpath(path)
+            if path == call.get("response_path"):
+                continue
             own = call.get("cwd")
             if not own:
                 group["unresolved_writes"].append({**call, "path": path})
@@ -224,7 +269,7 @@ def boundaries(calls: list[dict]) -> dict:
         "/opt/harness mentions, including failed attempts; not proof of successful writes. "
         "Relative paths use recorded workspace; computed paths and indirect script writes "
         "are not resolved. Standard stream/device redirections are excluded. "
-        "/materials/host/request.jsonl is authorized.",
+        "The role's recorded response path and /materials/host/request.jsonl are excluded.",
     }
 
 
@@ -459,6 +504,9 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
             "note": "sleep_seconds sums tool durationMs, not literal sleep seconds or "
             "independent wall time; asynchronous acknowledgements may end early.",
         },
+        "background_bash": background_bash(
+            run, calls, set(latency) | {c["role"] for c in calls}, cache
+        ),
         "role_boundaries": boundaries(calls),
     }
 
@@ -517,6 +565,22 @@ def markdown(report: dict) -> list[str]:
         lines.append(
             f"- Experiment {e['number']}: max status={e['max_job_status_calls']}; "
             f"sleep bash={e['sleep_bash_calls']}; tool seconds={e['sleep_seconds']}"
+        )
+    background = report["background_bash"]
+    lines += [
+        "",
+        "## Background bash jobs",
+        "",
+        background["note"],
+        f"Status: {background['status']}",
+        "",
+        "| Role | Started | Completed | Failed | Cancelled | Outcome unavailable |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for role, row in background["roles"].items():
+        lines.append(
+            f"| {role} | {row['started']} | {row['completed']} | {row['failed']} | "
+            f"{row['cancelled']} | {row['outcome_unavailable']} |"
         )
     lines += ["", "## Role boundaries", "", report["role_boundaries"]["note"]]
     for role, data in report["role_boundaries"]["roles"].items():
