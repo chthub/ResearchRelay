@@ -16,7 +16,7 @@ from threading import Event, Thread
 import pytest
 
 from researchrelay.common import write_json
-from researchrelay.harness import agents
+from researchrelay.harness import agents, worker_resources
 from researchrelay.harness.agents import AUTH_RESTART_NOTE, QUOTA_RESTART_NOTE, AgentError, PiAgents
 from researchrelay.harness.gpu_backends import JobSpec, JobStatus
 from researchrelay.harness.requests import HOST_FIELDS, read_request, request_records
@@ -1855,6 +1855,7 @@ def test_concurrent_assumptions_hold_reservations_through_review_and_repair(
     make, released = setup
     original_affinity = os.sched_getaffinity(0)
     runner = make(budget=12, cpus=4, max_workers=2)
+    monkeypatch.setattr(worker_resources, "memory_capacity", lambda: (32 * 10**9, True))
     handles = _capture_handles(monkeypatch)
     planner = act(runner, tmp_path / "shared" / "planner", "planner")
     assert len(_cpu_set(planner["cpus"])) == 1
@@ -1895,10 +1896,19 @@ def test_concurrent_assumptions_hold_reservations_through_review_and_repair(
     assert len(first_cpus) == len(second_cpus) == 2
     assert first_cpus.isdisjoint(second_cpus)
     assert first_cpus | second_cpus == set(runner._cpu_set)
-    for i in range(2):
-        assert (
-            tmp_path / "shared" / f"worker_reviewer{i + 1}/output/candidate.txt"
-        ).read_text() == f"candidate-{i}"
+    for i, cpus in enumerate((first_cpus, second_cpus)):
+        workspace = tmp_path / "shared" / f"worker_reviewer{i + 1}"
+        assert (workspace / "output/candidate.txt").read_text() == f"candidate-{i}"
+        paths = runner.root / f"{workspace.name}-worker" / "host/paths.json"
+        resources = json.loads(paths.read_text())["resources"]
+        assert set(resources["cpu_ids"]) == cpus
+        assert resources["cpus"] == len(cpus)
+        opening = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[0])
+        assert opening["message"].endswith(
+            f"CPUs assigned to this experiment: {resources['cpus']}. "
+            "Memory limit: 32.0 GB, shared by all roles and evaluations in this run. "
+            "Configured parallel workers: 2."
+        )
     assert os.sched_getaffinity(0) == original_affinity
     assert runner.model_calls == 11
     runner.begin_worker_batch(1)

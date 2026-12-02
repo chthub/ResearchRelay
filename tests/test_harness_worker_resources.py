@@ -1,0 +1,58 @@
+"""Worker start facts from synthetic proc and cgroup files."""
+
+from functools import partial
+
+import pytest
+
+from researchrelay import memguard
+from researchrelay.harness import worker_resources
+
+
+@pytest.fixture
+def host_files(tmp_path, monkeypatch):
+    mount = tmp_path / "cgroup"
+    job = mount / "job"
+    task = job / "task"
+    task.mkdir(parents=True)
+    membership = tmp_path / "membership"
+    membership.write_text("0::/job/task\n")
+    for folder in (mount, job, task):
+        (folder / "memory.max").write_text("max\n")
+        (folder / "memory.stat").write_text("anon 0\nshmem 0\n")
+    read_cgroups = partial(memguard.memory_cgroups, membership, mount)
+    monkeypatch.setattr(memguard, "memory_cgroups", read_cgroups)
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:  31250000 kB\nMemFree:  5000 kB\n")
+    monkeypatch.setattr(worker_resources, "_MEMINFO", meminfo)
+    return job, task, meminfo
+
+
+def test_worker_reports_smallest_cgroup_limit(host_files):
+    job, task, _ = host_files
+    (job / "memory.max").write_text("8000000000\n")
+    (task / "memory.max").write_text("16000000000\n")
+    assert worker_resources.memory_capacity() == (8 * 10**9, True)
+    assert worker_resources.worker_resource_message(2, 3) == (
+        "CPUs assigned to this experiment: 2. "
+        "Memory limit: 8.0 GB, shared by all roles and evaluations in this run. "
+        "Configured parallel workers: 3."
+    )
+
+
+@pytest.mark.usefixtures("host_files")
+def test_worker_reports_physical_memory_without_cgroup_limit():
+    assert worker_resources.memory_capacity() == (32 * 10**9, False)
+    assert worker_resources.worker_resource_message(2, 3) == (
+        "CPUs assigned to this experiment: 2. "
+        "Physical memory: 32.0 GB, shared by all roles and evaluations in this run. "
+        "Configured parallel workers: 3."
+    )
+
+
+def test_worker_omits_memory_when_neither_source_is_readable(host_files):
+    _, _, meminfo = host_files
+    meminfo.unlink()
+    assert worker_resources.memory_capacity() == (None, False)
+    assert worker_resources.worker_resource_message(2, 3) == (
+        "CPUs assigned to this experiment: 2. Configured parallel workers: 3."
+    )

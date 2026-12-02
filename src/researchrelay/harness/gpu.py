@@ -202,11 +202,13 @@ class GPUJobs:
                 ("max_jobs_per_experiment", len(jobs)),
                 ("max_running_jobs_per_experiment", sum(job["state"] in ACTIVE for job in jobs)),
             ):
-                if count >= self.config[key]:
-                    raise RelayError(f"Experiment has reached {key}={self.config[key]}")
-            cap = self.config["max_gpu_hours"]
+                limit = self.config.get(key)
+                if limit is not None and count >= limit:
+                    raise RelayError(f"Experiment has reached {key}={limit}")
+            cap = self.config.get("max_gpu_hours")
             if (
-                sum(map(self._budget_seconds, self.jobs.values())) + gpus * minutes * 60
+                cap is not None
+                and sum(map(self._budget_seconds, self.jobs.values())) + gpus * minutes * 60
                 > cap * 3600
             ):
                 raise RelayError(f"GPU request exceeds the run's max_gpu_hours={cap}")

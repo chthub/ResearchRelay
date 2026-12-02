@@ -177,6 +177,12 @@ every role in real sandboxes:
 PYTHONPATH=src:tests python -m pytest tests/test_toy_example.py --full-suite
 ```
 
+When an experiment starts, the worker's opening message reports the CPU count
+assigned to that experiment and the configured parallel worker limit. Concurrent
+experiments get disjoint CPU subsets. All roles and evaluations in the run share
+memory. The message reports the smallest readable cgroup memory limit, or the host's
+physical memory if there is no readable cgroup limit.
+
 ### Worker GPU jobs
 
 Add a top-level `gpu` section to give workers access to NVIDIA GPUs. The worker can
@@ -206,13 +212,17 @@ to deliver predictions or trained artifacts.
 }
 ```
 
-- `max_running_jobs_per_experiment` limits unfinished jobs (queued or running).
-  `max_jobs_per_experiment` limits admitted jobs, including failed and cancelled jobs,
-  across all repairs. Both limits carry across resume.
-- `max_gpu_hours` is run-wide. An unfinished job reserves its GPU count × requested
-  time. At completion, the harness charges its observed execution time and releases
-  the unused reservation. Queue time counts only against the run wall clock. If a job
-  is lost or its execution time cannot be checked, its reservation is retained.
+- **Required for either backend:** `max_gpus_per_job` and `max_minutes_per_job`
+  cap the GPU count and runtime of each job.
+- **Optional:** Omit any of these keys to leave that cap unset.
+  - `max_running_jobs_per_experiment` limits unfinished jobs (queued or running).
+  - `max_jobs_per_experiment` limits admitted jobs, including failed and cancelled
+    jobs, across all repairs. Both per-experiment caps carry across resume.
+  - `max_gpu_hours` caps GPU time across the run. An unfinished job reserves its GPU
+    count × requested time. At completion, the harness charges its observed execution
+    time and releases the unused reservation. Queue time counts only against the run
+    wall clock. If a job is lost or its execution time cannot be checked, its
+    reservation is retained.
 - The backend's `cpus_per_gpu` and `memory_per_gpu` set defaults and ceilings. A worker
   may request fewer CPUs or less RAM. Memory accepts an integer in MiB or a string
   with an `M`, `G` or `T` suffix.

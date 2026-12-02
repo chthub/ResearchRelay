@@ -39,6 +39,7 @@ from .requests import HOST_FIELDS, append_request
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
 from .task import RESPONSE_FIELDS as REQUIRED
 from .task import parse_experiments, selected_result, validate_implementation
+from .worker_resources import worker_resource_message
 
 PROJECT = Path(__file__).resolve().parents[3]
 
@@ -123,6 +124,7 @@ class _Session:
     questions: deque[dict] = field(default_factory=deque)
     question_ends: dict[str, bool] = field(default_factory=dict)
     gpu_requests: deque[dict] = field(default_factory=deque)
+    worker_resources: str = ""
 
 
 QUOTA_RESTART_NOTE = (
@@ -903,6 +905,19 @@ class PiAgents:
                     (PROJECT / "src/researchrelay/harness/pi_boot.py", "/opt/harness/boot.py"),
                 ),
             )
+            sandbox_resources = {
+                "cpus": context.cpus,
+                "cpu_ids": list(reservation.cpus[: context.cpus]),
+                "gpus": 0,  # This restricted sandbox exposes no GPU devices.
+                "memory_scope": "shared_job",
+            }
+            worker_resources = (
+                worker_resource_message(
+                    sandbox_resources["cpus"], self.config.get("max_workers", 1)
+                )
+                if role == "worker"
+                else ""
+            )
             # Linux affinity is thread-local. Popen and the existing taskset builder
             # inherit this slot; restoring this thread cannot expand the child's CPUs.
             original_affinity = os.sched_getaffinity(0)
@@ -929,6 +944,7 @@ class PiAgents:
                 reservation,
                 resources,
                 interrupted=interrupted,
+                worker_resources=worker_resources,
             )
             with self._lock:
                 self._sessions.append(session)
@@ -946,12 +962,7 @@ class PiAgents:
                         host / "paths.json",
                         {
                             "paths": _mount_paths([str(a) for a in argv]),
-                            "resources": {
-                                "cpus": context.cpus,
-                                "cpu_ids": list(reservation.cpus[: context.cpus]),
-                                "gpus": 0,  # This restricted sandbox exposes no GPU devices.
-                                "memory_scope": "shared_job",
-                            },
+                            "resources": sandbox_resources,
                         },
                     )
             return session
@@ -1406,6 +1417,8 @@ class PiAgents:
                             "continue the current "
                             "assignment.\n\n" + message
                         )
+                if session.worker_resources:
+                    message += "\n\n" + session.worker_resources
                 provider_retried = False
                 quota_retried = False
                 if account_restart:
