@@ -1417,7 +1417,8 @@ class PiAgents:
                             "continue the current "
                             "assignment.\n\n" + message
                         )
-                if session.worker_resources:
+                # A repair that reopens the worker's original session already has these facts.
+                if session.worker_resources and not (request.get("repair") and resume_worker):
                     message += "\n\n" + session.worker_resources
                 provider_retried = False
                 quota_retried = False
