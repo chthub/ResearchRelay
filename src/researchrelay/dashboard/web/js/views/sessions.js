@@ -14,7 +14,7 @@ function SessionsShell(list, st) {
   return html`<div class="sess"><nav class="inst-list" aria-label="Role instances">${sessionGroups(list).map(g => html`<div class="inst-group">${g.name}</div>${g.items.map(i => html`<button class="inst ${i.id === st.inst ? "on" : ""}" data-key="i${i.id}" data-pick="${i.id}"><span class="sw" style="background:${unsafe(roleColor(i.role))}"></span>${T.roles[i.role] || i.role}${i.attempt ? ` · attempt ${i.attempt + 1}` : ""}<span class="tail">${i.active ? "in progress" : `${i.calls} replies`}</span></button>`)}`)}</nav>
     <div class="viewer">
       <div class="vhead"><h2>${pick ? `${T.roles[pick.role] || pick.role}${pick.experiment ? ` · experiment ${pick.experiment}` : ""}` : "Choose a role on the left"}</h2><div class="seg">${[["log", "Session"], ["prompt", "System prompt"], ["tools", "Tool definitions"]].map(([k, v]) => html`<button class="btn ${st.pane === k ? "on" : ""}" data-pane="${k}">${v}</button>`)}</div></div>
-      <div class="vtools" style="${st.pane === "log" ? "" : "display:none"}"><label><input type="checkbox" data-opt="think" ${unsafe(st.think ? "checked" : "")}>Thinking</label><label><input type="checkbox" data-opt="meta" ${unsafe(st.meta ? "checked" : "")}>Metadata</label><label><input type="checkbox" data-opt="follow" ${unsafe(st.follow ? "checked" : "")}>Follow latest</label><span data-keep id="vStats"></span></div>
+      <div class="vtools" style="${st.pane === "log" ? "" : "display:none"}"><label><input type="checkbox" data-opt="think" ${unsafe(st.think ? "checked" : "")}>Thinking</label><label><input type="checkbox" data-opt="meta" ${unsafe(st.meta ? "checked" : "")}>Metadata</label><label><input type="checkbox" data-opt="outs" ${unsafe(st.outs ? "checked" : "")}>Expand outputs</label><label><input type="checkbox" data-opt="follow" ${unsafe(st.follow ? "checked" : "")}>Follow latest</label><span data-keep id="vStats"></span></div>
       <div class="log ${st.think ? "" : "hide-think"} ${st.meta ? "" : "hide-meta"}" id="log" data-keep style="${st.pane === "log" ? "" : "display:none"}"></div>
       <div id="doc" data-keep style="${st.pane === "log" ? "display:none" : ""}"></div>
     </div></div>`;
@@ -47,11 +47,29 @@ function entryHtml(e) {
   }
   return html`<div class="meta">${ts}${e.k}</div>`;
 }
-function attachResult(log, e) {
+// A tool result is a <details>, collapsed unless "Expand outputs" is on. The summary row names the outcome, previews one line
+// (the first line with content; for a failure the last line, where shells put the exit status) and gives the size.
+function resultHtml(e, open) {
+  const text = e.text || "";
+  if (!text && !e.err) return html`<div class="res none">(empty)</div>`;
+  const lines = text.split("\n"), filled = lines.map(l => l.trim()).filter(Boolean);
+  const preview = (e.err ? filled.at(-1) : filled.find(l => /[\p{L}\p{N}]/u.test(l)) || filled[0]) || "";
+  const size = e.full ? `${fmtNum(e.full)} chars` : lines.length > 1 ? `${fmtNum(lines.length)} lines` : "";
+  return html`<details class="res ${e.err ? "err" : ""}" ${unsafe(open ? "open" : "")}><summary><span class="lb">${e.err ? "Failed" : "Output"}</span><span class="pv">${preview}</span>${size ? html`<span class="ln">${size}</span>` : ""}</summary><div class="out">${text || "(empty)"}${truncTail(e, e.i)}</div></details>`;
+}
+// The log keeps its own nodes (data-keep), so the outputs already shown are opened or closed here; later ones follow the option.
+// The first log item in view keeps its place on screen; the browser's scroll anchoring does not hold it through this change.
+function setOutputs(log, open) {
+  if (!log) return;
+  const top = log.getBoundingClientRect().top, anchor = [...log.children].find(c => c.getBoundingClientRect().bottom > top);
+  const y = anchor?.getBoundingClientRect().top;
+  log.querySelectorAll("details.res").forEach(d => { d.open = open; });
+  if (anchor) log.scrollTop += anchor.getBoundingClientRect().top - y;
+}
+function attachResult(log, e, open) {
   const box = log.querySelector(`[data-call="${CSS.escape(e.call || "")}"] > .res`);
-  const body = html`${e.text || "(empty)"}${truncTail(e, e.i)}`;
-  if (box) { box.className = "res" + (e.err ? " err" : ""); box.innerHTML = body; }
-  else log.insertAdjacentHTML("beforeend", html`<div class="${callClass(e.name)}"><div class="h">${e.name}</div><div class="res ${e.err ? "err" : ""}">${body}</div></div>`);
+  if (box) box.outerHTML = resultHtml(e, open);
+  else log.insertAdjacentHTML("beforeend", html`<div class="${callClass(e.name)}"><div class="h">${e.name}</div>${resultHtml(e, open)}</div>`);
 }
 function rewriteNote(w) {
   if (w?.state === "rewritten") {

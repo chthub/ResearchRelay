@@ -1,7 +1,7 @@
 const root = document.querySelector("#app"), drawer = document.querySelector("#drawer");
 const A = {route: {}, cards: [], summary: null, error: null, tabData: null, loadedFor: null, filter: "all", usageScope: "including_sources",
   ev: {before: null, showModel: false, open: new Set(), details: new Map()}, cfg: {picks: {}, paths: null},
-  se: {inst: null, pane: "log", think: true, meta: true, follow: true, file: null, next: 0, list: [], docFor: null}};
+  se: {inst: null, pane: "log", think: true, meta: true, outs: false, follow: true, file: null, next: 0, list: [], docFor: null}};
 document.title = T.product;
 
 const THEMES = ["auto", "light", "dark"];
@@ -101,7 +101,7 @@ async function loadSession(reset) {
   const results = [], parts = [];
   for (const e of r.entries) (e.k === "result" ? results : parts).push(e);
   box.insertAdjacentHTML("beforeend", parts.map(e => String(entryHtml(e))).join(""));
-  results.forEach(e => attachResult(box, e));
+  results.forEach(e => attachResult(box, e, se.outs));
   se.next = r.next;
   const st = r.stats || {}, stats = root.querySelector("#vStats");
   if (stats) stats.textContent = `Model replies ${st.calls ?? 0} · tokens ${fmtTok(st.tokens)} · errors ${st.errors ?? 0}`;
@@ -191,7 +191,11 @@ document.addEventListener("click", async e => {
 });
 document.addEventListener("change", async e => {
   const opt = e.target.dataset?.opt;
-  if (opt) { A.se[opt] = e.target.checked; draw(); return; }
+  if (opt) {
+    A.se[opt] = e.target.checked;
+    if (opt === "outs") setOutputs(log(), e.target.checked);
+    draw(); return;
+  }
   if (e.target.matches("[data-path-role]")) {
     A.cfg.picks[e.target.dataset.pathRole] = e.target.value;
     if (SNAP) return;
