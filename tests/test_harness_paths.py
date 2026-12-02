@@ -1,5 +1,7 @@
 """Filesystem metadata records only mounts, not provider env or model commands."""
 
+from pathlib import Path
+
 import pytest
 
 from researchrelay.common import RelayError
@@ -106,5 +108,6 @@ def test_task_goes_into_system_prompt_and_no_detach_is_always_loaded(tmp_path):
     assert args[args.index("--append-system-prompt") + 1] == pi_launch.TASK_IN_SANDBOX == "/task.md"
     assert args[args.index("-e") + 1] == "/opt/relay/ext/no-detach/index.ts"
     mounts = pi_launch.read_only_mounts(config)
-    assert (pi_launch.NO_DETACH_EXTENSION, "/opt/relay/ext/no-detach") in mounts
-    assert (pi_launch.NO_DETACH_EXTENSION / "index.ts").is_file()
+    extension = Path(__file__).parents[1] / "pi-extensions/no-detach"
+    assert (extension, "/opt/relay/ext/no-detach") in mounts
+    assert (extension / "index.ts").is_file()
