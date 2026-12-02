@@ -30,6 +30,5 @@
       "where": "experiments",
       "text": "These are local development scores; the full T3 pipeline has not been shown to match the official scorer value for value."
     }
-  ],
-  "references": []
+  ]
 }

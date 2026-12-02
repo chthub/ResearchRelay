@@ -6,7 +6,6 @@ import json
 import posixpath
 import re
 import statistics
-from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -287,69 +286,13 @@ def error_category(error: str) -> str:
     return " ".join(error.split())
 
 
-def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
+def audit(run: Path, report: dict, cache: dict) -> dict:
     native = native_requests(run, cache)
     requests = native["requests"]
     latency = {
         role: summary([c["seconds"] for c in requests if c["role"] == role])
         for role in sorted(set(report["roles"]) | {c["role"] for c in requests})
     }
-    peers = []
-    comparison_sources = []
-    for path in dict.fromkeys(Path(p).resolve() for p in options.get("comparison_runs", [])):
-        if path != run.resolve():
-            other_requests = native_requests(path, {})["requests"]
-            peers.extend(other_requests)
-            comparison_sources.append(
-                {
-                    "run": str(path),
-                    "status": "available" if other_requests else "unavailable",
-                    "paired_requests": len(other_requests),
-                }
-            )
-    peer_intervals = {}
-    for provider in {p.get("provider") for p in peers if p.get("provider")}:
-        selected = [p for p in peers if p["provider"] == provider]
-        peer_intervals[provider] = (
-            sorted(p["start"] for p in selected),
-            sorted(p["end"] for p in selected),
-        )
-    overlap = {}
-    provider_groups = defaultdict(
-        lambda: {
-            name: []
-            for name in ("overlap", "no_overlap", "provider_unavailable", "comparison_unavailable")
-        }
-    )
-    if options.get("comparison_runs"):
-        for role in latency:
-            groups = {
-                "overlap": [],
-                "no_overlap": [],
-                "provider_unavailable": [],
-                "comparison_unavailable": [],
-            }
-            for call in requests:
-                if call["role"] != role:
-                    continue
-                count = None
-                if not call.get("provider"):
-                    group = "provider_unavailable"
-                else:
-                    starts, ends = peer_intervals.get(call["provider"], ([], []))
-                    count = bisect_left(starts, call["end"]) - bisect_right(ends, call["start"])
-                    group = (
-                        "overlap"
-                        if count > 0
-                        else "comparison_unavailable"
-                        if not comparison_sources
-                        or any(s["status"] == "unavailable" for s in comparison_sources)
-                        else "no_overlap"
-                    )
-                call.update(other_run_overlap=count, overlap_group=group)
-                groups[group].append(call["seconds"])
-                provider_groups[call.get("provider") or "unknown"][group].append(call["seconds"])
-            overlap[role] = {name: summary(values) for name, values in groups.items()}
     errors = defaultdict(list)
     host_errors = []
     for error in native["errors"]:
@@ -461,20 +404,11 @@ def audit(run: Path, report: dict, options: dict, cache: dict) -> dict:
         "model_latency": {
             "status": "available" if requests else "unavailable",
             "roles": latency,
-            "comparison_runs": options.get("comparison_runs", []),
-            "comparison_sources": comparison_sources,
-            "overlap_by_role": overlap,
-            "overlap_by_provider": {
-                provider: {name: summary(values) for name, values in groups.items()}
-                for provider, groups in provider_groups.items()
-            },
             "requests": requests,
             "unpaired_starts": native["unpaired_starts"],
             "note": "Native research_model_call start/end, including failed requests; "
             "unpaired starts excluded. Includes provider wait/decode, excludes tools. "
-            "p90 uses sorted[round((n-1)*0.9)]. Strict interval overlap, same provider only; "
-            "an association, not a causal queue estimate. Missing peer native records are "
-            "comparison_unavailable, not evidence of no overlap.",
+            "p90 uses sorted[round((n-1)*0.9)].",
         },
         "anomalies": {
             "interruptions": interrupts,
@@ -551,8 +485,6 @@ def markdown(report: dict) -> list[str]:
         )
     lines += [
         "",
-        f"Same-provider peer overlap by role: {latency['overlap_by_role']}",
-        f"Same-provider peer overlap pooled by provider: {latency['overlap_by_provider']}",
         f"Unpaired starts: {len(latency['unpaired_starts'])}.",
         "",
         "## Interruptions and anomalies",

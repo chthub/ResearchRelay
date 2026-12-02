@@ -43,7 +43,7 @@ def prepare(
     fake.parent.mkdir(parents=True)
     shutil.copyfile(FIXTURES / "fake_pi.cjs", fake)
     task = tmp_path / "task"
-    shutil.copytree(PROJECT / "examples/harness/sum", task)
+    shutil.copytree(PROJECT / "tests/fixtures/sum", task)
     value = json.loads((task / "task.json").read_text())
     value["instructions"] += " " + instructions
     if baseline:

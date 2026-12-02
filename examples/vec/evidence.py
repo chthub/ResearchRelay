@@ -17,7 +17,6 @@ from pathlib import Path
 from vec_tools.evidence import LIMIT, SECRET_FILES, TEAM_LIMIT
 
 from researchrelay.common import RelayError, sha256, utc_now
-from researchrelay.dashboard.model.prompt import parse_rules, project
 from researchrelay.evidence import (
     DROPPED_EVENTS,
     OPAQUE_FIELDS,
@@ -260,6 +259,50 @@ def frozen_files(launch: Path) -> tuple[list[Path], dict[str, int]]:
     return selected, dict(excluded)
 
 
+PREAMBLE = re.compile(r'RESEARCH_AGENT_PREAMBLE\s*=\s*("(?:[^"\\]|\\.)*")')
+DROP_DOCS = re.compile(r"\{\s*docs\s*,\s*\.\.\.sections\s*\}")
+DROP_RULE = re.compile(r"sections\.rules\.replace\(\s*/(.+)/([a-z]*),\s*\"\"\s*,?\s*\)")
+
+
+def parse_rules(source: str) -> dict:
+    if "context_with_system" not in source:
+        return {"state": "original"}
+    preamble = PREAMBLE.search(source)
+    rule = DROP_RULE.search(source)
+    if not preamble:
+        return {"state": "unknown"}
+    flags = re.MULTILINE if rule and "m" in rule[2] else 0
+    return {
+        "state": "rewritten",
+        "preamble": json.loads(preamble[1]),
+        "drop_docs": bool(DROP_DOCS.search(source)),
+        "drop_rule": re.compile(rule[1], flags) if rule else None,
+    }
+
+
+def project(sections: list[dict], rules: dict) -> tuple[list[dict], list[str]]:
+    """Apply the rewrite; returns the sections sent and which changes took effect."""
+    if rules["state"] != "rewritten":
+        return sections, []
+    changes = []
+    sent = []
+    for section in sections:
+        name, text = section["name"], section["text"]
+        if name == "docs" and rules["drop_docs"]:
+            changes.append("docs")
+            continue
+        if name == "preamble" and text != rules["preamble"]:
+            text = rules["preamble"]
+            changes.append("preamble")
+        if name == "rules" and rules["drop_rule"]:
+            kept = rules["drop_rule"].sub("", text)
+            if kept != text:
+                text = kept
+                changes.append("rules")
+        sent.append({"name": name, "text": text})
+    return sent, changes
+
+
 def collect(run: Path, launch: Path) -> tuple[dict, list[tuple[Path, str, str]], dict]:
     task = json.loads((launch / "task/task.json").read_bytes())
     runtime = json.loads((launch / "runtime.template.json").read_bytes())
@@ -344,7 +387,7 @@ def collect(run: Path, launch: Path) -> tuple[dict, list[tuple[Path, str, str]],
         "system_prompt_scope": (
             "Host-provided addenda and original native system messages are retained. "
             "system_prompt_sent applies the recorded frozen accounting extension's section "
-            "projection, using the existing dashboard parser; it is labelled separately "
+            "projection and is labelled separately "
             "from the native session record. No provider requests are invented."
         ),
         "roles": roles,

@@ -238,7 +238,6 @@ def codex_resource(tmp_path, monkeypatch):
         "network": "logged_proxy",
         "run_seconds": 100,
         "auth_file": str(auth),
-        "auth_refresh_wait_seconds": 60,
     }
     return run, config, auth, original
 

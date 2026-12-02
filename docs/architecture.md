@@ -306,8 +306,8 @@ installation and global configuration untouched.
 - **Quota exhaustion**: providers with switchable accounts list them as `auth_file` +
   `auth_fallbacks`. On a usage-limit error the run switches to the next account and resends
   the same request in the same native session. When every account is exhausted, the
-  affected roles wait for the reset time or retry every `quota_retry_seconds`; waiting counts
-  against the wall-clock budget. Events record the account directory name only.
+  affected roles wait for the reset time or retry every 15 minutes if no reset time is known.
+  Waiting counts against the wall-clock budget. Events record the account directory name only.
 - **Local Anthropic spend cap** (`providers/claude_spend.py`): set
   `RELAY_CLAUDE_SPEND_LIMIT_USD` to a positive USD amount to enable the cap and ledger.
   The host relay prices the token usage Anthropic reports for forwarded requests using
@@ -400,7 +400,8 @@ The core provides deployment packaging for any task:
   current-format run evidence and leaves missing measurements unavailable. The generic
   plugin reports per-experiment scores and repairs, stage timings and concurrency, model
   latency, provider-error classes, tool usage, writes outside a role's workspace and
-  continuation accounting. Assistant errors come from the current segment's trajectory,
+  continuation accounting. The dashboard and audit share event timing helpers in
+  `harness/events.py`. Assistant errors come from the current segment's trajectory,
   including errors before a provider stream starts. The write check excludes each role's
   response path from its saved host request. Polling counts include `gpu_status` calls
   with no job ID as list-all queries; per-job polling counts require a nonempty string ID.
@@ -423,9 +424,9 @@ The core provides deployment packaging for any task:
 
 `python -m researchrelay.dashboard` serves a read-only page on `127.0.0.1` for live and
 finished runs: score and timeline per experiment, sessions, model usage and cost, events and
-the effective mounts of every role (`src/researchrelay/dashboard/`). The prompt view reconstructs
-one prompt per role instance from saved session records and available extension source; it is not
-a capture of an individual provider request. Role settings and limits come from the run directory's
+the effective mounts of every role (`src/researchrelay/dashboard/`). The prompt view shows the
+sections stored in each role instance's session. The accounting extension replaces Pi's preamble
+before sending the prompt. Role settings and limits come from the run directory's
 `runtime-config.json`, with the wrapper's `runtime.json` as a fallback for finished older runs.
 Relative model catalog paths are resolved next to the runtime file that declares them. The
 session reader looks inside the run itself for planner and finish-review sessions, so an

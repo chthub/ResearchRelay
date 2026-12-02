@@ -14,7 +14,8 @@ from researchrelay.harness.task import (
     read_json,
 )
 
-EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
+PROJECT = Path(__file__).parents[1]
+EXAMPLE = PROJECT / "tests/fixtures/sum/task.json"
 
 
 def task_file(tmp_path, **changes):
@@ -40,7 +41,7 @@ def test_experiments_keep_instruction_and_parent(legacy):
 
 
 def test_planner_prompt_includes_valid_rolling_wait():
-    planner = EXAMPLE.parents[3] / "config/harness-roles/planner.md"
+    planner = PROJECT / "config/harness-roles/planner.md"
     response = '{"stop":false,"experiments":[]}'
     assert response in planner.read_text()
     assert parse_experiments(json.loads(response), remaining=0, allow_empty=True) == []

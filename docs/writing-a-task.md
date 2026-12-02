@@ -167,7 +167,7 @@ their mount paths, the skill path, model settings, and budgets for your environm
 | Field | Meaning |
 |---|---|
 | `provider`, `model`, `thinking` | defaults for all roles; `roles.<role>` can override them. `thinking` must be a nonempty string. |
-| `snapshot` | path to a Pi `models.json` descriptor (`researchrelay model-snapshot` writes one). A role can override it with a `snapshot` or `models` path or inline descriptor object; if the role sets both, its `snapshot` takes precedence. For Codex, a descriptor can use `modelOverrides` with a model bundled in the configured Pi installation. |
+| `snapshot` | path to a Pi `models.json` descriptor (`researchrelay model-snapshot` writes one). A role can override it with its own `snapshot` path or inline descriptor object. For Codex, a descriptor can use `modelOverrides` with a model bundled in the configured Pi installation. |
 | `runtime_env`, `node_modules` | Python environment with executable `bin/python`; Pi installation directory |
 | `cpus`, `max_workers` | total CPUs; parallel experiment limit (each gets a disjoint CPU subset) |
 | `planner_mode` | `"batch"` (default) asks the planner after the whole batch; `"rolling"` asks after each finished experiment, grouping results that arrive while the planner is busy |
@@ -177,13 +177,12 @@ their mount paths, the skill path, model settings, and budgets for your environm
 | `extensions`, `skills` | per-role extension entries `{ "mount": "HOST_DIR", "load": "RELATIVE_ENTRY" }` and paths to skill directories containing `SKILL.md` |
 | `compaction`, `lsp_dir` | per-role Pi compaction settings object and adapter directory with `lsp.lock.json`, `bin/` and `packages/` |
 | `web_search_config` | web-search settings JSON seeded into each role's private Pi profile. The role can read this file; provide only settings intended for that role. |
-| `auth_file`, `auth_fallbacks`, `quota_retry_seconds` | account file (can be set per role); fallback account list and quota retry interval are run-wide, for providers that support accounts |
+| `auth_file`, `auth_fallbacks` | account file (can be set per role) and run-wide list of fallback account files, for providers that support accounts |
 | `network`, `network_allowlist` | per-role network mode, default `logged_proxy`, and optional host allowlist |
 | `memory_guard` | stop the largest process before the job's memory limit (default true) |
 | `gpu` | optional worker GPU jobs; omit for a CPU-only run |
 
 Keep CPU, runtime environment, GPU settings and budgets at the top level.
-`_gpu_example` in the example JSON is an illustration; add a real `gpu` object to enable jobs.
 
 ```bash
 researchrelay harness prepare --task /tmp/toy/task.json --runtime outputs/setup/runtime.json
@@ -201,8 +200,9 @@ and the bundled role prompts and Pi extensions are available from a checkout or 
 wheel. Install the Pi Node dependencies separately. The default template generates a script for a
 Slurm cluster. Use
 `--template-dir` with [`examples/local/`](../examples/local/) to launch on the current machine.
-During freeze, `--set roles.worker.contextWindow=VALUE` changes the context window in the
-frozen worker model descriptor; direct runs take it from the descriptor itself.
+During freeze, `--set 'roles.worker.snapshot="worker.json"'` overrides a template's default
+worker model descriptor. `--set roles.worker.contextWindow=VALUE` changes the context window
+in the frozen descriptor; direct runs take it from the descriptor itself.
 
 Optional offline analysis can supply an `audit(run_dir, out_dir[, options])` plugin to
 `harness audit --plugin PATH`. It returns a dictionary and can write reports under `out_dir`.
@@ -236,7 +236,6 @@ to deliver predictions or trained artifacts.
 {
   "gpu": {
     "backend": "slurm",
-    "roles": ["worker"],
     "max_gpus_per_job": 1,
     "max_minutes_per_job": 30,
     "max_running_jobs_per_experiment": 1,
@@ -253,8 +252,7 @@ to deliver predictions or trained artifacts.
 }
 ```
 
-- **Required for either backend:** `roles: ["worker"]` selects the only supported role.
-  `max_gpus_per_job` and `max_minutes_per_job`
+- **Required for either backend:** `max_gpus_per_job` and `max_minutes_per_job`
   cap the GPU count and runtime of each job.
 - **Optional:** Omit any of these keys to leave that cap unset.
   - `max_running_jobs_per_experiment` limits unfinished jobs (queued, running or
@@ -337,7 +335,7 @@ The built-in providers show the range:
   It supports account switching on usage-limit errors. The host refreshes OAuth tokens and
   the model relay inserts the current access token for each request. Override the default login
   path (`~/.pi/agent/auth.json`) with `RELAY_CODEX_AUTH_FILE` or set `auth_file` in the runtime.
-  Per-role `auth_refresh_wait_seconds` controls how long to wait for a refreshed login (default 60).
+  On a request authentication failure, the host can wait up to 60 seconds before rereading the login.
   Pi's OAuth resolver refreshes the configured account file without running inference.
 - [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API reached through the
   same host-side relay. Set `RELAY_DEEPSEEK_KEY_FILE` to the private file holding the API key.

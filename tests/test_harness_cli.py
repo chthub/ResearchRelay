@@ -13,7 +13,7 @@ from researchrelay.common import RelayError
 from researchrelay.harness import cli
 from researchrelay.providers import claude
 
-EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
+EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
 
 
 @pytest.fixture
@@ -47,14 +47,13 @@ def runtime(tmp_path):
     return path
 
 
-@pytest.mark.parametrize("field", ["models", "snapshot"])
-def test_check_accepts_inline_role_descriptor(runtime, field):
+def test_check_accepts_inline_role_descriptor(runtime):
     config = json.loads(runtime.read_text())
     descriptor = {"providers": {"openai-codex": {"models": [{"id": "worker-model"}]}}}
-    config["roles"] = {"worker": {"model": "worker-model", field: descriptor}}
+    config["roles"] = {"worker": {"model": "worker-model", "snapshot": descriptor}}
     runtime.write_text(json.dumps(config))
     loaded, _ = cli.runtime_config(runtime)
-    assert loaded["roles"]["worker"][field] == descriptor
+    assert loaded["roles"]["worker"]["snapshot"] == descriptor
 
 
 def test_check_loads_web_config_with_headers(runtime):
@@ -121,7 +120,7 @@ def test_cli_reports_missing_model_descriptor(
     config = json.loads(runtime.read_text())
     missing = runtime.parent / "missing-models.json"
     if role_override:
-        config["roles"] = {"worker": {"models": missing.name}}
+        config["roles"] = {"worker": {"snapshot": missing.name}}
     else:
         config["snapshot"] = missing.name
     runtime.write_text(json.dumps(config))
@@ -133,7 +132,7 @@ def test_cli_reports_missing_model_descriptor(
     assert entrypoint.main() == 2
     message = capsys.readouterr().err
     assert str(missing) in message
-    assert ("roles.worker.models" if role_override else "snapshot") in message
+    assert ("roles.worker.snapshot" if role_override else "snapshot") in message
 
 
 @pytest.mark.parametrize("command", ["check", "prepare"])
@@ -217,7 +216,6 @@ def test_gpu_runtime_check_and_prepare_are_offline(runtime):
     config = json.loads(runtime.read_text())
     config["gpu"] = {
         "backend": "slurm",
-        "roles": ["worker"],
         "max_gpus_per_job": 1,
         "max_minutes_per_job": 30,
         "max_running_jobs_per_experiment": 1,
@@ -248,11 +246,6 @@ def test_gpu_runtime_check_and_prepare_are_offline(runtime):
     assert all(key not in gpu_row for key in optional)
     assert "None" not in gpu_row
     assert "max_gpus_per_job=1" in gpu_row and "max_minutes_per_job=30" in gpu_row
-    config["gpu"]["roles"] = ["planner"]
-    runtime.write_text(json.dumps(config))
-    for command in ("check", "prepare"):
-        with pytest.raises(RelayError, match="gpu.roles"):
-            cli.dispatch(cli.parser().parse_args([command, *args]))
 
 
 @pytest.mark.parametrize(
@@ -275,7 +268,7 @@ def test_offline_commands_validate_anthropic_thinking(runtime, model, supported,
         "planner": {
             "provider": claude.NAME,
             "model": model,
-            "models": snapshot.name,
+            "snapshot": snapshot.name,
             "thinking": thinking,
         },
     }
@@ -408,8 +401,6 @@ def test_cpu_run_closes_on_sigterm(runtime, tmp_path, monkeypatch):
         ("memory_guard", "false"),
         ("auth_fallbacks", "auth.json"),
         ("auth_fallbacks", [None]),
-        ("quota_retry_seconds", 0),
-        ("quota_retry_seconds", True),
     ],
 )
 def test_runtime_budgets_are_explicit_and_valid(runtime, field, value):

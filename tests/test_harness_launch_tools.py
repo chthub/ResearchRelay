@@ -545,7 +545,7 @@ def test_freeze_accepts_public_root_alias_and_delivery_reference(offline_package
 
 
 @pytest.mark.parametrize("provider", ["openai-codex", "glm-local"])
-def test_freeze_preserves_role_models_override(offline_package, provider):
+def test_freeze_preserves_role_snapshot_override(offline_package, provider):
     root, _ = offline_package
     out = root / "package"
     runtime_path = root / "runtime.json"
@@ -553,7 +553,7 @@ def test_freeze_preserves_role_models_override(offline_package, provider):
     model = "toy" if provider == "openai-codex" else "glm-5.3-flash-local"
     models = {"providers": {provider: {"models": [{"id": model, "contextWindow": 123456}]}}}
     write_json(root / "worker.json", models)
-    runtime["roles"] = {"worker": {"provider": provider, "model": model, "models": "worker.json"}}
+    runtime["roles"] = {"worker": {"provider": provider, "model": model, "snapshot": "worker.json"}}
     write_json(runtime_path, runtime)
     args = parser().parse_args(
         [
@@ -566,6 +566,7 @@ def test_freeze_preserves_role_models_override(offline_package, provider):
             "--account", "PROJ0000",
             "--partition", "compute",
             "--log-dir", str(root / "logs"),
+            "--set", 'roles.worker.snapshot="worker.json"',
         ]
     )
     assert dispatch(args)["sealed"]
@@ -588,7 +589,7 @@ def test_freeze_builtin_codex_model_override(offline_package):
     })
     runtime["roles"] = {"worker": {
         "model": model,
-        "models": {"providers": {"openai-codex": {"modelOverrides": {
+        "snapshot": {"providers": {"openai-codex": {"modelOverrides": {
             model: {"contextWindow": 100000}
         }}}},
     }}

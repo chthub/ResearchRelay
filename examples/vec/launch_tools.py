@@ -164,7 +164,7 @@ def prepare_smoke(args: argparse.Namespace) -> dict:
     if runtime_path:
         config = read_json(runtime_path)
         for obj in (config, *config.get("roles", {}).values()):
-            for key in ("snapshot", "models", "runtime_env", "node_modules", "auth_file"):
+            for key in ("snapshot", "runtime_env", "node_modules", "auth_file"):
                 if isinstance(obj.get(key), str):
                     obj[key] = str(
                         (runtime_path.resolve().parent / Path(obj[key]).expanduser()).resolve()
@@ -190,7 +190,6 @@ def prepare_smoke(args: argparse.Namespace) -> dict:
             "provider",
             "model",
             "snapshot",
-            "models",
             "auth_file",
             "compaction",
             "contextWindow",

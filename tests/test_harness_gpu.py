@@ -33,7 +33,6 @@ SLURM = {
 }
 GPU = {
     "backend": "slurm",
-    "roles": ["worker"],
     "slurm": SLURM,
     "max_gpus_per_job": 1,
     "max_minutes_per_job": 3,

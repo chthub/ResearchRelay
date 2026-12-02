@@ -46,9 +46,7 @@ def run_audit(run_dir: Path, plugins: list[str], options: dict | None = None) ->
         plugin_out = out / f"{index:02d}-{label}"
         plugin_out.mkdir()
         if index == 0:
-            report = module.audit(
-                run_dir, plugin_out, options.get(label, {}), private_paths=private_paths
-            )
+            report = module.audit(run_dir, plugin_out, private_paths=private_paths)
         elif label in options:
             report = module.audit(run_dir, plugin_out, options[label])
         else:

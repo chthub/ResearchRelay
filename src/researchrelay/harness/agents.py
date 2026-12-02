@@ -1,7 +1,7 @@
 """Small synchronous Pi role runner over the existing sandbox and provider runtime.
 
 ``root`` owns private role profiles/logs; it is never mounted wholesale. Config uses
-the provider/model/thinking, snapshot (object or path) or models (path),
+the provider/model/thinking, snapshot (object or path),
 auth_file, default_tools, extensions and skills. ``roles`` optionally overrides
 those fields. Network defaults to logged_proxy; there is no model/account fallback.
 Only the caller's public inputs and materials belong in act(); evaluator-private
@@ -134,6 +134,8 @@ class _Session:
     gpu_requests: deque[dict] = field(default_factory=deque)
     worker_resources: str = ""
 
+
+QUOTA_RETRY_SECONDS = 900
 
 QUOTA_RESTART_NOTE = (
     "The provider account reached its usage limit, so the run switched billing accounts and "
@@ -774,10 +776,10 @@ class PiAgents:
         # Resume copies request context into a fresh runner; ordinary in-run
         # process reopens have a launch count and must not announce an interruption.
         interrupted = launch_number == 1 and (host / "request.jsonl").is_file()
-        snapshot = config.get("snapshot", config.get("models"))
+        snapshot = config.get("snapshot")
         if not isinstance(snapshot, dict):
             if not snapshot:
-                raise AgentError("Provide snapshot or models; no implicit model catalog")
+                raise AgentError("Provide snapshot; no implicit model catalog")
             snapshot = json.loads(Path(snapshot).expanduser().read_text())
         _json(home / "models.json", snapshot)
         _json(home / "auth.json", {})
@@ -1002,7 +1004,6 @@ class PiAgents:
         account, covers = session.provider.auth_file, session.provider.covers
         if account is None or covers is None:
             raise AgentError("Provider quota recovery requires an account file")
-        interval = self.config.get("quota_retry_seconds", 900)
         fields = {
             "role": session.role,
             "instance": session.private.name,
@@ -1015,7 +1016,9 @@ class PiAgents:
                     Path(p).expanduser().resolve() for p in self.config.get("auth_fallbacks", [])
                 ]
                 self._quota_accounts = list(dict.fromkeys([account, *fallbacks]))
-            delay = max(1, quota.reset_seconds) if quota.reset_seconds is not None else interval
+            delay = (
+                QUOTA_RETRY_SECONDS if quota.reset_seconds is None else max(1, quota.reset_seconds)
+            )
             self._quota_until[account] = time.monotonic() + delay
             self._condition.notify_all()
             while True:
@@ -1057,7 +1060,7 @@ class PiAgents:
                     if eligible:
                         ready.append(candidate)
                     else:
-                        self._quota_until[candidate] = checked + interval
+                        self._quota_until[candidate] = checked + QUOTA_RETRY_SECONDS
                 now = time.monotonic()
                 if now >= deadline:
                     raise AgentError("Run time budget exhausted while waiting for provider quota")

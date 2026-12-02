@@ -127,7 +127,7 @@ def private_paths(run_dir: Path, options: dict | None = None) -> list[str]:
 
     paths = set()
     for source in source_runs(run_dir):
-        task_path = frozen_task(source, options)
+        task_path = frozen_task(source)
         task = read(task_path) if task_path else {}
         evaluator = task.get("evaluator", {})
         paths.update(evaluator.get("private_inputs", {}).values())

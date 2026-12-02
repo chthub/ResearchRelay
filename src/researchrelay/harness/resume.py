@@ -132,10 +132,9 @@ def _comparable(spec: dict) -> dict:
     # Each frozen package keeps its own copy of the model descriptor, so compare
     # descriptor contents rather than package-local paths.
     out = {key: value for key, value in spec.items() if key not in {"auth_file", "auth_fallbacks"}}
-    for key in ("snapshot", "models"):
-        value = out.get(key)
-        if isinstance(value, str) and Path(value).is_file():
-            out[key] = Path(value).read_text()
+    value = out.get("snapshot")
+    if isinstance(value, str) and Path(value).is_file():
+        out["snapshot"] = Path(value).read_text()
     return out
 
 

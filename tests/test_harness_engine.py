@@ -16,7 +16,7 @@ from researchrelay.harness.engine import Harness, Limits
 from researchrelay.harness.evaluator import _ExecutionFailure
 from researchrelay.harness.task import Evaluation, Task
 
-EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
+EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
 
 
 class ScriptedAgents:
