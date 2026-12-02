@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import os
 import re
-import stat
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from pathlib import Path
 
 from .. import memguard
@@ -65,39 +64,23 @@ class _DeliveryOutputFailure(_ExecutionFailure):
     """The finalizer exited normally but did not produce its declared artifacts."""
 
 
-def regular_files(directory: Path) -> list[Path]:
-    """List a tree's files without following links; reject anything non-regular."""
-    if directory.is_symlink() or not directory.is_dir():
-        raise RelayError("Output root must be a real directory")
-
-    def fail(error: OSError) -> None:
-        raise error
-
-    result = []
-    for folder, _, files in directory.walk(on_error=fail):
-        for name in files:
-            path = folder / name
-            if not stat.S_ISREG(path.lstat().st_mode):
-                raise RelayError(
-                    f"Output must be a regular file: {path.relative_to(directory)}"
-                )
-            result.append(path)
-    return result
-
-
 def evaluation_fingerprint(task: Task, candidate: Path) -> dict[str, str]:
     declared = set(task.outputs) | set(task.delivery_outputs)
     fingerprint = {}
-    for path in sorted(regular_files(candidate)):
+    for path in [candidate, *sorted(candidate.rglob("*"))]:
         relative = path.relative_to(candidate)
         name = relative.as_posix()
+        if path.is_symlink():
+            fingerprint[name] = "symlink:" + sha256(os.fsencode(os.readlink(path))).hexdigest()
+            continue
         if name not in declared and (
             "__pycache__" in relative.parts
             or any(relative.match(pattern) for pattern in ("*.pyc", *task.documentation_files))
         ):
             continue
-        with path.open("rb") as stream:
-            fingerprint[name] = file_digest(stream, "sha256").hexdigest()
+        if path.is_file():
+            with path.open("rb") as stream:
+                fingerprint[name] = file_digest(stream, "sha256").hexdigest()
     return fingerprint
 
 
@@ -127,22 +110,11 @@ class _MemoryExecution:
 
 def check_outputs(directory: Path, names: tuple[str, ...]) -> list[Path]:
     """Check only declared files; do not traverse or hash whole candidate trees."""
-    if directory.is_symlink() or not directory.is_dir():
-        raise RelayError("Output root must be a real directory")
     result = []
     for name in names:
-        relative_file(name)
-        path = directory
-        parts = Path(name).parts
-        for index, part in enumerate(parts):
-            path = path / part
-            try:
-                mode = path.lstat().st_mode
-            except OSError as error:
-                raise RelayError(f"Missing output file: {name}") from error
-            expected = stat.S_ISREG if index == len(parts) - 1 else stat.S_ISDIR
-            if not expected(mode):
-                raise RelayError(f"Output must be a regular file without symlinks: {name}")
+        path = directory / relative_file(name)
+        if not path.is_file():
+            raise RelayError(f"Missing output file: {name}")
         result.append(path)
     return result
 
@@ -333,7 +305,6 @@ class EvaluatorRunner:
         candidate = candidate.absolute()
         try:
             check_outputs(candidate, self.task.outputs)
-            regular_files(candidate)
         except (OSError, RelayError) as error:
             return Evaluation(False, None, feedback=str(error))
         evaluator = self.task.evaluator
@@ -345,11 +316,6 @@ class EvaluatorRunner:
             )
         except _ExecutionFailure as error:
             return Evaluation(False, None, feedback=str(error))
-        if generated is not None:
-            try:
-                regular_files(generated)
-            except (OSError, RelayError) as error:
-                return Evaluation(False, None, feedback=f"Invalid generation: {error}")
         try:
             result = self._run(
                 evaluator.command, candidate, phase="development", scoring=True, generated=generated

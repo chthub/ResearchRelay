@@ -21,58 +21,6 @@ TLS_MOUNTS = ("/etc/pki", "/etc/ssl", "/etc/crypto-policies")
 PROXY_URL = "http://127.0.0.1:3128"
 MODEL_PORT = 18080
 PI_CLI = "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-
-
-def root_fd(path: Path) -> int:
-    """Walk every absolute component without following symlinks."""
-    absolute = path.absolute()
-    fd = os.open("/", DIRECTORY)
-    try:
-        for part in absolute.parts[1:]:
-            if part in {".", ".."}:
-                raise RelayError("INVALID_PATH: ambiguous root path")
-            child = os.open(part, DIRECTORY, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
-def _identity(value: os.stat_result) -> tuple:
-    return (
-        value.st_dev,
-        value.st_ino,
-        value.st_mode,
-        value.st_nlink,
-        value.st_size,
-        value.st_mtime_ns,
-        value.st_ctime_ns,
-    )
-
-
-def regular_fd(parent: int, name: str, *, single_link: bool = True) -> int:
-    """Pin one directory entry with O_PATH, reject special files, then open that regular inode.
-
-    /proc/self/fd dereferences only our already checked fd. This avoids opening a device or
-    blocking on a FIFO before type inspection.
-    """
-    if not name or "/" in name or "\0" in name or name in {".", ".."}:
-        raise RelayError("INVALID_PATH: a single safe path component is required")
-    pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
-    try:
-        before = os.fstat(pinned)
-        if not stat.S_ISREG(before.st_mode) or (single_link and before.st_nlink != 1):
-            raise RelayError("UNSAFE_FILE: only single-link regular files are allowed")
-        reader = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY | os.O_CLOEXEC)
-        if _identity(os.fstat(reader)) != _identity(before):
-            os.close(reader)
-            raise RelayError("SOURCE_CHANGED: file identity changed during open")
-        return reader
-    finally:
-        os.close(pinned)
 
 
 @dataclass(frozen=True)
@@ -136,8 +84,10 @@ def restricted_sandbox_command(
         raise RelayError("Host bootstrap descriptors are invalid")
     if gpus and any((pi_home, model_socket, proxy_socket)):
         raise RelayError("GPU jobs cannot receive Pi profiles or network sockets")
-    work_fd = root_fd(workspace)
-    os.close(work_fd)
+    work = workspace.absolute()
+    if not work.exists():
+        raise RelayError(f"Missing sandbox workspace: {work}")
+    resolved_work = work.resolve()
     runtime = runtime_env.resolve(strict=True)  # Host-selected shared env symlink is intentional.
     base = (runtime / "bin/python").resolve(strict=True).parent.parent
     affinity = ",".join(str(cpu) for cpu in sorted(os.sched_getaffinity(0))[:cpus])
@@ -206,7 +156,6 @@ def restricted_sandbox_command(
     if node_modules is not None:
         args += ["--ro-bind", str(node_modules.resolve(strict=True)), "/opt/pi/node_modules"]
     targets = []
-    work = workspace.absolute()
     for mount in mounts:
         target = mount.target
         prefixes = ("/materials/", "/inputs/", "/shared/")
@@ -223,18 +172,11 @@ def restricted_sandbox_command(
         ):
             raise RelayError("Overlapping material mount targets")
         targets.append(target)
-        source = mount.source.absolute()
-        if source.is_relative_to(work) or work.is_relative_to(source):
+        source = mount.source.resolve()
+        if source.is_relative_to(resolved_work) or resolved_work.is_relative_to(source):
             raise RelayError("Readonly inputs must not alias the writable workspace")
-        if source.is_dir() and not source.is_symlink():
-            fd = root_fd(source)
-        else:
-            parent = root_fd(source.parent)
-            try:
-                fd = regular_fd(parent, source.name, single_link=False)
-            finally:
-                os.close(parent)
-        os.close(fd)
+        if not source.exists():
+            raise RelayError(f"Missing sandbox mount source for {target}: {mount.source}")
         args += ["--ro-bind", str(source), target]
     # Host-chosen Pi extensions, skills, language servers and task file.
     for host_path, inside in extra_ro:
@@ -244,34 +186,29 @@ def restricted_sandbox_command(
         shared = shared_workspace.absolute()
         if work.parent != shared:
             raise RelayError("Shared role workspace must be a direct child of the shared root")
-        fd = root_fd(shared)
-        os.close(fd)
         args += ["--ro-bind", str(shared), "/work"]
         work_target += "/" + work.name
     args += ["--bind" if writable_workspace else "--ro-bind", str(work), work_target]
     if pi_home is not None:
-        fd = root_fd(pi_home)
-        os.close(fd)
-        home = pi_home.absolute()
-        if home.is_relative_to(work) or work.is_relative_to(home):
+        home = pi_home.resolve()
+        if not home.exists():
+            raise RelayError(f"Missing Pi profile: {pi_home}")
+        if home.is_relative_to(resolved_work) or resolved_work.is_relative_to(home):
             raise RelayError("Pi profile must be separate from workspace")
         args += ["--bind", str(home), "/pi"]
         if pi_session_dir is not None:
-            fd = root_fd(pi_session_dir)
-            os.close(fd)
+            if not pi_session_dir.exists():
+                raise RelayError(f"Missing Pi session directory: {pi_session_dir}")
             args += ["--bind", str(pi_session_dir.absolute()), "/pi/shared-sessions"]
         if lock_pi_config:
             names = ["models.json", "settings.json", "auth.json"]
             if (home / "web-search.json").is_file():
                 names.append("web-search.json")
             for name in names:
-                parent = root_fd(home)
-                try:
-                    fd = regular_fd(parent, name)
-                    os.close(fd)
-                finally:
-                    os.close(parent)
-                args += ["--ro-bind", str(home / name), "/pi/" + name]
+                path = home / name
+                if not path.exists():
+                    raise RelayError(f"Missing Pi config: {path}")
+                args += ["--ro-bind", str(path), "/pi/" + name]
     if lock_pi_config and pi_home is None:
         raise RelayError("Locked Pi config requires an isolated profile")
     for source, target in (
@@ -279,13 +216,8 @@ def restricted_sandbox_command(
         (proxy_socket, "/run/relay-proxy.sock"),
     ):
         if source is not None:
-            parent = root_fd(source.parent)
-            try:
-                status = os.stat(source.name, dir_fd=parent, follow_symlinks=False)
-                if not stat.S_ISSOCK(status.st_mode):
-                    raise RelayError("Provider endpoint must be an exact socket inode")
-            finally:
-                os.close(parent)
+            if not source.is_socket():
+                raise RelayError(f"Provider endpoint is not a socket: {source}")
             args += ["--ro-bind", str(source.absolute()), target]
     if proxy_socket is not None:
         for source in TLS_MOUNTS:

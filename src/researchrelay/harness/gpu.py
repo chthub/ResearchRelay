@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Condition, Thread
 from uuid import uuid4
 
-from ..agentbox import RestrictedMount, regular_fd, root_fd
+from ..agentbox import RestrictedMount
 from ..common import RelayError
 from .events import emit
 from .gpu_backends import (
@@ -44,7 +44,7 @@ _MANIFEST_SKIP = {
 
 def _write(path: Path, value: dict) -> None:
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    temporary.write_text(json.dumps(value, indent=2) + "\n")
     temporary.replace(path)
 
 
@@ -70,31 +70,25 @@ def _file_manifest(workspace: Path) -> list[dict]:
     files = []
     for directory, subdirs, names in workspace.walk():
         subdirs[:] = [name for name in subdirs if name not in _MANIFEST_SKIP]
-        try:
-            fd = root_fd(directory)
-        except OSError:
-            continue  # The workspace is live; a directory may have disappeared.
-        try:
-            for name in names:
-                if name in _MANIFEST_SKIP:
+        for name in names:
+            path = directory / name
+            if name in _MANIFEST_SKIP or not path.is_file():
+                continue
+            try:
+                if path.stat().st_size > _MANIFEST_MAX_BYTES:
                     continue
-                try:
-                    with os.fdopen(regular_fd(fd, name, single_link=False), "rb") as stream:
-                        if os.fstat(stream.fileno()).st_size > _MANIFEST_MAX_BYTES:
-                            continue
-                        data = stream.read(_MANIFEST_MAX_BYTES + 1)
-                except (OSError, RelayError):
-                    continue
-                if len(data) <= _MANIFEST_MAX_BYTES:
-                    files.append(
-                        {
-                            "path": (directory / name).relative_to(workspace).as_posix(),
-                            "size": len(data),
-                            "sha256": hashlib.sha256(data).hexdigest(),
-                        }
-                    )
-        finally:
-            os.close(fd)
+                with path.open("rb") as stream:
+                    data = stream.read(_MANIFEST_MAX_BYTES + 1)
+            except OSError:
+                continue  # The workspace is live; a file may have disappeared.
+            if len(data) <= _MANIFEST_MAX_BYTES:
+                files.append(
+                    {
+                        "path": path.relative_to(workspace).as_posix(),
+                        "size": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                )
     return sorted(files, key=lambda entry: entry["path"])
 
 
@@ -146,36 +140,23 @@ class GPUJobs:
         if visible.is_dir():
             # A missing reviewer copy does not compromise the authoritative host record.
             try:
-                directory = root_fd(visible)
-                try:
-                    temporary = f".record-{uuid4().hex}.tmp"
-                    fd = os.open(
-                        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory
-                    )
-                    with os.fdopen(fd, "w") as stream:
-                        json.dump(
-                            self._view(job)
-                            | {
-                                key: job[key]
-                                for key in (
-                                    "command",
-                                    "gpus",
-                                    "minutes",
-                                    "cpus",
-                                    "memory_mib",
-                                    "script_sha256",
-                                    "file_manifest",
-                                    "transitions",
-                                )
-                            },
-                            stream,
-                            ensure_ascii=False,
-                            indent=2,
+                _write(
+                    visible / "record.json",
+                    self._view(job)
+                    | {
+                        key: job[key]
+                        for key in (
+                            "command",
+                            "gpus",
+                            "minutes",
+                            "cpus",
+                            "memory_mib",
+                            "script_sha256",
+                            "file_manifest",
+                            "transitions",
                         )
-                        stream.write("\n")
-                    os.replace(temporary, "record.json", src_dir_fd=directory, dst_dir_fd=directory)
-                finally:
-                    os.close(directory)
+                    },
+                )
             except OSError:
                 _LOG.warning("Could not publish reviewer copy of GPU job %s", job["job_id"])
 
@@ -238,22 +219,6 @@ class GPUJobs:
         argv = args.get("args", [])
         if not isinstance(argv, list) or any(not isinstance(a, str) for a in argv):
             raise RelayError("args must be an argv list of strings")
-        for field, value in [
-            ("script", args.get("script")),
-            ("interpreter", args.get("interpreter")),
-            *((f"args[{index}]", arg) for index, arg in enumerate(argv)),
-        ]:
-            if not isinstance(value, str):
-                continue
-            try:
-                value.encode("utf-8")
-                os.fsencode(value)
-                if "\0" in value:
-                    raise ValueError
-            except ValueError:
-                raise RelayError(
-                    f"run_gpu {field} contains a character the launcher cannot pass"
-                ) from None
         interpreter = _interpreter(self.runtime_env, args.get("interpreter"))
         script, digest = _script(workspace, args.get("script"))
         with self.changed:
@@ -304,12 +269,7 @@ class GPUJobs:
                 message=None,
             )
             paths = self._paths(job)
-            paths.parent.mkdir(exist_ok=True)
-            fd = root_fd(paths.parent)
-            try:
-                os.mkdir(paths.name, mode=0o700, dir_fd=fd)
-            finally:
-                os.close(fd)
+            paths.mkdir(mode=0o700, parents=True)
             job.update(stdout=str(paths / "stdout.log"), stderr=str(paths / "stderr.log"))
             self._directory(job).mkdir(mode=0o700)
             _write(
@@ -498,21 +458,10 @@ class GPUJobs:
         if self._workspace(job) == Path(job["original_workspace"]) or not paths.is_dir():
             return
         try:
-            fd = root_fd(paths)
-            try:
-                for key in ("stdout", "stderr"):
-                    source = Path(job[key])
-                    if source.is_file() and not source.is_symlink():
-                        target = key + ".log"
-                        temporary = f".log-{uuid4().hex}.tmp"
-                        log_fd = os.open(
-                            temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd
-                        )
-                        with os.fdopen(log_fd, "wb") as out, source.open("rb") as stream:
-                            shutil.copyfileobj(stream, out)
-                        os.replace(temporary, target, src_dir_fd=fd, dst_dir_fd=fd)
-            finally:
-                os.close(fd)
+            for key in ("stdout", "stderr"):
+                source = Path(job[key])
+                if source.is_file():
+                    shutil.copyfile(source, paths / f"{key}.log")
         except OSError as error:
             _LOG.warning("Could not copy resumed GPU job logs: %s", error)
 

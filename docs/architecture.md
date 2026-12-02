@@ -70,7 +70,8 @@ flowchart LR
    and the verdict is `approve`. A `revise` verdict reopens the worker session with the
    review, the evaluation path and a "repair in place, keep the hypothesis" instruction.
    `max_worker_retries` (default 1) bounds formal repairs. After a repair, the output files are
-   compared by relative path and SHA-256. Declared outputs always count; other files matching
+   compared by relative path and SHA-256. The fingerprint hashes file contents and symlink
+   targets as text. Declared outputs and symlinks always count; other files matching
    documentation or cache exclusions do not. An identical fingerprint reuses the earlier valid
    evaluation; a changed fingerprint triggers a fresh score. The reviewer
    resumes its own session and reviews only unresolved findings and changed code.
@@ -182,9 +183,7 @@ composed by a model.
 
 The scorer receives `/inputs/request/request.json` and writes `/work/result.json`. Tasks that
 execute candidate code during development use `generate`; the trusted scorer reads artifacts
-without executing candidate code. Candidate and development generation trees may contain
-only regular files and directories. A symlink or special file anywhere in a candidate
-invalidates it before scoring, repair score reuse, or fingerprint verification on resume.
+without executing candidate code. Declared outputs must resolve to files.
 An evaluation is a JSON object
 `{valid, score, passed, metrics, feedback}` (`task.Evaluation`). An invalid candidate scores
 `null`. Failed development generation and evaluator terminations by the memory guard return
@@ -277,10 +276,10 @@ installation and global configuration untouched.
   HTTPS for Codex, DeepSeek and Anthropic, and HTTP on host loopback for local GLM. Tools
   reach public hosts through a separate proxy when `network: "logged_proxy"` (the default)
   is enabled.
-  `network_allowlist` restricts the proxy's destinations. HTTP uses the approved URL's
-  hostname for the upstream Host header. HTTPS CONNECT restricts the TCP destination;
-  the proxy does not inspect the TLS application hostname. The proxy and credential relay
-  share the role's `logs/network.jsonl`. Plain HTTP proxy URLs contain only the scheme,
+  `network_allowlist` restricts the proxy's TCP destinations. For HTTP the proxy forwards the
+  client's Host header. For HTTPS CONNECT it does not inspect the TLS application hostname.
+  The proxy and credential relay share the role's `logs/network.jsonl`. Plain HTTP proxy URLs
+  contain only the scheme,
   host, port and path. Model relay records include upstream host, time and body byte
   counts, without headers or payloads. Role teardown shuts down active model connections
   and waits for relay request threads to exit; streams have no separate idle timeout.
@@ -366,15 +365,14 @@ The core provides deployment packaging for any task:
 - `harness freeze` (`harness/freeze.py`) builds an offline, read-only launch package: exact git
   export of the source, task and evaluator code, runtime, model snapshots, deployment script
   and validation logs. Evaluator code outside the export is copied into the task directory
-  with executables still runnable and in-tree symlinks pointing into the copy. Freeze rejects
-  links out of the copied evaluator. The copied baseline may not contain symlinks.
-  `--reuse` reads deployment settings from the reused package's `deployment.json`.
-  External inputs can remain path references. Declared
-  public input roots are resolved before validation, as in direct runs. Small Markdown and
-  JSON files under those directories are archived by declared input name, skipping symlink
-  entries and avoiding a separate copy of nested inputs. Freeze never submits a job or
-  copies provider credentials from host account files. Keep credentials and private
-  answers out of tracked source: the Git export is an exact copy.
+  with executable bits preserved and evaluator symlinks dereferenced. The copied baseline
+  preserves symlinks without copying their targets. `--reuse` reads deployment settings
+  from the reused package's `deployment.json`. External inputs can remain path references.
+  Declared public input roots are resolved before validation, as in direct runs. Small Markdown
+  and JSON files under those directories are archived by declared input name outside the role
+  mounts, without a separate copy of nested inputs. Freeze never submits a job or loads
+  provider credentials. Keep credentials and private answers out of tracked source and
+  public inputs: the Git export is an exact copy.
 
 ## Events, accounting and audit
 
@@ -452,7 +450,6 @@ groups, and every requested path must match. Review the file for sensitive conte
 | `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
 | `evaluation-contract.json` | host-only evaluator settings, evaluator file digest, input paths, and baseline presence required for resume |
 | `work/` | the shared research tree above |
-| `experiments/NNN/attempt-K/` | per-attempt links to task, evaluation, review; `snapshot/` copy before each formal repair |
 | `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |
 | `gpu-jobs/<job-id>/` | optional host-only GPU launch spec and record; job logs and a reviewer copy inside the experiment directory |
 | `agents/<role>/` | per-role Pi home, logs, host bookkeeping, mount snapshot |

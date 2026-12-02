@@ -110,6 +110,18 @@ def test_real_generate_score_deliver_private_isolation(
 
 
 @pytest.mark.integration
+def test_run_path_can_include_a_symlink(setup, tmp_path: Path):
+    task, candidate, root = setup
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    instance = runner(task, alias / root.name)
+    try:
+        assert instance.evaluate(alias / candidate.name).score == 3
+    finally:
+        instance.close()
+
+
+@pytest.mark.integration
 def test_direct_score_and_valid_goal_unmet_delivery(setup, tmp_path: Path):
     task, candidate, root = setup
     task = dataclasses.replace(
@@ -168,7 +180,7 @@ def test_generation_deadline_closes_namespace_and_returns_invalid(setup):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("failure", ["score_failure", "bad_json", "symlink_result"])
+@pytest.mark.parametrize("failure", ["score_failure", "bad_json"])
 def test_scoring_failure_raises(setup, failure: str):
     task, candidate, root = setup
     task.evaluator.parameters[failure] = True
@@ -183,7 +195,7 @@ def test_scoring_failure_raises(setup, failure: str):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("failure", ["failure", "symlink_delivery", "missing_delivery"])
+@pytest.mark.parametrize("failure", ["failure", "missing_delivery"])
 def test_finalize_failure_never_delivers(setup, tmp_path: Path, failure: str):
     task, candidate, root = setup
     task.evaluator.parameters[failure] = "finalize" if failure == "failure" else True
@@ -194,21 +206,6 @@ def test_finalize_failure_never_delivers(setup, tmp_path: Path, failure: str):
         with pytest.raises(error):
             instance.deliver(candidate, tmp_path / "delivery")
         assert not (tmp_path / "delivery").exists()
-    finally:
-        instance.close()
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("bad_entry", ["symlink", "fifo"])
-def test_generated_artifacts_must_be_regular_before_scoring(setup, bad_entry):
-    task, candidate, root = setup
-    task.evaluator.parameters["bad_entry"] = bad_entry
-    instance = runner(task, root)
-    try:
-        evaluation = instance.evaluate(candidate)
-        assert not evaluation.valid
-        assert "regular file" in evaluation.feedback
-        assert instance._sequence == 1  # Only the generation sandbox ran.
     finally:
         instance.close()
 
@@ -262,27 +259,18 @@ def test_output_paths_reject_traversal(tmp_path: Path, name: str):
         check_outputs(tmp_path, (name,))
 
 
-@pytest.mark.parametrize("kind", ["symlink", "parent_symlink", "directory", "fifo", "missing"])
-def test_output_files_require_regular_nonsymlink_files(tmp_path: Path, kind: str):
+@pytest.mark.parametrize("kind", ["directory", "fifo", "missing"])
+def test_output_files_must_be_files(tmp_path: Path, kind: str):
     import os
 
-    hidden = tmp_path / "secret"
-    hidden.write_text("private")
-    root = tmp_path / "candidate"
-    root.mkdir()
     name = "output"
-    path = root / name
-    if kind == "symlink":
-        path.symlink_to(hidden)
-    elif kind == "parent_symlink":
-        path.symlink_to(tmp_path, target_is_directory=True)
-        name = "output/secret"
-    elif kind == "directory":
+    path = tmp_path / name
+    if kind == "directory":
         path.mkdir()
     elif kind == "fifo":
         os.mkfifo(path)
     with pytest.raises(RelayError):
-        check_outputs(root, (name,))
+        check_outputs(tmp_path, (name,))
 
 
 def test_missing_candidate_is_invalid_without_execution(setup):
@@ -292,25 +280,6 @@ def test_missing_candidate_is_invalid_without_execution(setup):
     try:
         result = instance.evaluate(candidate)
         assert not result.valid and "value.txt" in result.feedback
-        assert instance._sequence == 0
-    finally:
-        instance.close()
-
-
-@pytest.mark.parametrize("entry", ["symlink", "directory_symlink", "fifo"])
-def test_undeclared_nonregular_candidate_entry_is_invalid_before_generation(setup, entry):
-    import os
-
-    task, candidate, root = setup
-    extra = candidate / "optional"
-    if entry == "fifo":
-        os.mkfifo(extra)
-    else:
-        extra.symlink_to("." if entry == "directory_symlink" else "value.txt")
-    instance = runner(task, root)
-    try:
-        result = instance.evaluate(candidate)
-        assert not result.valid and extra.name in result.feedback
         assert instance._sequence == 0
     finally:
         instance.close()

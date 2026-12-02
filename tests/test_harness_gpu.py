@@ -91,20 +91,6 @@ def managed(tmp_path):
         manager.close()
 
 
-@pytest.mark.parametrize(("field", "value", "label"), [
-    ("args", ["x\0y"], r"args\[0\]"),
-    ("args", ["\ud800"], r"args\[0\]"),
-    ("script", "file\ud800.py", "script"),
-    ("interpreter", "py\ud800", "interpreter"),
-])
-def test_run_gpu_rejects_unpassable_arguments_before_admission(managed, field, value, label):
-    manager, workspace, backend = managed
-    args = {"interpreter": "python", "script": "script.py", "minutes": 1} | {field: value}
-    with pytest.raises(RelayError, match=f"run_gpu {label}.*launcher"):
-        manager.submit(1, workspace, (), args)
-    assert not manager.jobs and not backend.specs
-
-
 def test_local_admission_uses_manager_affinity(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(4)))
     workspace = workspace_at(tmp_path)
@@ -192,7 +178,6 @@ def test_submission_records_small_experiment_files(managed):
         path.write_bytes(included.get(name, b"ignored"))
     with (workspace / "large.txt").open("wb") as stream:
         stream.truncate(5 * 1024**2 + 1)
-    (workspace / "alias").symlink_to("script.py")
     os.mkfifo(workspace / "pipe")
     identifier = manager.submit(
         1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}

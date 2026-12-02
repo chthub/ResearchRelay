@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from ..agentbox import RestrictedMount, regular_fd, restricted_sandbox_command, root_fd
+from ..agentbox import RestrictedMount, restricted_sandbox_command
 from ..common import RelayError
 
 NVIDIA_GPU_INFO = Path("/proc/driver/nvidia/gpus")
@@ -80,12 +80,10 @@ def assigned_devices(
 
 
 def script_digest(path: Path) -> str:
-    fd = root_fd(path.parent)
-    try:
-        with os.fdopen(regular_fd(fd, path.name, single_link=False), "rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-    finally:
-        os.close(fd)
+    if not path.is_file():
+        raise RelayError(f"Not a file: {path}")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def run_job(spec: dict, *, local_selection: str | None = None) -> int:

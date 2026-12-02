@@ -812,10 +812,8 @@ class PiAgents:
             if reviewer:
                 lsp_mounts += (RestrictedMount(workspace, f"/work/{workspace.name}"),)
             elif role == "finish_reviewer" and current_candidate:
-                # The selected experiment is visible through the read-only shared /work mount.
-                parts = Path(current_candidate).parts
-                if len(parts) >= 3 and parts[:2] == ("/", "work") and ".." not in parts:
-                    name = parts[2]
+                if current_candidate.startswith("/work/"):
+                    name = Path(current_candidate).parts[2]
                     lsp_mounts += (RestrictedMount(workspace.parent / name, f"/work/{name}"),)
             install_pi_home_extras(home, writable / "home/.pi/agent", config, lsp_mounts)
         _json(

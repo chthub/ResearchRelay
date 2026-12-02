@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import copy
 import io
-import os
 import re
 import shlex
 import shutil
@@ -160,30 +159,6 @@ def export_source(
     return head
 
 
-def copy_tree(source: Path, target: Path, *, scorer: bool = False) -> None:
-    links: dict[Path, Path] = {}
-    if scorer:
-        for path in source.rglob("*"):
-            if path.is_symlink():
-                resolved = path.resolve()
-                if not resolved.is_relative_to(source):
-                    raise RelayError(f"Evaluator symlink points outside its directory: {path}")
-                links[path.relative_to(source)] = resolved.relative_to(source)
-    shutil.copytree(source, target, symlinks=scorer)
-    for path in [target, *target.rglob("*")]:
-        if not path.is_symlink():
-            executable = path.is_dir() or (scorer and path.stat().st_mode & 0o111)
-            path.chmod(0o700 if executable else 0o600)
-    for path, destination in links.items():
-        link = target / path
-        link.unlink()
-        link.symlink_to(os.path.relpath(target / destination, link.parent))
-
-
-def _linked_path(path: Path) -> bool:
-    return any(part.is_symlink() for part in (path, *path.parents))
-
-
 def absolute_task(path: Path) -> dict:
     task = read_json(path)
     for mapping in (
@@ -280,7 +255,7 @@ def snapshot_input_texts(task: dict, target: Path) -> None:
         if not INPUT_NAME.fullmatch(name):
             raise RelayError("Input names must use letters, numbers, '_' or '-'")
         root = Path(value)
-        if not _linked_path(root) and root.is_dir():
+        if root.is_dir():
             roots[name] = root
 
     for name, root in roots.items():
@@ -290,7 +265,6 @@ def snapshot_input_texts(task: dict, target: Path) -> None:
         for path in sorted(root.rglob("*")):
             if (
                 path.suffix in TEXT_SUFFIXES
-                and not path.is_symlink()
                 and path.is_file()
                 and path.stat().st_size < TEXT_LIMIT
             ):
@@ -367,8 +341,6 @@ def freeze(args: argparse.Namespace) -> dict:
         check_evaluator_inputs(Path(path), (), original_evaluator, f"Delivery inputs.{key}")
     if original is not None:
         check_evaluator_inputs(original, private, original_evaluator, "Baseline")
-        if any(path.is_symlink() for path in original.rglob("*")):
-            raise RelayError("Cannot archive a baseline containing symlinks")
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
     templates = args.template_dir or resource_path("examples/slurm")
     template = read_json(templates / "template.json")
@@ -387,10 +359,13 @@ def freeze(args: argparse.Namespace) -> dict:
                 if archived.exists():
                     mapping[key] = str(archived)
     (out / "task").mkdir()
+    def ignore_package(directory: str, _names: list[str]) -> list[str]:
+        return [out.name] if Path(directory).resolve() == out.parent else []
+
     evaluator = Path(task["evaluator"]["directory"])
     if not (evaluator.is_relative_to(out / "source") and evaluator.is_dir()):
         frozen = out / "task/evaluator"
-        copy_tree(original_evaluator, frozen, scorer=True)
+        shutil.copytree(original_evaluator, frozen, ignore=ignore_package)
         task["evaluator"]["directory"] = str(frozen)
         # Private truth is a separate mount. If stored below the scorer directory,
         # point the frozen task at the copied file as well.
@@ -399,7 +374,8 @@ def freeze(args: argparse.Namespace) -> dict:
             if path.is_relative_to(evaluator):
                 task["evaluator"]["private_inputs"][key] = str(frozen / path.relative_to(evaluator))
     if original is not None:
-        copy_tree(original, out / "task/baseline")
+        # Preserve links instead of copying their host-side targets into a public mount.
+        shutil.copytree(original, out / "task/baseline", symlinks=True, ignore=ignore_package)
         task["baseline"] = str(out / "task/baseline")
         # Inputs naming the same baseline directory must not keep a temporary prepare path.
         for name, value in task.get("inputs", {}).items():

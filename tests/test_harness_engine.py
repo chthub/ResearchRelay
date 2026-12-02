@@ -256,14 +256,6 @@ def test_complete_workflow_keeps_candidate_in_shared_workspace(tmp_path):
     review = result["history"][0]["review"]
     assert json.loads((pair / "review.json").read_text()) == review
     assert review["findings"][0]["detail"] == "Full feedback"
-    entry = root / "experiments/001/attempt-0"
-    assert (entry / "worker").resolve() == pair
-    assert (entry / "reviewer").resolve() == pair
-    assert (entry / "candidate").resolve() == candidate
-    assert (entry / "evaluation.json").resolve() == pair / "evaluation.json"
-    assert (root / "experiments/planner").resolve() == root / "work/planner"
-    assert (root / "experiments/001/finish-review-0").resolve() == root / "work/finish_reviewer"
-    assert (root / "experiments/001/delivery").resolve() == root / "delivery"
     assert not (root / "candidates").exists() and not (root / "feedback").exists()
     assert agents.closed and evaluator.closed
     assert json.loads((root / "result.json").read_text()) == result
@@ -459,16 +451,8 @@ def test_result_repair_overwrites_same_output_and_persists_only_latest_history(t
     assert reviews[1]["request"]["prior_findings"]["verdict"] == "revise"
     assert reviews[0]["request"]["prior_findings"] is None
     for index in range(2):
-        entry = root / f"experiments/001/attempt-{index}"
-        assert (entry / "candidate").resolve() == evaluator.evaluated[index]
-        assert (entry / "reviewer").resolve() == workers[index]["workspace"]
         assert workers[index]["request"]["attempt"] == index
         assert reviews[index]["request"]["current_candidate"] == "/work/worker_reviewer1/output"
-    snapshot = root / "experiments/001/attempt-0/snapshot"
-    assert json.loads((snapshot / "evaluation.json").read_text())["score"] == -1
-    assert json.loads((snapshot / "review.json").read_text())["verdict"] == "revise"
-    assert (snapshot / "task.md").is_file() and any((snapshot / "output").iterdir())
-    assert not (root / "experiments/001/attempt-1/snapshot").exists()
     reviewed = [item["latest"] for item in events(root) if item["phase"] == "reviewed"]
     assert [item["attempt"] for item in reviewed] == [0, 1]
     assert [item["evaluation"]["score"] for item in reviewed] == [-1, 0]
@@ -478,23 +462,27 @@ def test_result_repair_overwrites_same_output_and_persists_only_latest_history(t
     )
 
 
-def test_repair_with_undeclared_symlink_cannot_reuse_a_score(tmp_path):
-    class RepairAddsLink(ScriptedAgents):
+@pytest.mark.parametrize("retarget", [False, True], ids=["add", "retarget"])
+def test_repair_rescores_when_symlink_changes(tmp_path, retarget):
+    class RepairLink(ScriptedAgents):
         def act(self, role, request, **kwargs):
             response = super().act(role, request, **kwargs)
-            if role == "worker" and request["attempt"] == 1:
-                output = kwargs["workspace"] / "output"
-                (output / "optional.txt").symlink_to("answer.txt")
+            if role == "worker":
+                link = kwargs["workspace"] / "output/optional.txt"
+                if request["attempt"] == 1:
+                    link.unlink(missing_ok=True)
+                    link.symlink_to("./answer.txt")
+                elif retarget:
+                    link.symlink_to("answer.txt")
             return response
 
-    result, agents, evaluator, _ = run(
-        tmp_path, agents=RepairAddsLink((42, 42), ("revise", "approve"))
+    result, _, evaluator, root = run(
+        tmp_path, agents=RepairLink((42, 42), ("revise", "approve"))
     )
-    repaired = result["history"][0]
-    assert not repaired["accepted"] and not repaired["evaluation"]["valid"]
-    assert "optional.txt" in repaired["evaluation"]["feedback"]
-    assert len(evaluator.evaluated) == 1
-    assert not agents.calls["finish_reviewer"]
+    assert result["history"][0]["accepted"]
+    assert evaluator.contents == [42, 42]
+    before, after = [item["latest"] for item in events(root) if item["phase"] == "reviewed"]
+    assert before["evaluation_fingerprint"] != after["evaluation_fingerprint"]
 
 
 @pytest.mark.parametrize(
