@@ -53,8 +53,6 @@ def _access_entry(path: Path) -> dict:
     # Pi truncates and rewrites this file under its own lock; a read can see a partial write.
     retries = 4
     while True:
-        if path.stat().st_mode & 0o077:
-            raise RelayError("Codex auth file permissions are too broad")
         try:
             auth = load_json(path)
             entry = auth.get(NAME) if isinstance(auth, dict) else None

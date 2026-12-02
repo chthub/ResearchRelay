@@ -139,8 +139,6 @@ class Provider:
 def secret_line(variable: str, default: str, label: str) -> str:
     """One private, one-line credential file named by ``variable`` (else ``default``)."""
     path = Path(os.environ.get(variable, default)).expanduser()
-    if path.stat().st_mode & 0o077:
-        raise RelayError(f"{label} file permissions are too broad")
     value = path.read_text().strip()
     if not value or "\n" in value:
         raise RelayError(f"{label} file must hold one nonempty line")

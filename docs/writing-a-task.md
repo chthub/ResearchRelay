@@ -346,8 +346,9 @@ The built-in providers show the range:
   installed Pi catalog. To use Claude only for the planner, set `roles.planner.provider`,
   `roles.planner.model`, `roles.planner.snapshot` and `roles.planner.thinking`; the other roles
   can inherit the runtime defaults.
-  Put the API key on one line in a private file (`chmod 600`). Set `RELAY_CLAUDE_KEY_FILE`
-  to that path, or use `~/.config/anthropic/api-key`. The relay supplies `x-api-key` on the
+  Put the API key on one line in a host-only file. Use `chmod 600` to keep the file private.
+  Set `RELAY_CLAUDE_KEY_FILE` to that path, or use `~/.config/anthropic/api-key`.
+  The relay supplies `x-api-key` on the
   host; the role sees a placeholder. `harness prepare` and `harness check --runtime` report
   thinking levels unsupported by the role's Claude snapshot (for example, `minimal` on
   Haiku 5.5 or `off` on Opus 5.5).

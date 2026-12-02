@@ -398,21 +398,13 @@ def test_codex_auth_drops_refresh_token_and_needs_long_validity(tmp_path, monkey
     assert entry["access"] == "a" * 20 and entry["refresh"] == ""
     with pytest.raises(RelayError, match="expires too soon"):
         codex.codex_auth(86400)
-    path.chmod(0o644)
-    with pytest.raises(RelayError, match="permissions"):
-        codex.codex_auth(3600)
 
 
-def test_deepseek_key_needs_private_one_line_file(tmp_path, monkeypatch):
+def test_deepseek_key_needs_one_line_file(tmp_path, monkeypatch):
     path = tmp_path / "key"
     path.write_text("ds-fake-key-0123456789\n")
-    path.chmod(0o600)
     monkeypatch.setenv("RELAY_DEEPSEEK_KEY_FILE", str(path))
     assert deepseek.deepseek_key() == "ds-fake-key-0123456789"
-    path.chmod(0o640)
-    with pytest.raises(RelayError, match="permissions"):
-        deepseek.deepseek_key()
     path.write_text("one\ntwo\n")
-    path.chmod(0o600)
     with pytest.raises(RelayError, match="one nonempty line"):
         deepseek.deepseek_key()

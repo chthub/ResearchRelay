@@ -73,7 +73,7 @@ def test_allowed_http_reaches_local_fake_upstream(tmp_path, monkeypatch):
                 client.connect(str(sock))
                 client.sendall(
                     b"GET http://user:password@allowed.org:8080/a?token=synthetic#fragment"
-                    b" HTTP/1.1\r\nHost: unexpected.org\r\n\r\n"
+                    b" HTTP/1.1\r\nHost: allowed.org:8080\r\n\r\n"
                 )
                 client.shutdown(socket.SHUT_WR)
                 chunks = []

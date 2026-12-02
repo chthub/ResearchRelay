@@ -276,10 +276,10 @@ installation and global configuration untouched.
   HTTPS for Codex, DeepSeek and Anthropic, and HTTP on host loopback for local GLM. Tools
   reach public hosts through a separate proxy when `network: "logged_proxy"` (the default)
   is enabled.
-  `network_allowlist` restricts the proxy's destinations. HTTP uses the approved URL's
-  hostname for the upstream Host header. HTTPS CONNECT restricts the TCP destination;
-  the proxy does not inspect the TLS application hostname. The proxy and credential relay
-  share the role's `logs/network.jsonl`. Plain HTTP proxy URLs contain only the scheme,
+  `network_allowlist` restricts the proxy's TCP destinations. For HTTP the proxy forwards the
+  client's Host header. For HTTPS CONNECT it does not inspect the TLS application hostname.
+  The proxy and credential relay share the role's `logs/network.jsonl`. Plain HTTP proxy URLs
+  contain only the scheme,
   host, port and path. Model relay records include upstream host, time and body byte
   counts, without headers or payloads. Role teardown shuts down active model connections
   and waits for relay request threads to exit; streams have no separate idle timeout.
@@ -370,9 +370,9 @@ The core provides deployment packaging for any task:
   from the reused package's `deployment.json`. External inputs can remain path references.
   Declared public input roots are resolved before validation, as in direct runs. Small Markdown
   and JSON files under those directories are archived by declared input name outside the role
-  mounts, without a separate copy of nested inputs. Freeze never submits a job or
-  copies provider credentials from host account files. Keep credentials and private
-  answers out of tracked source: the Git export is an exact copy.
+  mounts, without a separate copy of nested inputs. Freeze never submits a job or loads
+  provider credentials. Keep credentials and private answers out of tracked source and
+  public inputs: the Git export is an exact copy.
 
 ## Events, accounting and audit
 
