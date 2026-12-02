@@ -450,6 +450,7 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package, exec
     (scorer / "run").chmod(0o755)
     # Absolute aliases into the source must refer to the frozen copy after sealing.
     (scorer / "entry").symlink_to(scorer / "run")
+    scorer.chmod(0o500)  # A scorer can come from a sealed package.
     task = read_json(root / "task.json")
     task["evaluator"].update(directory=str(scorer), command=["/inputs/evaluator/entry"])
     write_json(root / "task.json", task)
@@ -482,6 +483,7 @@ def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package, exec
             finally:
                 runner.close()
     finally:
+        scorer.chmod(0o700)
         for path in (out, *out.rglob("*")):
             if path.is_dir():
                 path.chmod(0o700)

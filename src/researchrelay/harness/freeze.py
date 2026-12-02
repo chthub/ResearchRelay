@@ -172,14 +172,14 @@ def copy_tree(source: Path, target: Path, *, scorer: bool = False) -> None:
                     raise RelayError(f"Evaluator symlink points outside its directory: {path}")
                 links[path.relative_to(source)] = resolved.relative_to(source)
     shutil.copytree(source, target, symlinks=scorer)
-    for path, destination in links.items():
-        link = target / path
-        link.unlink()
-        link.symlink_to(os.path.relpath(target / destination, link.parent))
     for path in [target, *target.rglob("*")]:
         if not path.is_symlink():
             executable = path.is_dir() or (scorer and path.stat().st_mode & 0o111)
             path.chmod(0o700 if executable else 0o600)
+    for path, destination in links.items():
+        link = target / path
+        link.unlink()
+        link.symlink_to(os.path.relpath(target / destination, link.parent))
 
 
 def _linked_path(path: Path) -> bool:
