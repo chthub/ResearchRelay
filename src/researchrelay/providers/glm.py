@@ -70,8 +70,6 @@ def snapshot(profile: Path, output: Path) -> dict:
 
 class GlmProvider(Provider):
     name = NAME
-    default_model = MODEL
-    harness = True
 
     def secret_files(self) -> Mapping[str, str]:
         files = {DEFAULT_TOKEN_FILE: "GLM_GATEWAY_TOKEN"}

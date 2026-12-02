@@ -206,7 +206,6 @@ def test_quota_coverage_refreshes_short_lived_token(fake_pi):
 def test_startup_refresh_uses_runtime_and_emits_no_credentials(fake_pi, tmp_path, monkeypatch):
     auth, config, _ = fake_pi
     monkeypatch.setattr(providers, "LoggedProxy", FakeService)
-    monkeypatch.setattr(providers, "network_hosts", lambda *_: [])
     run = tmp_path / "run"
     (run / "pi-home").mkdir(parents=True)
     (run / "logs").mkdir()

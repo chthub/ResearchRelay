@@ -904,7 +904,6 @@ class PiAgents:
                 startup_seconds=min(NAMESPACE_STARTUP_SECONDS, max(0, deadline - time.monotonic())),
                 model_socket=resources.model_socket,
                 proxy_socket=resources.proxy_socket,
-                secret_env=resources.secrets,
                 lock_pi_config=True,
                 extra_ro=(
                     *read_only_mounts(config),

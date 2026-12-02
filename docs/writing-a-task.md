@@ -310,19 +310,15 @@ interface (`providers/base.py`):
 
 | Member | Purpose |
 |---|---|
-| `name`, `default_model` | registry key and default for `model-snapshot` |
-| `harness` | the role runner may use it; requires Pi-side request accounting |
-| `proxied` | the endpoint is reached only through the logged proxy |
+| `name` | provider registry key |
 | `accounts` | `auth_file` / `auth_fallbacks` name switchable billing accounts |
-| `sandbox_env` | credential variable names the provider may pass into a role sandbox |
 | `validate_role(role, config)` | offline validation of the effective role configuration |
 | `secret_files()` | host credential files that evidence scans must search for |
-| `endpoint_hosts(config, models)` | hosts the proxy must allow for model traffic |
 | `acquire(stack, run, private, config, resources, on_refresh)` | fill `ProviderResources` for one role instance, registering every cleanup on `stack` first |
 | `snapshot(out, profile_dir=, model=, catalog=)` | write a Pi `models.json` holding one model, without copying credentials |
 
-`ProviderResources` is what a role instance receives: a proxy or model socket, secrets to
-export into the sandbox, and optional `refresh` (reloadable authentication), `quota` (parse
+`ProviderResources` holds a role instance’s proxy or model socket and optional
+`refresh` (reloadable authentication), `quota` (parse
 a usage-limit error into a reset time), `auth_file` and `covers` (whether an account can
 serve until a deadline). The core handles account switching and waiting generically through
 these hooks.

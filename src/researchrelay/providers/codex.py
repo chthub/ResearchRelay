@@ -337,8 +337,6 @@ def snapshot(profile: Path, output: Path, model_id: str = MODEL) -> dict:
 
 class CodexProvider(Provider):
     name = NAME
-    default_model = MODEL
-    harness = True
     accounts = True
 
     def acquire(

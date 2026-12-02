@@ -8,7 +8,6 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, Protocol
-from urllib.parse import urlsplit
 
 from ..common import RelayError, load_json, write_json
 
@@ -96,7 +95,6 @@ class ProviderResources:
 
     proxy_socket: Path | None = None
     model_socket: Path | None = None
-    secrets: dict[str, str] = field(default_factory=dict, repr=False)
     refresh: ProviderRefresh | None = field(default=None, repr=False)
     quota: Callable[[str], ProviderQuota | None] | None = field(default=None, repr=False)
     auth_file: Path | None = field(default=None, repr=False)
@@ -108,18 +106,11 @@ class ProviderResources:
 class Provider:
     """One model provider. Core code looks a provider up by name and uses only this class.
 
-    harness: the role runner may use it (Pi role sandbox with provider-attempt accounting).
-    proxied: the model endpoint is reached only through the logged internet proxy.
     accounts: runtime ``auth_file``/``auth_fallbacks`` name switchable billing accounts.
-    sandbox_env: credential environment names the provider may pass into a role sandbox.
     """
 
     name: ClassVar[str]
-    default_model: ClassVar[str | None] = None
-    harness: ClassVar[bool] = False
-    proxied: ClassVar[bool] = False
     accounts: ClassVar[bool] = False
-    sandbox_env: ClassVar[frozenset[str]] = frozenset()
 
     def validate_role(self, role: str, config: dict) -> None:
         """Validate the effective role config offline, without credentials or model calls."""
@@ -127,10 +118,6 @@ class Provider:
     def secret_files(self) -> Mapping[str, str]:
         """Host credential files (path -> label) that evidence scans search for."""
         return {}
-
-    def endpoint_hosts(self, config: dict, models: dict) -> list[str]:
-        """Hosts the logged proxy must allow for model traffic."""
-        return []
 
     def acquire(
         self,
@@ -158,14 +145,3 @@ def secret_line(variable: str, default: str, label: str) -> str:
     if not value or "\n" in value:
         raise RelayError(f"{label} file must hold one nonempty line")
     return value
-
-
-def snapshot_host(config: dict, models: dict, default_url: str = "") -> str:
-    """Host of the configured model's baseUrl in the role's model descriptor."""
-    data = models["providers"][config["provider"]]
-    matching = [m for m in data.get("models", []) if m.get("id") == config["model"]]
-    url = (matching[0].get("baseUrl") if matching else None) or data.get("baseUrl")
-    host = urlsplit(url or default_url).hostname
-    if not host:
-        raise RelayError("Proxied model endpoint needs a baseUrl host for network_allowlist")
-    return host

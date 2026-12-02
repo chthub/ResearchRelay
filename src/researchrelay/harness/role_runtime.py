@@ -13,11 +13,10 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 
-from .. import providers
 from ..agentbox import RestrictedMount, restricted_sandbox_command
 from ..host_timeouts import (
     NAMESPACE_STARTUP_SECONDS,
@@ -66,7 +65,6 @@ class RuntimeContext:
     append_logs: bool = False
     model_socket: Path | None = None
     proxy_socket: Path | None = None
-    secret_env: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     lock_pi_config: bool = False
     extra_ro: tuple[tuple[Path, str], ...] = ()
 
@@ -178,7 +176,7 @@ class ManagedHandle:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env={"PATH": "/usr/bin:/bin", **c.secret_env},
+                env={"PATH": "/usr/bin:/bin"},
                 start_new_session=True,
                 pass_fds=(info_write, block_read),
             )
@@ -442,12 +440,10 @@ class RuntimeRegistry:
 
     @synchronized
     def launch(self, context: RuntimeContext) -> ManagedHandle:
-        if (context.secret_env or context.model_socket or context.proxy_socket) and not context.rpc:
+        if (context.model_socket or context.proxy_socket) and not context.rpc:
             raise RuntimeError(
                 "CONTEXT", "non-model execution cannot inherit LLM credentials/network"
             )
-        if set(context.secret_env) - providers.sandbox_env_names():
-            raise RuntimeError("CONTEXT", "unapproved credential environment")
         handle = ManagedHandle(context)
         self._handles.append(handle)
         return handle

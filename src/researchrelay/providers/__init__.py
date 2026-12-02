@@ -39,7 +39,7 @@ def get(name: object) -> Provider:
 def harness_provider(role: str, config: dict) -> Provider:
     name = config.get("provider")
     provider = find(name)
-    if provider is None or not provider.harness:
+    if provider is None:
         raise RelayError(f"{role}: provider {name!r} has no isolated harness runtime")
     if not isinstance(config.get("model"), str) or not config["model"]:
         raise RelayError(f"{role}: an explicit model is required")
@@ -48,11 +48,6 @@ def harness_provider(role: str, config: dict) -> Provider:
 
 def names() -> list[str]:
     return sorted(_REGISTRY)
-
-
-def sandbox_env_names() -> frozenset[str]:
-    """Credential variables any harness provider may pass into a role sandbox."""
-    return frozenset().union(*(p.sandbox_env for p in _REGISTRY.values() if p.harness))
 
 
 def secret_files() -> Mapping[str, str]:
@@ -83,6 +78,5 @@ __all__ = [
     "harness_provider",
     "names",
     "register",
-    "sandbox_env_names",
     "secret_files",
 ]
