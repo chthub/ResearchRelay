@@ -302,8 +302,8 @@ installation and global configuration untouched.
 - **Quota exhaustion**: providers with switchable accounts list them as `auth_file` +
   `auth_fallbacks`. On a usage-limit error the run switches to the next account and resends
   the same request in the same native session. When every account is exhausted, the
-  affected roles wait for the reset time or retry every `quota_retry_seconds`; waiting counts
-  against the wall-clock budget. Events record the account directory name only.
+  affected roles wait for the reset time or retry every 15 minutes if no reset time is known.
+  Waiting counts against the wall-clock budget. Events record the account directory name only.
 - **Local Anthropic spend cap** (`providers/claude_spend.py`): set
   `RELAY_CLAUDE_SPEND_LIMIT_USD` to a positive USD amount to enable the cap and ledger.
   The host relay prices the token usage Anthropic reports for forwarded requests using

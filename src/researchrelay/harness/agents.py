@@ -136,6 +136,8 @@ class _Session:
     worker_resources: str = ""
 
 
+QUOTA_RETRY_SECONDS = 900
+
 QUOTA_RESTART_NOTE = (
     "The provider account reached its usage limit, so the run switched billing accounts and "
     "restarted your process in the same session. Your previous turn may have been cut off, and "
@@ -1031,7 +1033,6 @@ class PiAgents:
         account, covers = session.provider.auth_file, session.provider.covers
         if account is None or covers is None:
             raise AgentError("Provider quota recovery requires an account file")
-        interval = self.config.get("quota_retry_seconds", 900)
         fields = {
             "role": session.role,
             "instance": session.private.name,
@@ -1044,7 +1045,7 @@ class PiAgents:
                     Path(p).expanduser().resolve() for p in self.config.get("auth_fallbacks", [])
                 ]
                 self._quota_accounts = list(dict.fromkeys([account, *fallbacks]))
-            delay = max(1, quota.reset_seconds) if quota.reset_seconds is not None else interval
+            delay = max(1, quota.reset_seconds) if quota.reset_seconds is not None else QUOTA_RETRY_SECONDS
             self._quota_until[account] = time.monotonic() + delay
             self._condition.notify_all()
             while True:
@@ -1086,7 +1087,7 @@ class PiAgents:
                     if eligible:
                         ready.append(candidate)
                     else:
-                        self._quota_until[candidate] = checked + interval
+                        self._quota_until[candidate] = checked + QUOTA_RETRY_SECONDS
                 now = time.monotonic()
                 if now >= deadline:
                     raise AgentError("Run time budget exhausted while waiting for provider quota")

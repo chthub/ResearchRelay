@@ -147,9 +147,6 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         config["auth_fallbacks"] = [
             str((path.parent / Path(p).expanduser()).resolve()) for p in fallbacks
         ]
-    interval = config.get("quota_retry_seconds", 900)
-    if type(interval) not in {int, float} or not math.isfinite(interval) or interval <= 0:
-        raise RelayError("quota_retry_seconds must be finite and positive")
     seconds = config.get("seconds", 3600)
     if type(seconds) not in {int, float} or not math.isfinite(seconds) or seconds <= 0:
         raise RelayError("Runtime seconds must be finite and positive")

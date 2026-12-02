@@ -36,6 +36,7 @@ DEFAULT_AUTH_FILE = "~/.pi/agent/auth.json"
 UPSTREAM_HOST = "chatgpt.com"
 BASE_PATH = "/backend-api"
 RESPONSES_PATH = BASE_PATH + "/codex/responses"
+AUTH_REFRESH_WAIT_SECONDS = 60
 _LOG = logging.getLogger(__name__)
 
 
@@ -351,9 +352,6 @@ class CodexProvider(Provider):
         on_refresh: Callable[[str, bool], None] | None,
     ) -> None:
         auth = run / "pi-home/auth.json"
-        wait = config.get("auth_refresh_wait_seconds", 60)
-        if type(wait) not in {int, float} or not math.isfinite(wait) or wait < 0:
-            raise RelayError("auth_refresh_wait_seconds must be finite and nonnegative")
         auth_file = Path(config.get("auth_file") or default_auth_file()).expanduser().resolve()
         resources.auth_file = auth_file
         resources.quota = codex_quota
@@ -364,7 +362,7 @@ class CodexProvider(Provider):
             deadline=run_deadline, on_refresh=on_refresh,
         )
         resources.refresh = _CodexAuthRefresh(
-            entry, str(auth_file), run_deadline, wait, config, on_refresh
+            entry, str(auth_file), run_deadline, AUTH_REFRESH_WAIT_SECONDS, config, on_refresh
         )
         # Register cleanup before writing: partial write failures also clear auth.
         stack.callback(write_json, auth, {}, exclusive=False)

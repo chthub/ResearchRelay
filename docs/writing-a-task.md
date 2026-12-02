@@ -174,13 +174,12 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 | `extensions`, `skills` | per-role extension entries `{ "mount": "HOST_DIR", "load": "RELATIVE_ENTRY" }` and paths to skill directories containing `SKILL.md` |
 | `compaction`, `lsp_dir` | per-role Pi compaction settings object and adapter directory with `lsp.lock.json`, `bin/` and `packages/` |
 | `web_search_config` | web-search settings JSON seeded into each role's private Pi profile. The role can read this file; provide only settings intended for that role. |
-| `auth_file`, `auth_fallbacks`, `quota_retry_seconds` | account file (can be set per role); fallback account list and quota retry interval are run-wide, for providers that support accounts |
+| `auth_file`, `auth_fallbacks` | account file (can be set per role) and run-wide list of fallback account files, for providers that support accounts |
 | `network`, `network_allowlist` | per-role network mode, default `logged_proxy`, and optional host allowlist |
 | `memory_guard` | stop the largest process before the job's memory limit (default true) |
 | `gpu` | optional worker GPU jobs; omit for a CPU-only run |
 
 Keep CPU, runtime environment, GPU settings and budgets at the top level.
-`_gpu_example` in the example JSON is an illustration; add a real `gpu` object to enable jobs.
 The bundled `no-detach` Pi extension also recognizes `RELAY_REJECT_SLEEP=1` and
 `RELAY_BASH_PIPEFAIL=1` in Pi's environment for standalone use. The harness does not set them,
 and they are not runtime JSON options.
@@ -236,7 +235,6 @@ to deliver predictions or trained artifacts.
 {
   "gpu": {
     "backend": "slurm",
-    "roles": ["worker"],
     "max_gpus_per_job": 1,
     "max_minutes_per_job": 30,
     "max_running_jobs_per_experiment": 1,
@@ -253,8 +251,7 @@ to deliver predictions or trained artifacts.
 }
 ```
 
-- **Required for either backend:** `roles: ["worker"]` selects the only supported role.
-  `max_gpus_per_job` and `max_minutes_per_job`
+- **Required for either backend:** `max_gpus_per_job` and `max_minutes_per_job`
   cap the GPU count and runtime of each job.
 - **Optional:** Omit any of these keys to leave that cap unset.
   - `max_running_jobs_per_experiment` limits unfinished jobs (queued, running or
@@ -341,7 +338,7 @@ The built-in providers show the range:
   It supports account switching on usage-limit errors. The host refreshes OAuth tokens and
   the model relay inserts the current access token for each request. Override the default login
   path (`~/.pi/agent/auth.json`) with `RELAY_CODEX_AUTH_FILE` or set `auth_file` in the runtime.
-  Per-role `auth_refresh_wait_seconds` controls how long to wait for a refreshed login (default 60);
+  On a request authentication failure, the host can wait up to 60 seconds before rereading the login.
   `auth_refresh_command` can replace the host-side Pi CLI executable and its leading
   arguments. The host sets `PI_CODING_AGENT_DIR` to the selected account file's parent
   directory and appends Pi's noninteractive print arguments: `--print --no-session

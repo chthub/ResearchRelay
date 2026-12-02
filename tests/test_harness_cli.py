@@ -217,7 +217,6 @@ def test_gpu_runtime_check_and_prepare_are_offline(runtime):
     config = json.loads(runtime.read_text())
     config["gpu"] = {
         "backend": "slurm",
-        "roles": ["worker"],
         "max_gpus_per_job": 1,
         "max_minutes_per_job": 30,
         "max_running_jobs_per_experiment": 1,
@@ -248,11 +247,6 @@ def test_gpu_runtime_check_and_prepare_are_offline(runtime):
     assert all(key not in gpu_row for key in optional)
     assert "None" not in gpu_row
     assert "max_gpus_per_job=1" in gpu_row and "max_minutes_per_job=30" in gpu_row
-    config["gpu"]["roles"] = ["planner"]
-    runtime.write_text(json.dumps(config))
-    for command in ("check", "prepare"):
-        with pytest.raises(RelayError, match="gpu.roles"):
-            cli.dispatch(cli.parser().parse_args([command, *args]))
 
 
 @pytest.mark.parametrize(
@@ -408,8 +402,6 @@ def test_cpu_run_closes_on_sigterm(runtime, tmp_path, monkeypatch):
         ("memory_guard", "false"),
         ("auth_fallbacks", "auth.json"),
         ("auth_fallbacks", [None]),
-        ("quota_retry_seconds", 0),
-        ("quota_retry_seconds", True),
     ],
 )
 def test_runtime_budgets_are_explicit_and_valid(runtime, field, value):

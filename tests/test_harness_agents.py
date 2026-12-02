@@ -215,7 +215,6 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
         runner = make(
             gpu={
                 "backend": "local",
-                "roles": ["worker"],
                 "max_gpus_per_job": 2,
                 "max_minutes_per_job": 2,
                 "max_running_jobs_per_experiment": 1,
@@ -598,8 +597,9 @@ def test_final_provider_error_keeps_one_format_correction(setup, tmp_path):
 
 
 @pytest.fixture
-def codex_setup(setup, tmp_path):
+def codex_setup(setup, tmp_path, monkeypatch):
     """Use the real credential provider with synthetic files, never the host profile."""
+    monkeypatch.setattr(codex, "AUTH_REFRESH_WAIT_SECONDS", 0.3)
     make, released = setup
     runner = make()
     auth = tmp_path / "synthetic-auth.json"
@@ -626,9 +626,7 @@ def codex_setup(setup, tmp_path):
     replace()
     # A role override must win over an unusable run-wide auth path.
     runner.config["auth_file"] = str(tmp_path / "unused.json")
-    runner.config["roles"] = {
-        role: {"auth_file": str(auth), "auth_refresh_wait_seconds": 0.3} for role in agents.REQUIRED
-    }
+    runner.config["roles"] = {role: {"auth_file": str(auth)} for role in agents.REQUIRED}
     return runner, released, replace
 
 
@@ -730,7 +728,7 @@ def test_quota_recovery(
     alternate_entry["openai-codex"]["access"] = "synthetic-new-access"
     alternate_entry["openai-codex"]["accountId"] = "synthetic-alternate-account"
     alternate.write_text(json.dumps(alternate_entry))
-    runner.config["quota_retry_seconds"] = 2
+    monkeypatch.setattr(agents, "QUOTA_RETRY_SECONDS", 2)
     if fallback:
         runner.config["auth_fallbacks"] = [str(alternate)]
     handles = _capture_handles(monkeypatch)
@@ -812,7 +810,6 @@ def test_quota_switch_restarts_idle_planner_in_same_session(codex_setup, tmp_pat
 
 def test_quota_wait_stops_at_time_budget(codex_setup, tmp_path):
     runner, _, _ = codex_setup
-    runner.config["quota_retry_seconds"] = 900
     work = tmp_path / "shared/work"
     with pytest.raises(AgentError, match="time budget exhausted while waiting for provider quota"):
         runner.act(

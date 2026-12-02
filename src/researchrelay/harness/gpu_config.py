@@ -34,8 +34,6 @@ def validate_gpu(value: object, base: Path) -> dict:
     backend = value.get("backend")
     if backend not in ("slurm", "local"):
         raise RelayError("gpu.backend must be 'slurm' or 'local'")
-    if value.get("roles") != ["worker"]:
-        raise RelayError("gpu.roles must be ['worker']; other roles cannot run GPU jobs")
     for key in REQUIRED_LIMITS:
         positive_int(value.get(key), f"gpu.{key}")
     for key in OPTIONAL_JOB_LIMITS:
