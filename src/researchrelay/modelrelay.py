@@ -131,17 +131,11 @@ class _Handler(BaseHTTPRequestHandler):
                 self._reply(404)
                 return
             entry["method"] = "POST"
-            lengths = self.headers.get_all("Content-Length", [])
-            if (
-                len(lengths) != 1
-                or not lengths[0].isascii()
-                or not lengths[0].isdecimal()
-                or self.headers.get("Transfer-Encoding") is not None
-            ):
+            remaining = int(self.headers["Content-Length"])
+            if remaining < 0:
                 entry["http_status"] = 400
                 self._reply(400)
                 return
-            remaining = int(lengths[0])
             body = None
             if spend is not None:
                 if remaining > spend.max_request_bytes:
