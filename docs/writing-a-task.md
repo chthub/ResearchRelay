@@ -27,7 +27,7 @@ rejected (`harness/task.py`, `Task.load`).
 | `role_instructions` | role → text, for `planner`, `worker`, `experiment_reviewer`, `finish_reviewer`; each role sees only its own |
 | `evaluator.directory` | trusted scorer code, mounted only into the scoring sandbox at `/inputs/evaluator` |
 | `evaluator.command` | fixed scorer argv |
-| `evaluator.private_inputs` | name → file or directory that only the scorer can read, e.g. held-out answers |
+| `evaluator.private_inputs` | name → file or directory for scoring, e.g. held-out answers |
 | `evaluator.generate` | argv that runs the candidate on the public inputs during development |
 | `evaluator.finalize` | argv that runs the selected candidate once for delivery |
 | `evaluator.delivery_inputs` | name → input used only by `finalize`; a name shared with `inputs` replaces it |
@@ -35,7 +35,9 @@ rejected (`harness/task.py`, `Task.load`).
 
 Public input names start with a letter or digit and cannot be `host`. Public inputs may not
 contain or sit inside a private input, and the reverse is also refused. Delivery inputs require
-a `finalize` command.
+a `finalize` command. They may include a development target explicitly supplied for a later
+phase, as in the prepared VEC T1 and research T2 tasks. These files are never mounted for
+research roles or development generation.
 
 The toy task ([`examples/toy/task.json`](../examples/toy/task.json)):
 
@@ -73,7 +75,7 @@ arguments to every argv:
 | `generate`, `finalize` | `/inputs/request/request.json /work/output` | candidate, public inputs (plus `delivery_inputs` for `finalize`) |
 | `command` (scorer) | `/inputs/request/request.json /work/result.json` | candidate, public inputs, evaluator directory, generated outputs when present, private inputs |
 
-The request names everything by sandbox path:
+The scoring request names everything by sandbox path. For the toy task it looks like this:
 
 ```json
 {
@@ -88,8 +90,10 @@ The request names everything by sandbox path:
 
 `generated` appears only in a scoring request that followed a generation, and
 `private_inputs` only in scoring requests. `phase` is `development` or `delivery`. None of
-these sandboxes has network access, model credentials or research tools. The generated
-tree may contain directories and regular files only.
+these sandboxes has network access, model credentials or research tools. Development
+generation may produce only directories and regular files. Only finalization adds or
+replaces inputs using `delivery_inputs`. Without `finalize`, the harness copies the selected
+candidate's declared outputs into the delivery.
 
 Without `generate`, the scorer reads the worker's files directly. Use `generate` whenever
 candidate code has to run, so that code never executes next to the truth. The toy scorer
@@ -104,14 +108,19 @@ The scorer writes one JSON object:
  "metrics": {"r2": 0.97, "rmse": 0.19}, "feedback": "held-out R^2 0.9700 (target 0.95)"}
 ```
 
-- `valid`: the candidate could be evaluated and could be delivered. Invalid results have
-  `score: null` and `passed: false`. Return invalid for candidate faults such as malformed
-  output. A scorer crash is an infrastructure error and stops the run; a scorer stopped by
-  the memory guard returns an invalid result.
+- `valid`: the development evaluation succeeded. Delivery is checked separately.
+  Return invalid for candidate faults such as malformed output, with `score: null` and
+  `passed: false`. A failed development generation or a scorer stopped by the memory guard
+  returns an invalid evaluation. An ordinary scorer crash stops the run.
 - `score`: a finite number, higher is better, shown to the planner and reviewers.
-- `passed`: the evaluator's own verdict that the goal is met.
-- `metrics`, `feedback`: anything that helps roles diagnose. Lists longer than 16 items are
-  summarized in role requests, with a path to the full file.
+- `passed`: the evaluator's own verdict that the goal is met; defaults to `false`.
+- `metrics`: a JSON object with finite values; defaults to `{}`. Lists longer than 16 items
+  are summarized in role requests, with a path to the full file.
+- `feedback`: diagnostic text; defaults to an empty string.
+
+The repair fingerprint always includes declared outputs. For other files it excludes `*.pyc`,
+files under `__pycache__/`, and files matching `documentation_files`. Keep files read by
+generation or scoring outside these exclusions, or declare them in `outputs`.
 
 The harness does not rank candidates by `score` or stop when `passed` is true. The planner
 selects the delivery explicitly, and the finish reviewer decides `goal_met`. The dashboard's
@@ -125,10 +134,12 @@ scorer sees the truth. One pattern, from
 [`examples/vec/t1_score.py`](../examples/vec/t1_score.py):
 
 1. Score candidate and baseline on the same paired draws: seeds, subsamples or folds.
-2. Report the per-pair gains and a confidence interval in `metrics`.
+2. Report per-pair gains and build the interval over the units you actually replicate. T1 averages
+   its 10 fixed scoring subsamples within each generation seed and builds the interval across
+   10 seed means, conditional on those draws and the fixed development specimen. Extra subsamples
+   of the same specimen do not measure generalization to a new specimen.
 3. Set a flag such as `effective_improvement` only when the interval's lower bound is above
-   zero. Report the baseline's score for candidates that fail the gate, so noise never looks
-   like progress.
+   zero. In T1, candidates below the gate report the baseline's score.
 4. Say in the role guidance that reviewers and the planner must use that flag.
 
 ## Role guidance
@@ -141,8 +152,8 @@ must verify. The toy `prepare.py` reads
 `task.json`. Changing the Markdown later does not affect a prepared or running task.
 
 After each run, update this guidance with what the run taught. That is how progress carries
-from one run to the next, together with promoting the best reviewed candidate to the next
-baseline.
+from one run to the next. The planner selects the run's delivery, and the operator decides
+which reviewed result to promote to the next baseline.
 
 ## Runtime and running
 
@@ -151,19 +162,24 @@ Models and resources live in a separate runtime file, reusable across tasks. Sta
 
 | Field | Meaning |
 |---|---|
-| `provider`, `model`, `thinking` | default model for all roles; `roles.<role>` overrides model and tool settings for a role |
-| `snapshot` | Pi `models.json` with the model descriptor (`researchrelay model-snapshot` writes one). A role can supply `models` instead of inheriting the default `snapshot`; if the role sets both, its `snapshot` takes precedence. |
-| `runtime_env`, `node_modules` | Python environment with executable `bin/python`; Pi installation |
+| `provider`, `model`, `thinking` | defaults for all roles; `roles.<role>` can override model and tool settings |
+| `snapshot` | path to a Pi `models.json` descriptor (`researchrelay model-snapshot` writes one). A role can use a `snapshot` or `models` path to override the default; if the role sets both, its `snapshot` takes precedence. |
+| `runtime_env`, `node_modules` | Python environment with executable `bin/python`; Pi installation directory |
 | `cpus`, `max_workers` | total CPUs; parallel experiment limit (each gets a disjoint CPU subset) |
 | `planner_mode` | `"batch"` (default) asks the planner after the whole batch; `"rolling"` asks after each finished experiment, grouping results that arrive while the planner is busy |
 | `seconds`, `candidates`, `model_calls` | wall-clock, experiment and model-call budgets |
 | `max_worker_retries` | formal repairs per experiment after the first attempt (default 1) |
-| `default_tools`, `extensions`, `skills` | Pi tools (a list of names), extensions and skill directories containing `SKILL.md` |
-| `auth_file`, `auth_fallbacks`, `quota_retry_seconds` | billing accounts and quota waiting, for providers that support accounts |
-| `network`, `network_allowlist` | `logged_proxy` (default) and optional host allowlist |
-| `web_search_config` | keyless web-search settings, mounted read-only in the role's private Pi profile |
+| `default_tools` | list of Pi tool names, or a list of incremental `+tool` / `-tool` entries; can be set per role |
+| `extensions`, `skills` | per-role extension entries `{ "mount": "HOST_DIR", "load": "RELATIVE_ENTRY" }` and paths to skill directories containing `SKILL.md` |
+| `compaction`, `lsp_dir` | per-role Pi compaction settings object and adapter directory with `lsp.lock.json`, `bin/` and `packages/` |
+| `web_search_config` | keyless web-search settings JSON, mounted read-only in the role's private Pi profile |
+| `auth_file`, `auth_fallbacks`, `quota_retry_seconds` | account file (can be set per role); fallback account list and quota retry interval are run-wide, for providers that support accounts |
+| `network`, `network_allowlist` | per-role network mode, default `logged_proxy`, and optional host allowlist |
 | `memory_guard` | stop the largest process before the job's memory limit (default true) |
 | `gpu` | optional worker GPU jobs; omit for a CPU-only run |
+
+Keep CPU, runtime environment, GPU settings and budgets at the top level.
+`_gpu_example` in the example JSON is an illustration; add a real `gpu` object to enable jobs.
 
 ```bash
 researchrelay harness prepare --task /tmp/toy/task.json --runtime outputs/setup/runtime.json
@@ -176,9 +192,17 @@ researchrelay harness audit --run runs/toy-1
 `check` and `prepare` read no credentials and call no model. `run` refuses to start without
 `--approve` and always needs a new output directory. `researchrelay harness freeze` builds a
 sealed launch package from a git commit and includes a copy of the scorer. External data
-paths can still refer to live files: keep them fixed for the run. The default Slurm template is available from a
-checkout or the installed wheel; its generated script is for a Slurm cluster. Use
+paths can still refer to live files: keep them fixed for the run. The default Slurm template
+is available from a checkout or the installed wheel; its generated script is for a Slurm
+cluster. Use
 `--template-dir` with [`examples/local/`](../examples/local/) to launch on the current machine.
+During freeze, `--set roles.worker.contextWindow=VALUE` changes the context window in the
+frozen worker model descriptor; direct runs take it from the descriptor itself.
+
+Optional offline analysis can supply an `audit(run_dir, out_dir[, options])` plugin to
+`harness audit --plugin PATH`. It returns a dictionary and can write reports under `out_dir`.
+An optional `private_paths(run_dir, options)` hook returns path names for the generic
+mount audit; it does not need to open private files. No plugin is required for execution.
 
 To see the whole loop without a model, run the toy end-to-end test. A scripted fake Pi plays
 every role in real sandboxes:
@@ -224,7 +248,8 @@ to deliver predictions or trained artifacts.
 }
 ```
 
-- **Required for either backend:** `max_gpus_per_job` and `max_minutes_per_job`
+- **Required for either backend:** `roles: ["worker"]` selects the only supported role.
+  `max_gpus_per_job` and `max_minutes_per_job`
   cap the GPU count and runtime of each job.
 - **Optional:** Omit any of these keys to leave that cap unset.
   - `max_running_jobs_per_experiment` limits unfinished jobs (queued, running or
@@ -309,7 +334,10 @@ The built-in providers show the range:
   placeholder key.
 - [`codex.py`](../src/researchrelay/providers/codex.py): subscription accounts through Pi OAuth.
   It supports account switching on usage-limit errors. The host refreshes OAuth tokens and
-  the model relay inserts the current access token for each request.
+  the model relay inserts the current access token for each request. Override the default login
+  path (`~/.pi/agent/auth.json`) with `RELAY_CODEX_AUTH_FILE` or set `auth_file` in the runtime.
+  Per-role `auth_refresh_wait_seconds` controls how long to wait for a refreshed login (default 60);
+  `auth_refresh_command` can replace the host-side Pi command with a list of argv strings.
 - [`deepseek.py`](../src/researchrelay/providers/deepseek.py): a public API reached through the
   same host-side relay. Set `RELAY_DEEPSEEK_KEY_FILE` to the private file holding the API key.
   Role sandboxes get a placeholder key.

@@ -18,6 +18,11 @@ EVIDENCE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(EVIDENCE)
 
 
+@pytest.fixture(autouse=True)
+def isolate_evidence_files(isolated_secret_scan, monkeypatch):
+    monkeypatch.setattr(EVIDENCE, "SECRET_FILES", {})
+
+
 def put(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(value if isinstance(value, str) else json.dumps(value))
@@ -122,6 +127,23 @@ def payloads(run):
     with zipfile.ZipFile(folder / "harness.zip") as archive:
         result.extend(name.encode() + archive.read(name) for name in archive.namelist())
     return result
+
+
+def test_frozen_source_excludes_declared_private_files(prepared):
+    _, launch = prepared
+    task = launch / "task/task.json"
+    config = json.loads(task.read_text())
+    config["evaluator"] = {
+        "private_inputs": {"truth": str(launch.parent / "original/examples/task/private")}
+    }
+    put(task, config)
+    private = launch / "source/examples/task/private/expected.txt"
+    public = launch / "source/examples/task/public/notes.txt"
+    put(private, "not-for-export")
+    put(public, "public")
+    files, counts = EVIDENCE.frozen_files(launch)
+    assert private not in files and public in files
+    assert counts["private_directory"] == 1
 
 
 def test_merge_filter_prompts_and_provenance(prepared):

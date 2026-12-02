@@ -217,6 +217,20 @@ def frozen_files(launch: Path) -> tuple[list[Path], dict[str, int]]:
     for path in required:
         if not path.is_file() or path.is_symlink():
             raise RelayError("Missing or symlinked required frozen configuration")
+    task_file = launch / "task/task.json"
+    evaluator = json.loads(task_file.read_text("utf-8")).get("evaluator", {})
+    private = {
+        (task_file.parent / name).resolve()
+        for name in evaluator.get("private_inputs", {}).values()
+    }
+    source = launch / "source"
+    # Freeze leaves these paths at their original locations, even for tracked files.
+    # Without an original checkout root in the manifest, exclude any possible archive copy.
+    private_copies = {
+        source / origin.relative_to(parent)
+        for origin in private
+        for parent in origin.parents
+    }
     selected, excluded = list(required), Counter()
     for folder in ("source", "input-texts", "task/baseline"):
         root = launch / folder
@@ -230,7 +244,10 @@ def frozen_files(launch: Path) -> tuple[list[Path], dict[str, int]]:
                 continue
             elif SKIP_PARTS.intersection(relative.parts) or path.name in CREDENTIAL_NAMES:
                 excluded["cache_or_credentials"] += 1
-            elif any(part.endswith("-val") for part in relative.parts):
+            elif (
+                any(part.endswith("-val") for part in relative.parts)
+                or any(path.is_relative_to(origin) for origin in private | private_copies)
+            ):
                 excluded["private_directory"] += 1
             elif path.suffix.lower() in DATA_SUFFIXES:
                 excluded["data_matrix_or_array"] += 1

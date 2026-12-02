@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
+
+from .records import read_json
 
 ACTIVE = {"queued", "running", "unknown"}
 # Ended without a usable result; a cancelled job is counted on its own.
@@ -18,14 +19,6 @@ def _time(value) -> float | None:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
-
-
-def _record(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text("utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
 
 
 def _number(value) -> float | None:
@@ -83,7 +76,7 @@ def collect(paths: list[Path], trail: list[dict], *, closed: bool = False) -> li
     # A continued run copies its source's records, so the last directory wins.
     for path in paths:
         for file in sorted((path / "gpu-jobs").glob("*/record.json")):
-            record = _record(file)
+            record = read_json(file)
             identifier = record.get("job_id")
             if not isinstance(identifier, str) or record.get("state") not in STATES:
                 continue

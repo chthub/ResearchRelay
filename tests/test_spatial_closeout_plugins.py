@@ -166,6 +166,51 @@ def test_changed_heart_interpolation_is_not_extrapolation():
     ]
 
 
+@pytest.mark.parametrize("problem", ["null_score", "short_table"])
+def test_t2_public_audit_does_not_claim_partial_pairs(tmp_path, problem):
+    root, out = tmp_path / "run", tmp_path / "out"
+    out.mkdir()
+    baseline, candidate = score_candidate(0), score_candidate(1)
+    # The default declaration says only heart extrapolation changed.
+    rows = candidate["evaluation"]["metrics"]["rows"]
+    if problem == "null_score":
+        # Remove all valid draws of a board also used for delivery.
+        for row in rows:
+            if row["board"] == BOARDS[0]:
+                row["score"] = None
+        candidate["evaluation"].update(valid=False, score=None)
+        candidate["accepted"] = False
+    else:
+        rows.remove(next(row for row in rows if row["board"] == BOARDS[0]))
+    config(root)
+    put(root / "result.json", {"baseline": baseline, "history": [candidate]})
+    report = load("examples/vec/vec_audit.py").audit(root, out)
+    row = report["experiments"][1]
+    assert row == report["paired_experiments"][1]
+    board = row["boards"][BOARDS[0]]
+    assert board["compared_rows"] == (0 if problem == "null_score" else 9)
+    assert not board["parent_rows_exact"]
+    assert not board["fixed_gain"]["complete_pairing"] and board["fixed_gain"]["mean"] is None
+    assert report["unchanged_rows"] == {"equal": 10 + board["equal_rows"], "total": 20}
+    assert row["delivery_related"]["mean"] is None
+
+
+def test_t2_audit_uses_case_weights_in_both_report_views(tmp_path):
+    root, out = tmp_path / "run", tmp_path / "out"
+    out.mkdir()
+    baseline, candidate = score_candidate(0), score_candidate(1, delta=[4, 0, 0])
+    for record in (baseline, candidate):
+        for row in record["evaluation"]["metrics"]["rows"]:
+            if row["board"] == BOARDS[0]:
+                row["weight"] = 3
+    config(root)
+    put(root / "result.json", {"baseline": baseline, "history": [candidate]})
+    report = load("examples/vec/vec_audit.py").audit(root, out)
+    for field in ("experiments", "paired_experiments"):
+        assert report[field][1]["overall"]["fixed_gain"]["mean"] == pytest.approx(12 / 5)
+        assert report[field][1]["delivery_related"]["mean"] == 3
+
+
 def test_t2_additive_fields_intervals_delivery_related_and_unchanged_rows(tmp_path):
     root, out = tmp_path / "run", tmp_path / "out"
     out.mkdir()

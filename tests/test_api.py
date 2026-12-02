@@ -102,7 +102,12 @@ def test_official_requires_explicit_approval_without_network(monkeypatch):
     network.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["short", "interrupted", "output_race"])
+@pytest.fixture(autouse=True)
+def isolate_scan_inputs(isolated_secret_scan, monkeypatch):
+    monkeypatch.setattr(api, "SECRET_FILES", {})
+
+
+@pytest.mark.parametrize("mode", ["short", "interrupted", "output_race", "part_race"])
 def test_download_failures_do_not_publish_or_overwrite(tmp_path, monkeypatch, mode):
     import requests
 
@@ -123,8 +128,15 @@ def test_download_failures_do_not_publish_or_overwrite(tmp_path, monkeypatch, mo
             yield b"abc"
 
     response.iter_content.side_effect = chunks
-    monkeypatch.setattr(api, "get_response", lambda *a, **kw: response)
-    expected = FileExistsError if mode == "output_race" else RelayError
+    temporary = output.with_suffix(".h5ad.part")
+
+    def get_response(*args, **kwargs):
+        if mode == "part_race":
+            temporary.write_bytes(b"other download")
+        return response
+
+    monkeypatch.setattr(api, "get_response", get_response)
+    expected = FileExistsError if mode in {"output_race", "part_race"} else RelayError
     with pytest.raises(expected) as error:
         api.download("a", output)
     assert "NEVER_PRINT_THIS" not in str(error.value)
@@ -132,7 +144,10 @@ def test_download_failures_do_not_publish_or_overwrite(tmp_path, monkeypatch, mo
         assert output.read_bytes() == b"existing-user-file"
     else:
         assert not output.exists()
-    assert not output.with_suffix(".h5ad.part").exists()
+    if mode == "part_race":
+        assert temporary.read_bytes() == b"other download"
+    else:
+        assert not temporary.exists()
 
 
 def test_storage_session_has_no_ambient_auth():

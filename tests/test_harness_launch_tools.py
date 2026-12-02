@@ -5,12 +5,14 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import runpy
 import shutil
 import subprocess
 import sys
 import tarfile
 import tomllib
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -308,9 +310,57 @@ def test_freeze_rejects_private_inputs_in_effective_baseline_before_copy(
     assert not (out / "task/baseline").exists()
 
 
+@pytest.mark.parametrize("invalid", [False, True])
+def test_frozen_launcher_validates_wall_budget_before_spawning(tmp_path, monkeypatch, invalid):
+    package_dir = tmp_path / "package"
+    package_dir.mkdir()
+    root = tmp_path / "runs"
+    write_json(
+        package_dir / "deployment.json",
+        {
+            "output_root": str(root),
+            "run_prefix": "test",
+            "python": sys.executable,
+            "job_name": "test",
+        },
+    )
+    config = {"cpus": 2, **({"seconds": "invalid"} if invalid else {})}
+    write_json(package_dir / "runtime.template.json", config)
+    (package_dir / "task").mkdir()
+    write_json(package_dir / "task/task.json", {"outputs": ["answer.txt"]})
+    monkeypatch.setattr(sys, "argv", ["launch", "--package", str(package_dir)])
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    monkeypatch.delenv("SLURM_CPUS_PER_TASK", raising=False)
+    monkeypatch.setenv("RELAY_RUN_ID", "synthetic")
+    monkeypatch.setattr("signal.signal", Mock())
+    output = root / "test-synthetic"
+
+    def start(*args, **kwargs):
+        (output / "run").mkdir()
+        write_json(
+            output / "run/result.json",
+            {"status": "completed", "shutdown_confirmed": True, "delivered": True},
+        )
+        delivery = output / "run/delivery"
+        delivery.mkdir()
+        (delivery / "answer.txt").write_text("42")
+        return Mock(wait=Mock(return_value=0))
+
+    spawn = Mock(side_effect=start)
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    launch = runpy.run_path(str(ROOT / "examples/slurm/launch.py"))["main"]
+    if invalid:
+        with pytest.raises(ValueError, match="Runtime seconds"):
+            launch()
+        spawn.assert_not_called()
+    else:
+        assert launch() == 0 and (output / "_SUCCESS").is_file()
+        spawn.assert_called_once()
+
+
 @pytest.mark.integration
-@pytest.mark.parametrize("installed", [False, True], ids=["checkout", "wheel"])
-def test_freeze_cli_real_shell_startup_and_seal(offline_package, monkeypatch, installed):
+@pytest.mark.parametrize("installed", [False, True], ids=["checkout-layout", "installed-layout"])
+def test_freeze_shell_invocation_and_sealing_with_stub_cli(offline_package, monkeypatch, installed):
     root, calls = offline_package
     if installed:
         wheel = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]

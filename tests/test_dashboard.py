@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -17,9 +18,11 @@ from urllib.request import Request, urlopen
 import pytest
 
 from researchrelay.dashboard import page
+from researchrelay.dashboard.__main__ import main as dashboard_main
 from researchrelay.dashboard.model import facts, gpu, prompt
 from researchrelay.dashboard.model import run as views
 from researchrelay.dashboard.model.health import health
+from researchrelay.dashboard.model.sessions import SessionFile
 from researchrelay.dashboard.profile import Profiles
 from researchrelay.dashboard.registry import Registry
 from researchrelay.dashboard.server import Handler
@@ -232,7 +235,7 @@ def test_live_refresh_preserves_facts_summary_and_timeline(tmp_path, monkeypatch
     os.utime(request, (110, 110))
     # Byte-level expectations captured before optimizing, with clock and paths pinned.
     summary = views.summary(run, Profiles())
-    # The display fixes add one experiment field; the original payload stays byte-identical.
+    # Normalize the new baseline field; the summary hash omits the retired stale flag.
     for row in summary["experiments"]:
         del row["baseline_relation"]
     values = (run.facts(), summary, views.timeline(run, Profiles()))
@@ -241,7 +244,7 @@ def test_live_refresh_preserves_facts_summary_and_timeline(tmp_path, monkeypatch
         for value in values
     ] == [
         "db43d2c114ed2b0e6f5f628efd2c9c2fcea764ead308015d025d20cdee7fab26",
-        "6eccf12e4f7c6ca711b3aa8a72885cab0544003e24055491a263b807ea3207d3",
+        "696d030a055129067cae85b5eaf6901aa3c8df8b14df6a8e7e823ea21cb3a508",
         "b1a6fc31558ea2095256e3c12cabc6206a60ed155fa7a2ed7320c24551054955",
     ]
 
@@ -500,6 +503,9 @@ def registry(tmp_path):
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_dashboard_uses_the_runtime_recorded_by_the_cli(tmp_path, wrapped):
     path = write_run(tmp_path, "demo", wrapped=wrapped)
+    runtime_path = path / "runtime-config.json"
+    runtime = json.loads(runtime_path.read_text()) | {"planner_mode": "rolling"}
+    runtime_path.write_text(json.dumps(runtime))
     if wrapped:
         (path.parent / "runtime.json").write_text(json.dumps({"candidates": 1}))
 
@@ -515,6 +521,7 @@ def test_dashboard_uses_the_runtime_recorded_by_the_cli(tmp_path, wrapped):
     assert config["roles"]["worker"]["thinking"] == "high"
     assert config["limits"]["model_calls"] == 100
     assert config["limits"]["seconds"] == 3600
+    assert config["limits"]["planner_mode"] == "rolling"
 
 
 def test_effective_time_budget_reaches_summary_and_config(tmp_path):
@@ -645,6 +652,41 @@ def test_snapshot_is_one_file_without_host_paths(tmp_path):
     assert scrub({"a": ["see /home/me/work/x/file.txt now"]}) == {"a": ["see …/file.txt now"]}
 
 
+def test_snapshot_cli_accepts_a_continuation_or_inner_run(tmp_path, monkeypatch):
+    root = write_run(tmp_path, "first", wrapped=True)
+    child = write_run(tmp_path, "second", wrapped=True)
+    state = json.loads((child / "state.json").read_text())
+    state["continuation"] = {"source": str(root)}
+    (child / "state.json").write_text(json.dumps(state))
+    out = tmp_path / "snapshot"
+    monkeypatch.setattr(sys, "argv", ["dashboard", "--snapshot", str(out), str(child)])
+    assert dashboard_main() == 0
+    assert '"first"' in (out / "index.html").read_text()
+
+    missing = tmp_path / "missing"
+    monkeypatch.setattr(sys, "argv", ["dashboard", "--snapshot", str(out), str(missing)])
+    with pytest.raises(SystemExit, match="2"):
+        dashboard_main()
+
+
+def test_registry_reports_both_paths_for_duplicate_names(tmp_path):
+    first = write_run(tmp_path / "a", "same")
+    second = write_run(tmp_path / "b", "same")
+    with pytest.raises(ValueError, match="Duplicate dashboard run name") as error:
+        Registry([], [first, second]).scan()
+    assert str(first) in str(error.value) and str(second) in str(error.value)
+
+
+def test_finished_wrapper_runtime_is_still_read(tmp_path):
+    path = write_run(tmp_path, wrapped=True)
+    runtime = path / "runtime-config.json"
+    (path.parent / "runtime.json").write_bytes(runtime.read_bytes())
+    runtime.unlink()
+    run = Registry([tmp_path], []).scan()[0]
+    assert views.card(run, Profiles())["limit"] == 5
+    assert views.config_view(run, Profiles())["roles"]["worker"]["model"] == "test-model"
+
+
 @pytest.fixture
 def server(tmp_path):
     runs = tmp_path / "runs"
@@ -665,6 +707,44 @@ def fetch(url, etag=None):
             return response.status, response.headers.get("ETag"), response.read()
     except HTTPError as error:
         return error.code, None, error.read()
+
+
+def test_live_http_requires_the_dashboard_password(server, monkeypatch):
+    base, _ = server
+    monkeypatch.setattr(Handler, "authorization", b"Basic cmVsYXk6Zml4dHVyZQ==")
+    for path in ("/", "/api/runs", "/api/events?run=done-1"):
+        assert fetch(base + path)[0] == 401
+    request = Request(base + "/api/runs", headers={"Authorization": "Basic cmVsYXk6Zml4dHVyZQ=="})
+    with urlopen(request) as response:
+        assert response.status == 200
+
+
+def test_session_reads_skip_links_and_refuse_replaced_files(server, tmp_path):
+    base, runs = server
+    root = runs / "done-1"
+    instance = "worker_reviewer1-worker"
+    host = root / "agents" / instance / "host"
+    host.mkdir(parents=True)
+    (host / "role.json").write_text('{"role":"worker"}')
+    (host / "request.jsonl").write_text('{"number":1}\n')
+    directory = root / "sessions" / instance
+    directory.mkdir(parents=True)
+    private = tmp_path / "unrelated.jsonl"
+    private.write_text('{"type":"message","message":{"role":"user","content":"unrelated"}}\n')
+    (directory / "linked.jsonl").symlink_to(private)
+    url = f"{base}/api/session?run=done-1&inst={instance}"
+    status, _, body = fetch(url)
+    assert status == 200 and json.loads(body)["files"] == []
+
+    path = directory / "worker.jsonl"
+    path.write_text('{"type":"message","message":{"role":"user","content":"allowed"}}\n')
+    session = SessionFile(path)
+    session.update()
+    assert session.full_text(0, None) == "allowed"
+    path.unlink()
+    path.symlink_to(private)
+    with pytest.raises(OSError):
+        session.full_text(0, None)
 
 
 def test_summary_answers_304_until_the_run_changes(server):
@@ -894,9 +974,9 @@ def test_paths_split_into_shared_and_role_specific(tmp_path, monkeypatch):
             {"target": t, "mode": m, "source": s, "kind": "bind"}
             for t, m, s in base + mounts[row["id"]]
         ]
-        return [{"paths": items, "path_source": "recorded"}]
+        return {"paths": items, "path_source": "recorded"}
 
-    monkeypatch.setattr(views, "path_profiles", paths)
+    monkeypatch.setattr(views, "path_profile", paths)
     monkeypatch.setattr(run, "facts", lambda: {"roles": rows, "config": {}})
     value = views.paths_view(run, {})
     assert [p["target"] for p in value["shared"]] == ["/usr"]

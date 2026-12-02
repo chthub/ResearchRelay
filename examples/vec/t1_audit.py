@@ -13,6 +13,7 @@ from typing import Any
 from researchrelay.harness.plugins.mechanical import mount_snapshots, read
 
 KEYS = ("replicate_id", "training_seed", "generation_seed", "scorer_seed")
+LOCKED_KEYS = {(f"r{i}", 100 + i, 100 + i, s) for i in range(1, 11) for s in range(1000, 1010)}
 
 
 def _common():
@@ -47,7 +48,7 @@ def keyed(rows: list[dict]) -> tuple[dict, list[str]]:
 
 
 def comparison(left: dict, right: dict, *, valid: bool = True) -> dict:
-    complete = valid and bool(left) and set(left) == set(right)
+    complete = valid and set(left) == set(right) == LOCKED_KEYS
     if not complete:
         return {
             "complete_pairing": False,
@@ -55,7 +56,7 @@ def comparison(left: dict, right: dict, *, valid: bool = True) -> dict:
             "ci95": None,
             "row_denominator": len(left),
             "seed_denominator": 0,
-            "reason": "Missing, duplicate or mismatched paired rows",
+            "reason": "Missing, duplicate or mismatched locked T1 rows",
         }
     gains = {k: left[k]["metric"] - right[k]["metric"] for k in sorted(left)}
     groups = defaultdict(list)
@@ -223,6 +224,8 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
     rows, problems = {}, {}
     for n, c in definitions.items():
         rows[n], problems[n] = keyed(c.get("evaluation", {}).get("metrics", {}).get("rows", []))
+        if set(rows[n]) != LOCKED_KEYS:
+            problems[n].append("Rows differ from the locked T1 seed protocol")
     parents = {
         n: common.recorded_parent(c, options.get("parents", {}))
         for n, c in definitions.items()
@@ -305,7 +308,9 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
         source_cache[n] = (str(directory), nodes if parsed and files else None, files)
         return source_cache[n]
 
-    for e in accepted:
+    for e in experiments:
+        if not e["accepted"]:
+            continue
         n = e["number"]
         chain: list[int | str] = [n]
         while chain[-1] != 0:
@@ -321,7 +326,10 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
         if n and summary == "unknown" and method.is_file():
             summary = excerpt(method.read_text())
             source = str(method.relative_to(run)) if summary != "unknown" else "unknown"
-        paired = comparison(rows[n], rows.get(best["number"], {}) if best else {})
+        best_n = best["number"] if best else None
+        paired = comparison(
+            rows[n], rows.get(best_n, {}), valid=not problems[n] and not problems.get(best_n)
+        )
         distinguishable = None
         if paired["complete_pairing"] and paired.get("seed_sd") is not None:
             distinguishable = abs(paired["mean"]) <= paired["seed_sd"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import runpy
 import shutil
 import time
@@ -203,11 +204,11 @@ def test_invalid_prediction_is_diagnostic(tmp_path: Path, issue: str):
 @pytest.mark.integration
 @pytest.mark.parametrize("task_name", ["T2", "T3"])
 def test_parallel_scoring_equals_serial_row_for_row(tmp_path: Path, task_name: str):
+    if len(os.sched_getaffinity(0)) < 2:
+        pytest.skip("Parallel VEC scoring requires at least two schedulable CPUs")
     task, candidate = fixture_task(tmp_path, task_name)
     parameters = task.evaluator.parameters
-    # A second prediction in the first group exercises seed/prediction ordering,
-    # including grouping of nonadjacent cases for T2.
-    cases = [*parameters["cases"], {**parameters["cases"][0], "weight": 2.0}]
+    cases = parameters["cases"]
     results = []
     for workers in (1, 2):
         configured = dataclasses.replace(
@@ -227,6 +228,7 @@ def test_parallel_scoring_equals_serial_row_for_row(tmp_path: Path, task_name: s
         try:
             result = runner.evaluate(candidate)
             assert result.valid
+            assert result.metrics.pop("scoring_workers") == workers
             results.append(result)
         finally:
             runner.close()
@@ -247,6 +249,13 @@ def test_parallel_scoring_equals_serial_row_for_row(tmp_path: Path, task_name: s
     assert results[1].metrics["board_summary"] == summary(
         rows, {case["board"]: weights for case in cases}
     )
+
+
+def test_duplicate_board_cases_are_rejected():
+    evaluate = runpy.run_path(str(EXAMPLE / "score.py"))["evaluate"]
+    cases = [{"board": "T2:a"}, {"board": "T2:a"}]
+    with pytest.raises(ValueError, match="distinct board"):
+        evaluate({"parameters": {"cases": cases}})
 
 
 @pytest.mark.parametrize(

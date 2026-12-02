@@ -121,7 +121,17 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
       const refreshed = budget;
       if (used >= refreshed.max_calls) throw Error('Continuation exceeded allowance');
       call_id = 'flow_call_' + (++used); entry('research_model_call', {phase: 'start', call_id});
-    } else if (parallel) await pause(request.number === 2 ? 2500 : 100);
+    } else if (parallel && !request.repair) {
+      fs.writeFileSync('started', '');
+      const peer = request.number === 1
+        ? '/work/worker_reviewer2/started'
+        : '/work/worker_reviewer1/review.json';
+      const deadline = Date.now() + 30000;
+      while (!fs.existsSync(peer)) {
+        if (Date.now() >= deadline) throw Error('Waiting for ' + peer);
+        await pause(20);
+      }
+    }
     if (!fs.existsSync('worker_intervals.jsonl')) fs.writeFileSync('worker_intervals.jsonl', '');
     fs.appendFileSync('worker_intervals.jsonl', JSON.stringify({start, end: Date.now(), affinity,
       instance_id: config.instance_id, attempt: fs.readFileSync('worker_intervals.jsonl', 'utf8').trim().split('\n').filter(Boolean).length, number: request.number}) + '\n');

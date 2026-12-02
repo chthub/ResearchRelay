@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import anndata as ad
@@ -6,10 +7,24 @@ import pandas as pd
 import pytest
 from vec_tools.baseline import make_fixture
 
+from researchrelay import evidence
 from researchrelay.common import write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = ROOT / "data/public/2026-10-25-verified/index.json"
+
+
+@pytest.fixture
+def isolated_secret_scan(tmp_path, monkeypatch):
+    """Give credential scanners only test-owned input files and environment variables."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(evidence, "PI_AUTH_FILE", str(tmp_path / "pi-auth.json"))
+    for name in ("RELAY_DEEPSEEK_KEY_FILE", "RELAY_CLAUDE_KEY_FILE", "RELAY_GLM_TOKEN_FILE"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    for name in tuple(os.environ):
+        if any(term in name.upper() for term in ("TOKEN", "API_KEY", "SECRET")):
+            if name != "RELAY_GLM_TOKEN_FILE":
+                monkeypatch.delenv(name, raising=False)
 
 
 def pytest_addoption(parser):

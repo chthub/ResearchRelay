@@ -131,6 +131,29 @@ test("an interrupted GPU bar ends at the last observation", async () => {
   assert.match(mark, /partial/i);
 });
 
+test("the score panel only renders finite numeric targets", () => {
+  const ctx = vm.createContext({
+    document: {createElement: () => ({})},
+    GANTT_WIDTH: 1,
+    fmtScore: String,
+    ganttScale: () => ({frac: () => 0, now: 0, scale: {gaps: []}}),
+  });
+  vm.runInContext(fs.readFileSync(path.join(js, "ui/chart.js"), "utf8"), ctx);
+  const track = {clientWidth: 600, getBoundingClientRect: () => ({left: 20})};
+  const body = {
+    getBoundingClientRect: () => ({left: 0}),
+    querySelector: sel => sel === ".g-track" ? track : null,
+  };
+  const pane = {parentElement: body, style: {}, append() {}};
+  const summary = {result: {baseline: 40, target: {score: "unavailable"}}, experiments: []};
+  const timeline = {experiments: []};
+  ctx.renderScorePanel(pane, summary, timeline);
+  assert.doesNotMatch(pane.innerHTML, /unavailable|target /);
+  summary.result.target.score = 50;
+  ctx.renderScorePanel(pane, summary, timeline);
+  assert.match(pane.innerHTML, /target 50/);
+});
+
 test("a failed instance-list refresh leaves the previous tab data available", async () => {
   const {run, pending} = await page();
   run("A.tabData = {instances: [{id: 'worker'}]};");

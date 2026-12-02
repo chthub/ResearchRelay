@@ -193,6 +193,8 @@ def evaluate(request: dict) -> dict:
     cases = parameters["cases"]
     if not cases:
         raise ValueError("At least one explicit scoring case is required")
+    if len({case["board"] for case in cases}) != len(cases):
+        raise ValueError("Each scoring case must use a distinct board")
     panel_dir = Path(request["inputs"][parameters["panel_input"]])
     panels = json.loads((panel_dir / "index.json").read_text())
     sampling = parameters["sampling"]
@@ -337,6 +339,7 @@ def evaluate(request: dict) -> dict:
             "rows": rows,
             "board_summary": board_summary(rows, board_weights),
             "loaded_h5ad_files": loaded_count,
+            "scoring_workers": workers,
             "official_score": False,
         },
         "feedback": "Local VEC evaluation; no goal configured"

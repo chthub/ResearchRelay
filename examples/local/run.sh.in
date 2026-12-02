@@ -34,8 +34,6 @@ export PYTHONPATH="${LAUNCH_DIR}/source/src"
 export OMP_NUM_THREADS=@CPUS@
 export MKL_NUM_THREADS=@CPUS@
 export OPENBLAS_NUM_THREADS=@CPUS@
-export MPLCONFIGDIR="${TMPDIR:-/tmp}/mpl-${RELAY_RUN_ID:-startup}"
-mkdir -p "${MPLCONFIGDIR}"
 stamp() { printf '[%s] [@JOB_NAME@] %s\n' "$(date -Is)" "$*" >&2; }
 stamp "status=started host=$(hostname)"
 exec "${PYTHON_BIN}" -B "${LAUNCH_DIR}/launch.py" "$@"

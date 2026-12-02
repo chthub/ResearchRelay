@@ -7,9 +7,9 @@ scheduler, copy the directory and adapt it.
 
 | File | Purpose |
 |---|---|
-| `template.json` | script template and package script name, deployment defaults (account, partition, time, memory), required fields, pre-seal checks (`bash -n`, offline `--startup-check`) and the submit command |
+| `template.json` | script template and package script name, deployment defaults (time, memory), required fields, pre-seal checks (`bash -n`, offline `--startup-check`) and the submit command |
 | `slurm.sbatch.in` | sbatch template; `@FIELD@` / `@FIELD_Q@` are replaced from the deployment settings |
-| `launch.py` | launcher copied into every frozen package; a real start requires `SLURM_JOB_ID`, `--startup-check` is offline |
+| `launch.py` | launcher copied into every frozen package; shared with the local template and supports local run IDs; the Slurm shell wrapper requires `SLURM_JOB_ID` for a real run. `--startup-check` is offline. |
 | `providers.json` | deployment-side provider defaults: model descriptor files and pre-launch commands (for example a local GLM tunnel check) |
 | `glm-models.json` | model descriptor for a local GLM endpoint (`apiKey` names an environment variable that is never set; the host relay supplies the token) |
 | `gpu_smoke.py` | with explicit approval, submit one short GPU job to check CUDA inside the worker job sandbox |
