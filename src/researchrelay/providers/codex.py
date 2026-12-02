@@ -49,12 +49,28 @@ def default_auth_file() -> str:
 
 def _access_entry(path: Path) -> dict:
     """Read host-only access credentials, without returning a refresh token."""
-    if path.stat().st_mode & 0o077:
-        raise RelayError("Codex auth file permissions are too broad")
-    entry = load_json(path).get(NAME, {})
-    if entry.get("type") != "oauth" or not entry.get("access") or not entry.get("accountId"):
-        raise RelayError("No openai-codex OAuth login in the auth file")
-    return {key: entry[key] for key in ("type", "access", "accountId", "expires")}
+    # Pi truncates and rewrites this file under its own lock; a read can see a partial write.
+    retries = 4
+    while True:
+        if path.stat().st_mode & 0o077:
+            raise RelayError("Codex auth file permissions are too broad")
+        try:
+            auth = load_json(path)
+            entry = auth.get(NAME) if isinstance(auth, dict) else None
+            if (
+                not isinstance(entry, dict)
+                or entry.get("type") != "oauth"
+                or not entry.get("access")
+                or not entry.get("accountId")
+                or "expires" not in entry
+            ):
+                raise RelayError("No openai-codex OAuth login in the auth file")
+            return {key: entry[key] for key in ("type", "access", "accountId", "expires")}
+        except (json.JSONDecodeError, RelayError):
+            if not retries:
+                raise
+        retries -= 1
+        time.sleep(0.25)
 
 
 def codex_auth(valid_for_seconds: int, auth_file: str | None = None) -> dict:
