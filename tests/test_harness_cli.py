@@ -2,11 +2,13 @@
 
 import json
 import signal
+import sys
 from pathlib import Path
 
 import pytest
 from test_harness_engine import FakeEvaluator, ScriptedAgents
 
+from researchrelay import cli as public_cli
 from researchrelay.common import RelayError
 from researchrelay.harness import cli
 from researchrelay.providers import claude
@@ -50,6 +52,39 @@ def test_check_requires_only_task_io_and_evaluator():
         "model_calls": 0,
         "scorer_calls": 0,
     }
+
+
+@pytest.mark.parametrize("command", ["check", "prepare", "run"])
+@pytest.mark.parametrize("role_override", [False, True])
+@pytest.mark.parametrize("entrypoint", [public_cli, cli], ids=["researchrelay", "harness"])
+def test_cli_reports_missing_model_descriptor(
+    runtime, monkeypatch, capsys, command, role_override, entrypoint
+):
+    config = json.loads(runtime.read_text())
+    missing = runtime.parent / "missing-models.json"
+    if role_override:
+        config["roles"] = {"worker": {"models": missing.name}}
+    else:
+        config["snapshot"] = missing.name
+    runtime.write_text(json.dumps(config))
+    argv = ["researchrelay", "harness"] if entrypoint is public_cli else ["harness"]
+    argv += [command, "--task", str(EXAMPLE), "--runtime", str(runtime)]
+    if command == "run":
+        argv += ["--out", str(runtime.parent / "run")]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert entrypoint.main() == 2
+    assert capsys.readouterr().err == f"ERROR: FileNotFoundError: {str(missing)!r}\n"
+
+
+@pytest.mark.parametrize("error_class", [FileNotFoundError, NotADirectoryError, PermissionError])
+def test_cli_reports_only_path_from_path_error(monkeypatch, capsys, error_class):
+    def fail(_args):
+        raise error_class(1, "do not print this message", "descriptor.json")
+
+    monkeypatch.setattr(sys, "argv", ["researchrelay", "doctor"])
+    monkeypatch.setattr(public_cli, "dispatch", fail)
+    assert public_cli.main() == 2
+    assert capsys.readouterr().err == f"ERROR: {error_class.__name__}: 'descriptor.json'\n"
 
 
 def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(runtime):

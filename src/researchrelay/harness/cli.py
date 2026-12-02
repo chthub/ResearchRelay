@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .. import providers
+from ..cli import operation_error
 from ..common import RelayError
 from .engine import Harness, Limits
 from .gpu_config import TOOLS as GPU_TOOLS
@@ -87,7 +88,11 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
         for key in ("snapshot", "models", "auth_file"):
             if isinstance(role.get(key), str):
                 value = Path(role[key]).expanduser()
-                role[key] = str((value if value.is_absolute() else path.parent / value).resolve())
+                role[key] = str(
+                    (value if value.is_absolute() else path.parent / value).resolve(
+                        strict=key != "auth_file"
+                    )
+                )
     if "auth_file" in config:
         value = Path(config["auth_file"]).expanduser()
         config["auth_file"] = str((value if value.is_absolute() else path.parent / value).resolve())
@@ -347,5 +352,5 @@ def main() -> int:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
     except (OSError, ValueError, TypeError) as error:
-        print(f"ERROR: {type(error).__name__}; operation stopped", file=sys.stderr)
+        print(operation_error(error, stop_message="operation stopped"), file=sys.stderr)
         return 2

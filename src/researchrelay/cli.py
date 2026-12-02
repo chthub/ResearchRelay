@@ -53,6 +53,16 @@ def dispatch(args):
             raise RelayError("Unsupported command")
 
 
+def operation_error(error: Exception, *, stop_message: str) -> str:
+    # Do not print exception text: it can include URLs, tokens or authenticated payloads.
+    name = type(error).__name__
+    if isinstance(error, (FileNotFoundError, NotADirectoryError, PermissionError)) and (
+        error.filename is not None
+    ):
+        return f"ERROR: {name}: {error.filename!r}"
+    return f"ERROR: {name}; {stop_message}"
+
+
 def main() -> int:
     try:
         args = parser().parse_args()
@@ -73,8 +83,9 @@ def main() -> int:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        # Do not print exception text: it can include URLs, tokens or authenticated payloads.
-        print(f"ERROR: {type(error).__name__}; operation stopped without retry", file=sys.stderr)
+        print(
+            operation_error(error, stop_message="operation stopped without retry"), file=sys.stderr
+        )
         return 2
 
 
