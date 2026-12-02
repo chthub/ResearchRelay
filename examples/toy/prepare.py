@@ -25,7 +25,6 @@ import shutil
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
 POINTS = 200
 CACHE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
@@ -55,7 +54,7 @@ def prepare(output: Path, seed: int = 0) -> Path:
     shutil.copytree(HERE / "evaluator", output / "evaluator", ignore=CACHE)
     task = json.loads((HERE / "task.json").read_text())
     task["role_instructions"] = {
-        role: (HERE / "role-instructions" / f"{role}.md").read_text() for role in ROLES
+        path.stem: path.read_text() for path in sorted((HERE / "role-instructions").glob("*.md"))
     }
     path = output / "task.json"
     path.write_text(json.dumps(task, indent=2) + "\n")

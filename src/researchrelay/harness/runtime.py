@@ -11,10 +11,8 @@ from ..common import RelayError
 from .engine import Limits
 from .gpu_config import TOOLS as GPU_TOOLS
 from .gpu_config import gpu_plan, validate_gpu
-from .pi_launch import descriptor_model, role_config, skill_mounts
-from .task import Task, read_json
-
-ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
+from .pi_launch import DEFAULT_TOOLS, descriptor_model, role_config, skill_mounts
+from .task import RESPONSE_FIELDS, Task, read_json
 
 
 def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, Limits]:
@@ -32,7 +30,7 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
     if not isinstance(roles, dict):
         raise RelayError(f"{path}: roles must be an object")
     for name, override in roles.items():
-        if name not in ROLES:
+        if name not in RESPONSE_FIELDS:
             raise RelayError(f"{path}: unknown role roles.{name}")
         if not isinstance(override, dict):
             raise RelayError(f"{path}: roles.{name} must be an object")
@@ -130,7 +128,7 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
     if "gpu" in config:
         config["gpu"] = validate_gpu(config["gpu"], path.parent)
     descriptors: dict[str, dict] = {}
-    for role in ROLES:
+    for role in RESPONSE_FIELDS:
         effective = role_config(config, role)
         provider = providers.harness_provider(role, effective)
         override = roles.get(role, {})
@@ -189,9 +187,9 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
     for name, source in task.evaluator.delivery_inputs.items():
         rows.append(f"| Final generation only | {source} → /inputs/data/{name} |")
     rows.append(f"| Scorer code only | {task.evaluator.directory} → /inputs/evaluator |")
-    for role in ROLES:
+    for role in RESPONSE_FIELDS:
         model = role_config(config, role)
-        tool_names = model.get("default_tools", ["read", "write", "edit", "bash"])
+        tool_names = model.get("default_tools", DEFAULT_TOOLS)
         if role == "worker" and "gpu" in config:
             tool_names = [*tool_names, *GPU_TOOLS]
         tools = ", ".join(tool_names)

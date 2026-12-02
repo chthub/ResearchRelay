@@ -5,12 +5,13 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from .. import providers
 from ..agentbox import PROXY_URL, RestrictedMount
 from ..common import RelayError, load_json, write_json
-from ..providers import codex
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT = PACKAGE_ROOT.parents[1]
+DEFAULT_TOOLS = ("read", "write", "edit", "bash")
 BUILTIN_EXTENSIONS = {"codemode", "tool_search"}
 # The assembled task goes into Pi's system prompt from this read-only file.
 TASK_IN_SANDBOX = "/task.md"
@@ -22,7 +23,7 @@ def role_config(config: dict, role: str | None) -> dict:
 
 
 def descriptor_model(descriptor: dict, config: dict) -> dict:
-    """Get the selected model's metadata, including Pi's Codex built-ins and overrides."""
+    """Get the selected model's metadata, including provider built-ins and overrides."""
     provider_name, model_id = config["provider"], config["model"]
     provider = descriptor["providers"][provider_name]
     entries = provider.get("models", [])
@@ -32,8 +33,10 @@ def descriptor_model(descriptor: dict, config: dict) -> dict:
     ):
         raise ValueError("Invalid models list")
     matches = [entry for entry in entries if entry["id"] == model_id]
-    if not matches and provider_name == codex.NAME:
-        matches = [codex.builtin_model(Path(config["node_modules"]), model_id)]
+    if not matches and (plugin := providers.find(provider_name)) is not None:
+        builtin = plugin.builtin_model(Path(config["node_modules"]), model_id)
+        if builtin is not None:
+            matches = [builtin]
     if not matches:
         raise KeyError(model_id)
     if len(matches) != 1:

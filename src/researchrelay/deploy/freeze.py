@@ -26,7 +26,14 @@ from pathlib import Path
 from ..common import RelayError
 from ..harness.pi_launch import descriptor_model, role_config
 from ..harness.runtime import run_plan, runtime_config
-from ..harness.task import INPUT_NAME, Task, check_evaluator_inputs, read_json, write_json
+from ..harness.task import (
+    INPUT_NAME,
+    RESPONSE_FIELDS,
+    Task,
+    check_evaluator_inputs,
+    read_json,
+    write_json,
+)
 
 
 def add_command(commands: argparse._SubParsersAction) -> None:
@@ -241,7 +248,7 @@ def snapshots(config: dict, base: Path, out: Path) -> None:
 
 def model_windows(config: dict) -> dict:
     result = {}
-    for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer"):
+    for role in RESPONSE_FIELDS:
         model = role_config(config, role)
         raw = model.get("snapshot")
         if not isinstance(raw, (str, dict)):

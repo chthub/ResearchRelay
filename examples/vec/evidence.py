@@ -25,8 +25,8 @@ from researchrelay.evidence import (
     check_secrets,
     known_secrets,
 )
+from researchrelay.harness.task import RESPONSE_FIELDS, read_json
 
-ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
 TEXT_SUFFIXES = {".py", ".md", ".json", ".txt", ".toml", ".yaml", ".yml", ".sh"}
 DATA_SUFFIXES = {".h5ad", ".h5", ".hdf5", ".npz", ".npy", ".parquet", ".csv", ".tsv"}
 SKIP_PARTS = {".git", "__pycache__", "node_modules", ".venv"}
@@ -100,8 +100,8 @@ def records(path: Path):
 class Sanitizer:
     """Use the shared Redactor; retain categories/counts only, never original values."""
 
-    def __init__(self, corpus: list[bytes]):
-        self.known = known_secrets(SECRET_FILES)
+    def __init__(self, corpus: list[bytes], config: dict | None = None):
+        self.known = known_secrets(SECRET_FILES, config=config)
         self.redactor = Redactor([("KNOWN_SECRET", value) for value in self.known])
         identities = {getpass.getuser().encode(), Path.home().name.encode()}
         identities.update(
@@ -308,7 +308,7 @@ def collect(run: Path, launch: Path) -> tuple[dict, list[tuple[Path, str, str]],
     runtime = json.loads((launch / "runtime.template.json").read_bytes())
     roles = {}
     common = (launch / "source/config/harness-roles/common.md").read_text()
-    for role in ROLES:
+    for role in RESPONSE_FIELDS:
         config = {**runtime, **runtime.get("roles", {}).get(role, {})}
         roles[role] = {
             "model_config": {key: config[key] for key in ("provider", "model", "thinking")},
@@ -420,7 +420,9 @@ def package(run: Path, launch: Path) -> dict:
     # unit tests. All frozen file contents still receive path/credential redaction.
     corpus = [prompt_raw]
     corpus.extend(path.read_bytes() for path, _, _ in trajectories)
-    sanitizer = Sanitizer(corpus)
+    runtime = run / "runtime-config.json"
+    config = read_json(runtime) if runtime.is_file() else None
+    sanitizer = Sanitizer(corpus, config=config)
 
     def clean(data: bytes, where: str) -> bytes:
         result = sanitizer.apply(data, where)
@@ -557,7 +559,7 @@ def package(run: Path, launch: Path) -> dict:
     for name, data in artifacts.items():
         with (target / name).open("xb") as writer:
             writer.write(data)
-        check_secrets(target / name, SECRET_FILES)
+        check_secrets(target / name, SECRET_FILES, config=config)
     return manifest
 
 

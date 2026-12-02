@@ -51,7 +51,7 @@ def snapshot(catalog: Path, output: Path, model_id: str = MODEL) -> dict:
 class DeepSeekProvider(Provider):
     name = NAME
 
-    def secret_files(self) -> Mapping[str, str]:
+    def secret_files(self, config: dict | None = None) -> Mapping[str, str]:
         return {key_file(): "DEEPSEEK_API_KEY"}
 
     def acquire(

@@ -11,7 +11,8 @@ from test_harness_engine import FakeEvaluator, ScriptedAgents
 from researchrelay import cli as public_cli
 from researchrelay.common import RelayError
 from researchrelay.harness import cli
-from researchrelay.harness.runtime import ROLES, runtime_config
+from researchrelay.harness.runtime import runtime_config
+from researchrelay.harness.task import RESPONSE_FIELDS
 from researchrelay.providers import claude
 
 EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
@@ -202,7 +203,7 @@ def test_prepare_reports_models_roles_mounts_and_baseline_without_credentials(ru
     args = cli.parser().parse_args(["prepare", "--task", str(EXAMPLE), "--runtime", str(runtime)])
     plan = cli.dispatch(args)["plan"]
     assert "example-model" in plan and "high" in plan
-    assert all(role in plan for role in ROLES)
+    assert all(role in plan for role in RESPONSE_FIELDS)
     assert "Evaluator only" in plan and "Scorer code only" in plan
     assert "Baseline | none" in plan
     assert "10 provider calls" in plan

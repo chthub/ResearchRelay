@@ -2,14 +2,14 @@ import os
 
 import pytest
 
-from researchrelay import evidence
+from researchrelay.providers import codex
 
 
 @pytest.fixture
 def isolated_secret_scan(tmp_path, monkeypatch):
     """Give credential scanners only test-owned input files and environment variables."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(evidence, "PI_AUTH_FILE", str(tmp_path / "pi-auth.json"))
+    monkeypatch.setenv(codex.AUTH_FILE_ENV, str(tmp_path / "pi-auth.json"))
     for name in ("RELAY_DEEPSEEK_KEY_FILE", "RELAY_CLAUDE_KEY_FILE", "RELAY_GLM_TOKEN_FILE"):
         monkeypatch.setenv(name, str(tmp_path / name))
     for name in tuple(os.environ):

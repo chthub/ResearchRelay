@@ -25,9 +25,8 @@ from researchrelay.deploy.freeze import (
     snapshots,
 )
 from researchrelay.harness.runtime import run_plan, runtime_config
-from researchrelay.harness.task import Task, read_json, write_json
+from researchrelay.harness.task import RESPONSE_FIELDS, Task, read_json, write_json
 
-ROLES = ("planner", "worker", "experiment_reviewer", "finish_reviewer")
 REPO = Path(__file__).resolve().parents[2]
 SLURM = REPO / "src/researchrelay/deploy/slurm"
 
@@ -142,7 +141,7 @@ def default_runtime(root: Path) -> dict:
         "network": "logged_proxy",
         "web_search_config": "~/.pi/agent/web-search.json",
         "lsp_dir": "~/.pi/agent/lsp",
-        "roles": {role: {"thinking": "high"} for role in ROLES},
+        "roles": {role: {"thinking": "high"} for role in RESPONSE_FIELDS},
         "compaction": {"enabled": True, "reserveTokens": 50000, "keepRecentTokens": 20000},
     }
 
@@ -215,7 +214,7 @@ def prepare_smoke(args: argparse.Namespace) -> dict:
         compaction={"enabled": True, "reserveTokens": 50000, "keepRecentTokens": 20000},
     )
     config.pop("auth_file", None)
-    for role in config.setdefault("roles", {role: {} for role in ROLES}).values():
+    for role in config.setdefault("roles", {role: {} for role in RESPONSE_FIELDS}).values():
         for key in (
             "provider",
             "model",

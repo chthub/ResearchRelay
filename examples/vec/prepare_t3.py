@@ -9,6 +9,8 @@ from pathlib import Path
 
 from vec_tools.paths import add_root
 
+from researchrelay.harness.task import RESPONSE_FIELDS
+
 DEFAULT_BASELINE_SOURCE = Path(
     "vec-agent/outputs/baselines/t3-discrete-wt-budget-censor-8596580-rewritten/source"
 )
@@ -105,7 +107,7 @@ def prepare(
         "role_instructions": {
             role: (guidance / f"{role}.md").read_text()
             + ("\n" + (guidance / f"t3-{role}.md").read_text() if research else "")
-            for role in ("planner", "worker", "experiment_reviewer", "finish_reviewer")
+            for role in RESPONSE_FIELDS
         },
         "inputs": {
             "panels": str(t3 / "panel"),

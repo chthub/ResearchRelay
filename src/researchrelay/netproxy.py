@@ -7,7 +7,6 @@ HTTPS is logged by host and port, plain HTTP by URL without user info or query.
 from __future__ import annotations
 
 import ipaddress
-import json
 import selectors
 import socket
 import socketserver
@@ -16,19 +15,12 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .common import utc_now
+from .common import record_network, utc_now
 from .host_timeouts import NETWORK_CONNECT_SECONDS
 
 HEADER_LIMIT = 64 * 1024
 CONNECT_TIMEOUT = NETWORK_CONNECT_SECONDS
 HOP_HEADERS = {b"connection", b"keep-alive", b"proxy-connection", b"proxy-authorization"}
-_LOG_LOCK = threading.Lock()
-
-
-def record_network(log_path: Path, entry: dict) -> None:
-    """Append a network record; model relays share the role's proxy log."""
-    with _LOG_LOCK, log_path.open("a") as handle:
-        handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
 class Blocked(Exception):

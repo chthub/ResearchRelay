@@ -8,7 +8,6 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 
-from ..agentbox import MODEL_PORT
 from ..common import RelayError, load_json, write_json
 from ..modelrelay import ModelRelay, route_model
 from .base import MODEL_FIELDS, Provider, ProviderResources, secret_line
@@ -16,8 +15,9 @@ from .base import MODEL_FIELDS, Provider, ProviderResources, secret_line
 NAME = "glm-local"
 MODEL = "glm-5.3-flash-local"
 BASE_PATH = "/v1"
-URL = f"http://127.0.0.1:{MODEL_PORT}{BASE_PATH}"
-TARGET = ("127.0.0.1", MODEL_PORT)
+GATEWAY_PORT = 18080
+URL = f"http://127.0.0.1:{GATEWAY_PORT}{BASE_PATH}"
+TARGET = ("127.0.0.1", GATEWAY_PORT)
 COMPLETIONS_PATH = f"{BASE_PATH}/chat/completions"
 PLACEHOLDER_KEY = "model-relay-placeholder"
 # Descriptors name this variable, as freeze requires; it is never set. The role copy gets
@@ -71,7 +71,7 @@ def snapshot(profile: Path, output: Path) -> dict:
 class GlmProvider(Provider):
     name = NAME
 
-    def secret_files(self) -> Mapping[str, str]:
+    def secret_files(self, config: dict | None = None) -> Mapping[str, str]:
         files = {DEFAULT_TOKEN_FILE: "GLM_GATEWAY_TOKEN"}
         if os.environ.get(TOKEN_FILE_ENV):
             files[os.environ[TOKEN_FILE_ENV]] = "GLM_GATEWAY_TOKEN"

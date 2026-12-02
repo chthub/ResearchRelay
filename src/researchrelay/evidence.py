@@ -1,7 +1,7 @@
 """Secret scanning and redaction for archived run files; never upload or invoke models.
 
 Known secret values come from the environment, the registered providers' credential files,
-caller-named extra files and Pi OAuth logins. Pattern checks catch common token shapes.
+and caller-named extra files. Pattern checks catch common token shapes.
 Task bundles build their own evidence packages on top of these functions.
 """
 
@@ -17,7 +17,7 @@ from itertools import chain
 from pathlib import Path
 
 from . import providers
-from .common import RelayError, load_json, sha256
+from .common import RelayError, sha256
 
 PATTERNS = [
     re.compile(rb"sk-[A-Za-z0-9_-]{24,}"),
@@ -29,45 +29,52 @@ PATTERNS = [
 OPAQUE_FIELDS = re.compile(rb'"(thinkingSignature)"\s*:\s*"(?:[^"\\]|\\.)*"')
 # Pi streaming updates only repeat each message while it streams; archives drop them.
 DROPPED_EVENTS = {"message_update"}
-PI_AUTH_FILE = "~/.pi/agent/auth.json"
 
 
-def secret_files(extra_files: Mapping[str, str] | None = None) -> dict[str, str]:
+def secret_files(
+    extra_files: Mapping[str, str] | None = None, *, config: dict | None = None
+) -> dict[str, str]:
     """Credential files (path -> label): registered providers' plus the caller's extras."""
-    return {**providers.secret_files(), **(extra_files or {})}
+    return {**providers.secret_files(config), **(extra_files or {})}
 
 
-def named_secrets(extra_files: Mapping[str, str] | None = None) -> list[tuple[str, bytes]]:
+def named_secrets(
+    extra_files: Mapping[str, str] | None = None, *, config: dict | None = None
+) -> list[tuple[str, bytes]]:
     """(label, value) of secrets in the environment and the known secret files."""
     found = [
         (name, value.encode())
         for name, value in os.environ.items()
         if any(term in name.upper() for term in ("TOKEN", "API_KEY", "SECRET")) and len(value) >= 12
     ]
-    for name, label in secret_files(extra_files).items():
-        path = Path(name).expanduser()
+    for name, label in secret_files(extra_files, config=config).items():
         try:
-            value = path.read_text().strip()
-        except OSError:
+            value = Path(name).expanduser().read_text().strip()
+        except (OSError, UnicodeError):
             continue
-        if len(value) >= 12:
-            found.append((label, value.encode()))
-    # Scan for host Pi OAuth credentials, including in evidence from older runs.
-    try:
-        logins = load_json(Path(PI_AUTH_FILE).expanduser())
-    except (OSError, ValueError):
-        logins = {}
-    for provider, entry in logins.items():
-        for field in ("access", "refresh"):
-            value = entry.get(field) if isinstance(entry, dict) else None
-            if isinstance(value, str) and len(value) >= 12:
-                label = f"PI_OAUTH_{provider.upper().replace('-', '_')}_{field.upper()}"
+        if label != "PI_OAUTH":
+            if len(value) >= 12:
                 found.append((label, value.encode()))
+            continue
+        try:
+            logins = json.loads(value)
+        except ValueError:
+            continue
+        if not isinstance(logins, dict):
+            continue
+        for provider, entry in logins.items():
+            for field in ("access", "refresh"):
+                token = entry.get(field) if isinstance(entry, dict) else None
+                if isinstance(token, str) and len(token) >= 12:
+                    prefix = provider.upper().replace("-", "_")
+                    found.append((f"{label}_{prefix}_{field.upper()}", token.encode()))
     return found
 
 
-def known_secrets(extra_files: Mapping[str, str] | None = None) -> list[bytes]:
-    return [value for _, value in named_secrets(extra_files)]
+def known_secrets(
+    extra_files: Mapping[str, str] | None = None, *, config: dict | None = None
+) -> list[bytes]:
+    return [value for _, value in named_secrets(extra_files, config=config)]
 
 
 class Redactor:
@@ -86,8 +93,10 @@ class Redactor:
         return data
 
 
-def check_secrets(path: Path, extra_files: Mapping[str, str] | None = None) -> None:
-    known = known_secrets(extra_files)
+def check_secrets(
+    path: Path, extra_files: Mapping[str, str] | None = None, *, config: dict | None = None
+) -> None:
+    known = known_secrets(extra_files, config=config)
 
     def scan(handle) -> None:
         # Whole lines per chunk: secrets and patterns never span a newline, and an opaque field

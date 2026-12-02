@@ -33,6 +33,7 @@ from .events import emit
 from .gpu import GPUJobs
 from .gpu_config import TOOLS as GPU_TOOLS
 from .pi_launch import (
+    DEFAULT_TOOLS,
     PACKAGE_ROOT,
     descriptor_model,
     install_pi_home_extras,
@@ -398,7 +399,7 @@ class PiAgents:
         value = {
             "thinking": "high",
             "network": "logged_proxy",
-            "default_tools": ["read", "write", "edit", "bash"],
+            "default_tools": list(DEFAULT_TOOLS),
             "extensions": [],
             "skills": [],
             "web_search_config": None,

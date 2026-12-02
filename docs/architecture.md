@@ -272,7 +272,7 @@ installation and global configuration untouched.
   owns one PID namespace and its shutdown, and records the exit status and reason when its
   process tree is gone. `agents/<role-folder>/host/paths.json` records the latest launch's
   sandbox mounts and CPU set.
-- **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`): a role sandbox has no route of
+- **Network** (`netproxy.py`, `modelrelay.py`, `netfwd.py`; shared log writer in `common.py`): a role sandbox has no route of
   its own. A host-side model relay on a Unix socket forwards requests to fixed endpoints:
   HTTPS for Codex, DeepSeek and Anthropic, and HTTP on host loopback for local GLM. Tools
   reach public hosts through a separate proxy when `network: "logged_proxy"` (the default)
@@ -419,8 +419,9 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   diffs and static evidence of attempted reviewer invocations. A command match does not
   establish successful execution.
 - **Evidence export** (`evidence.py`, `examples/vec/evidence.py`): secret scanning and redaction
-  for archived files. Known secrets come from the environment, provider credential files and
-  Pi logins, plus token-shaped patterns. The VEC packager additionally replaces home
+  for archived files. Known secrets come from the environment and credential files supplied
+  by registered providers, including configured Codex accounts. The scanner also checks token
+  shapes. The VEC packager additionally replaces home
   directories, user and project names, emails and team IDs. It rescans the finished package
   and refuses to finish while any hit remains.
 

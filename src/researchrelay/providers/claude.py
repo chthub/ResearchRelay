@@ -74,7 +74,7 @@ class ClaudeProvider(Provider):
                 f"supported levels: {', '.join(supported)}"
             )
 
-    def secret_files(self) -> Mapping[str, str]:
+    def secret_files(self, config: dict | None = None) -> Mapping[str, str]:
         return {key_file(): "ANTHROPIC_API_KEY"}
 
     def acquire(
