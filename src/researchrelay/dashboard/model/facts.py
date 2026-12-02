@@ -210,18 +210,16 @@ def session_header(path: Path) -> dict:
 
 
 def session_files(run, inst: str) -> list[Path]:
-    """Include persistent planner and result-review conversations in workspaces."""
+    """Read the native conversations for this role instance."""
     base = role_directory(run, inst)
     root = base.parent.parent
+    current = (base / "host/request.jsonl").is_file()
+    role = read_json(base / "host/role.json").get("role") if current else None
+    if role in {"worker", "experiment_reviewer"}:
+        return sorted((root / "sessions" / base.name).glob("*.jsonl"), key=stamp)
     files = list((base / "pi-home" / "sessions").glob("*.jsonl"))
-    if (base / "host/request.jsonl").is_file():
-        role = read_json(base / "host/role.json").get("role")
-        if role == "worker":
-            files = [p for p in files if p.name == "worker.jsonl"]
-        else:
-            identity = "reviewer" if role == "experiment_reviewer" else role
-            files = [p for p in files if session_header(p).get("id") == identity]
-        return sorted(files, key=stamp)
+    if current:
+        return sorted((p for p in files if session_header(p).get("id") == role), key=stamp)
     if not files and base.name.startswith("planner_"):
         files = list((base / "work" / ".planner-session").glob("*.jsonl"))
     request = role_request(base)

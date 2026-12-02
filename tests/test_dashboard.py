@@ -491,6 +491,44 @@ def test_quiet_live_run_still_gets_fresh_answers(server, monkeypatch):
     assert (runs / "live-2/result.json").exists() is False
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_experiment_sessions_use_per_role_directories(server, shared):
+    base, runs = server
+    run = runs / "done-1"
+    names = {"worker": "worker.jsonl", "reviewer": "2026-11-05T00-00-00-000Z_reviewer.jsonl"}
+    for name, filename in names.items():
+        folder = f"worker_reviewer1-{name}"
+        role = name if name == "worker" else "experiment_reviewer"
+        agent = run / "agents" / folder
+        (agent / "host").mkdir(parents=True)
+        (agent / "host/role.json").write_text(json.dumps({"role": role}))
+        (agent / "host/request.jsonl").write_text(json.dumps({"number": 1}) + "\n")
+        directory = run / "sessions" / ("worker_reviewer1" if shared else folder)
+        directory.mkdir(parents=True, exist_ok=True)
+        (agent / "pi-home").mkdir()
+        (agent / "pi-home/sessions").symlink_to(directory, target_is_directory=True)
+        records = [
+            {"type": "session", "id": name},
+            {"type": "message", "message": {"role": "user", "content": f"hello {name}"}},
+        ]
+        (directory / filename).write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    status, _, body = fetch(f"{base}/api/run/instances?run=done-1")
+    assert status == 200
+    assert {(r["id"], r["role"], r["experiment"]) for r in json.loads(body)["instances"]} == {
+        ("worker_reviewer1-reviewer", "experiment_reviewer", 1),
+        ("worker_reviewer1-worker", "worker", 1),
+    }
+    for name, filename in names.items():
+        status, _, body = fetch(f"{base}/api/session?run=done-1&inst=worker_reviewer1-{name}")
+        assert status == 200
+        session = json.loads(body)
+        assert session["files"] == ([] if shared else [filename])
+        assert [e["text"] for e in session["entries"] if e["k"] == "user"] == (
+            [] if shared else [f"hello {name}"]
+        )
+
+
 def test_continuation_http_keeps_root_segment_logs_separate(server, continuation_chain):
     base, _ = server
     registry, _ = continuation_chain
