@@ -30,37 +30,12 @@ def summary(values: list[float]) -> dict:
 
 
 def native_entries(run: Path, cache: dict):
-    """Read shared native files once, attributing entries to their owner, not reader."""
-    sources = {}
-    for agent in sorted((run / "agents").glob("*")):
-        config = mechanical.read(agent / "host/role.json")
-        req = mechanical.request(agent)
-        for path in sorted((agent / "pi-home/sessions").glob("*.jsonl")):
-            role = mechanical.native_role(path, {}, config.get("role", "unknown"))
-            if role != config.get("role"):
-                continue
-            sources.setdefault(
-                path.resolve(),
-                {
-                    "role": role,
-                    "instance": agent.name,
-                    "experiment": req.get("number"),
-                    "provider": config.get("provider"),
-                },
-            )
-    for path in sorted((run / "sessions").glob("**/*.jsonl")):
-        match = re.search(r"worker_reviewer(\d+)", path.parent.name)
-        sources.setdefault(
-            path.resolve(),
-            {
-                "role": mechanical.native_role(path, {}, "unknown"),
-                "instance": path.parent.name,
-                "experiment": int(match[1]) if match else None,
-            },
-        )
+    """Read native entries from the owning role directory, deduplicating copied history."""
     seen = set()
-    for path, meta in sources.items():
-        identity, cwd, provider = str(path), None, meta.get("provider")
+    for path, role, experiment in mechanical.session_files(run):
+        instance = path.parent.name
+        config = mechanical.read(run / "agents" / instance / "host/role.json")
+        identity, cwd, provider = str(path), None, config.get("provider")
         for line, entry in mechanical.records(path, cache):
             if entry.get("type") == "session":
                 identity = (entry.get("id"), entry.get("timestamp"), entry.get("cwd"))
@@ -73,8 +48,9 @@ def native_entries(run: Path, cache: dict):
             seen.add(key)
             yield (
                 {
-                    **meta,
-                    "role": mechanical.native_role(path, entry, meta["role"]),
+                    "role": role,
+                    "instance": instance,
+                    "experiment": experiment,
                     "provider": provider,
                     "cwd": cwd,
                     "file": str(path),
@@ -149,10 +125,9 @@ def native_requests(run: Path, cache: dict) -> dict:
 
 
 def tool_calls(run: Path, cache: dict | None = None) -> list[dict]:
-    """RPC tools include codemode children; native tools are a legacy fallback."""
+    """Read RPC tool invocations, including codemode children."""
     cache = cache if cache is not None else {}
     calls = []
-    rpc_owners = set()
     for agent in sorted((run / "agents").glob("*")):
         role = mechanical.read(agent / "host/role.json").get("role", "unknown")
         req = mechanical.request(agent)
@@ -177,30 +152,12 @@ def tool_calls(run: Path, cache: dict | None = None) -> list[dict]:
                 }
                 starts[key] = item
                 calls.append(item)
-                rpc_owners.add((role, req.get("number")))
             if event.get("type") == "tool_execution_end" and key in starts:
                 starts[key].update(
                     duration_seconds=(event["durationMs"] / 1000)
                     if event.get("durationMs") is not None
                     else None,
                     is_error=bool(event.get("isError")),
-                )
-    for meta, entry in native_entries(run, cache):
-        if (meta["role"], meta["experiment"]) in rpc_owners:
-            continue
-        message = entry.get("message", {})
-        if message.get("role") != "assistant":
-            continue
-        content = message.get("content", [])
-        for block in content if isinstance(content, list) else []:
-            if block.get("type") == "toolCall":
-                calls.append(
-                    {
-                        **meta,
-                        "tool": block.get("name", "unknown"),
-                        "arguments": block.get("arguments", {}),
-                        "duration_seconds": None,
-                    }
                 )
     return calls
 

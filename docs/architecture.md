@@ -305,7 +305,8 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   equivalent list prices, which subscription accounts do not actually pay.
 - <a id="offline-audit"></a>**Offline audit** (`harness/audit.py`, `harness/plugins/generic.py`):
   `python -m researchrelay.harness audit --run RUN [--plugin FILE ...]` writes a new
-  timestamped report directory and never runs candidates, scorers or models. The generic
+  timestamped report directory and never runs candidates, scorers or models. It reads
+  current-format run evidence and leaves missing measurements unavailable. The generic
   plugin reports per-experiment scores and repairs, stage timings and concurrency, model
   latency, provider-error classes, tool usage, writes outside a role's workspace and
   continuation accounting. Task plugins add domain statistics; `examples/vec/vec_audit.py`

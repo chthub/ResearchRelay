@@ -13,7 +13,7 @@ NOTE = (
     "(including tiers), not subscription-account billing; local GLM snapshot prices are 0. "
     "Cache hit rate = cacheRead / (input + cacheRead + cacheWrite), over measured requests. "
     "Reasoning is reported separately, not added again to output/cost. "
-    "Missing usage/cost stays unknown; legacy compaction may lack message_end usage. "
+    "Missing usage/cost stays unknown. "
     "Scope: this run directory only; continuation source runs are not implicitly added."
 )
 
@@ -23,7 +23,7 @@ def _read(path: Path) -> dict:
 
 
 class UsageCollector:
-    """Prefer new host completion events, then native entries/messages per call."""
+    """Prefer host completion events, then trajectory records bound to a call."""
 
     def __init__(self, run: Path, events: list[dict]):
         self.run = run
@@ -80,7 +80,9 @@ class UsageCollector:
             )
         return key
 
-    def observe(self, agent: Path, role: str, request: dict, event: dict, line: int) -> None:
+    def observe(
+        self, agent: Path, role: str, request: dict, event: dict, line: int | None = None
+    ) -> None:
         instance = agent.name
         experiment = request.get(
             "number", request.get("experiment", request.get("selection", {}).get("number"))
@@ -95,6 +97,9 @@ class UsageCollector:
             return
         key = self.current.get(instance)
         if key is None:
+            if line is None:
+                return
+            # The dashboard passes a line number to display unbound messages.
             key = (instance, f"message_end:{line}")
         record = self.calls.setdefault(
             key,
@@ -115,8 +120,7 @@ class UsageCollector:
                 source="trajectory_message_end",
                 kind="agent",
             )
-        # No second message is attributed to this request. Unbound legacy messages
-        # remain visible with a line identity rather than silently being discarded.
+        # No second message is attributed to this request.
         self.current.pop(instance, None)
 
     def _price(self, record: dict) -> None:

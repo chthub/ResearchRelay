@@ -1,4 +1,4 @@
-"""Stored token/cost reports: native completions, legacy messages and unknowns."""
+"""Stored token/cost reports: host events, bound trajectory messages and unknowns."""
 
 import json
 
@@ -44,14 +44,17 @@ def measured(input_tokens=10, cache=80, cost=0.125):
     }
 
 
-def test_new_events_preferred_legacy_fallback_mixed_models_and_missing_usage(tmp_path):
+def test_host_events_preferred_over_bound_messages_with_mixed_models(tmp_path):
     run, out = tmp_path / "run", tmp_path / "audit"
     out.mkdir()
-    new, old = "worker_reviewer1-worker", "planner_2"
+    new, planner = "worker_reviewer1-worker", "planner"
     put(run / "agents" / new / "host/role.json", {"role": "worker"})
-    put(run / "agents" / new / "host/request.jsonl", {"number": 1})
-    put(run / "agents" / old / "host/role.json", {"role": "planner"})
-    put(run / "agents" / old / "host/request.json", {"mode": "answer_question", "experiment": 2})
+    rows(run / "agents" / new / "host/request.jsonl", [{"number": 1}])
+    put(run / "agents" / planner / "host/role.json", {"role": "planner"})
+    rows(
+        run / "agents" / planner / "host/request.jsonl",
+        [{"mode": "answer_question", "experiment": 2}],
+    )
     usage = measured()
     data = {
         "instance_id": "worker_7",
@@ -121,7 +124,7 @@ def test_new_events_preferred_legacy_fallback_mixed_models_and_missing_usage(tmp
         {"providers": {"p": {"models": [{"id": "tiered", "cost": prices}]}}},
     )
     put(
-        run / "agents" / old / "pi-home/models.json",
+        run / "agents" / planner / "pi-home/models.json",
         {
             "providers": {
                 "glm-local": {
@@ -136,10 +139,14 @@ def test_new_events_preferred_legacy_fallback_mixed_models_and_missing_usage(tmp
         },
     )
     rows(
-        run / "agents" / old / "logs/trajectory.jsonl",
+        run / "agents" / planner / "logs/trajectory.jsonl",
         [
-            entry("start", old, "a"),
-            entry("end", old, "a"),
+            {
+                "type": "message_end",
+                "message": {"role": "assistant", "usage": measured(cost=999)},
+            },
+            entry("start", "planner_2", "a"),
+            entry("end", "planner_2", "a"),
             {
                 "type": "message_end",
                 "message": {
@@ -174,9 +181,9 @@ def test_new_events_preferred_legacy_fallback_mixed_models_and_missing_usage(tmp
 def test_missing_usage_cost_and_zero_input_are_unknown(tmp_path, usage):
     run, out = tmp_path / "run", tmp_path / "audit"
     out.mkdir()
-    put(run / "agents/worker_1/host/role.json", {"role": "worker"})
+    put(run / "agents/worker_reviewer1-worker/host/role.json", {"role": "worker"})
     rows(
-        run / "agents/worker_1/logs/trajectory.jsonl",
+        run / "agents/worker_reviewer1-worker/logs/trajectory.jsonl",
         [
             entry("start", "worker_1", "a"),
             entry("end", "worker_1", "a"),

@@ -59,19 +59,25 @@ def tool(call, name, args, error=False, duration=0):
     ]
 
 
-@pytest.mark.parametrize("layout", ["legacy", "host_jsonl", "root_jsonl"])
-def test_generic_lifecycle_tools_layouts_and_denominators(tmp_path, layout):
+def test_generic_lifecycle_tools_and_denominators(tmp_path):
     root, out = tmp_path / "run", tmp_path / "audit"
     out.mkdir()
     put(root / "result.json", {"history": [{"number": 1, "attempt": 2}], "model_calls": 2})
     put(root / "runtime-config.json", {"model_calls": 10})
-    agent = root / "agents" / ("worker_1" if layout == "legacy" else "worker_reviewer1-worker")
+    agent = root / "agents/worker_reviewer1-worker"
     put(agent / "host/role.json", {"role": "worker"})
-    if layout == "legacy":
-        put(agent / "host/request.json", {"number": 1})
-    else:
-        path = agent / ("host/request.jsonl" if layout == "host_jsonl" else "request.jsonl")
-        jsonl(path, [{"number": 1}, {"repair": {"feedback": "fix"}}])
+    jsonl(agent / "host/request.jsonl", [{"number": 1}, {"repair": {"feedback": "fix"}}])
+    jsonl(
+        root / "events.jsonl",
+        [
+            {
+                "type": "format_correction",
+                "role": "worker",
+                "instance": agent.name,
+                "issue": "Missing summary.",
+            },
+        ],
+    )
     jsonl(
         agent / "logs/trajectory.jsonl",
         [
@@ -89,14 +95,6 @@ def test_generic_lifecycle_tools_layouts_and_denominators(tmp_path, layout):
             model("b", "start"),
             model("b", "end", outcome="success"),
             {"type": "auto_retry_end", "success": True, "attempt": 1},
-            {
-                "type": "message_end",
-                "message": {
-                    "role": "user",
-                    "content": "FORMAT/OUTPUT CORRECTION ONLY. Issue: Missing summary. "
-                    "Write or update response.json",
-                },
-            },
             *tool("one", "read", {"path": "file"}, True),
             *tool("two", "read", {"path": "file"}),
             *tool("three", "bash_jobs", {"action": "status"}),
@@ -107,7 +105,7 @@ def test_generic_lifecycle_tools_layouts_and_denominators(tmp_path, layout):
     )
     for name in ("a", "b"):
         jsonl(
-            agent / f"pi-home/sessions/{name}.jsonl",
+            root / f"sessions/{agent.name}/{name}.jsonl",
             [
                 {"type": "session", "id": "s", "timestamp": "t", "cwd": "w"},
                 {"type": "compaction", "id": "comp", "tokensBefore": 100},
@@ -143,7 +141,7 @@ def test_typed_correction_and_cumulative_resume(tmp_path):
     for run, calls in ((old, 1), (root, 2)):
         put(run / "result.json", {"history": [{"number": 1, "attempt": 1}], "model_calls": calls})
         put(run / "runtime-config.json", {"model_calls": 8})
-        agent = run / "agents/worker"
+        agent = run / "agents/worker_reviewer1-worker"
         put(agent / "host/role.json", {"role": "worker"})
         jsonl(agent / "host/request.jsonl", [{"number": 1}])
         jsonl(
@@ -151,7 +149,7 @@ def test_typed_correction_and_cumulative_resume(tmp_path):
             [model(str(run), "start"), model(str(run), "end", outcome="success")],
         )
         jsonl(
-            agent / "pi-home/sessions/a.jsonl",
+            run / "sessions/worker_reviewer1-worker/worker.jsonl",
             [
                 {"type": "session", "id": "same", "timestamp": "t", "cwd": "w"},
                 {"type": "compaction", "id": "same_compaction"},
@@ -167,7 +165,14 @@ def test_typed_correction_and_cumulative_resume(tmp_path):
     )
     jsonl(
         root / "events.jsonl",
-        [{"type": "format_correction", "role": "worker", "issue": "Required field"}],
+        [
+            {
+                "type": "format_correction",
+                "role": "worker",
+                "instance": "worker_reviewer1-worker",
+                "issue": "Required field",
+            }
+        ],
     )
     os.utime(old / "result.json", (100, 100))
     os.utime(root / "runtime-config.json", (107, 107))

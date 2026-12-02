@@ -1,4 +1,4 @@
-"""Append-only role requests; legacy JSON is supported only by read-only consumers."""
+"""Append-only JSON Lines role requests."""
 
 from __future__ import annotations
 
@@ -16,10 +16,8 @@ def response_path(role: str, workspace: str) -> str:
 def request_records(path: Path) -> list[dict]:
     if not path.is_file():
         return []
-    if path.suffix == ".jsonl":
-        with path.open(encoding="utf-8", newline="\n") as stream:
-            return [json.loads(line) for line in stream if line.strip()]
-    return [json.loads(path.read_text(encoding="utf-8"))]
+    with path.open(encoding="utf-8", newline="\n") as stream:
+        return [json.loads(line) for line in stream if line.strip()]
 
 
 def read_request(path: Path) -> dict:
@@ -31,6 +29,7 @@ def read_request(path: Path) -> dict:
 
 
 def role_request_path(base: Path) -> Path:
+    """Locate saved request evidence for the dashboard, including earlier layouts."""
     for name in ("host/request.jsonl", "host/request.json", "evidence/request.json"):
         path = base / name
         if path.is_file():

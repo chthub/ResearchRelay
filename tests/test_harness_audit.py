@@ -1,7 +1,6 @@
-"""Offline plugin CLI, timestamped spans and legacy evidence compatibility."""
+"""Offline plugin CLI, timestamped spans and current role evidence."""
 
 import json
-import os
 import statistics
 from datetime import datetime
 from pathlib import Path
@@ -68,114 +67,24 @@ def test_audit_cli_file_and_module_plugins_new_output_and_readonly_run(tmp_path)
     }
 
 
-@pytest.mark.parametrize("layout", ["legacy", "jsonl"])
-def test_legacy_mtime_evaluation_and_accounting(tmp_path, layout):
+def test_native_compactions_are_attributed_by_role_directory(tmp_path):
     root, out = tmp_path / "run", tmp_path / "audit"
     out.mkdir()
-    evaluation = {"valid": True, "score": 2, "metrics": {}}
-    put(
-        root / "state.json",
-        {"history": [{"number": 1, "accepted": True, "attempt": 2, "evaluation": evaluation}]},
-    )
-    (root / "events.jsonl").write_text('{"phase":"reviewed"}\n')
-    request = root / "evaluations/execution_1/request/request.json"
-    put(request, {"phase": "development"})
-    score = root / "evaluations/execution_1/work/result.json"
-    put(score, evaluation)
-    os.utime(request, (100, 100))
-    os.utime(score, (107, 107))
-    agent = root / "agents" / ("worker_1" if layout == "legacy" else "worker_reviewer1-worker")
-    put(agent / "host/role.json", {"role": "worker"})
-    if layout == "legacy":
-        put(agent / "host/request.json", {"number": 1})
-    else:
-        (agent / "host/request.jsonl").write_text('{"number":1}\n{"repair":{"feedback":"fix"}}\n')
-    log = agent / "logs/trajectory.jsonl"
-    log.parent.mkdir()
-    log.write_text(
-        "\n".join(
-            json.dumps(e)
-            for e in [
-                {
-                    "entry": {
-                        "customType": "research_model_call",
-                        "timestamp": "2026-01-01T00:00:00Z",
-                        "data": {"phase": "start", "call_id": "a"},
-                    }
-                },
-                {
-                    "entry": {
-                        "customType": "research_model_call",
-                        "timestamp": "2026-01-01T00:00:02Z",
-                        "data": {"phase": "end", "call_id": "a", "outcome": "error"},
-                    }
-                },
-                {"type": "auto_retry_start"},
-                {"type": "auto_retry_end"},
-                {
-                    "type": "tool_execution_end",
-                    "toolCallId": "tool1",
-                    "toolName": "read",
-                    "isError": True,
-                },
-            ]
-        )
-        + "\n"
-    )
-    session = [
-        {"type": "session", "id": "s", "timestamp": "t", "cwd": "w"},
-        {"type": "compaction", "id": "c"},
-    ]
-    for name in ("a", "b"):
-        path = agent / f"pi-home/sessions/{name}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("\n".join(json.dumps(e) for e in session) + "\n")
-    report = audit(root, out)
-    assert report["timing_source"] == "legacy_file_mtime"
-    assert report["experiments"][0]["evaluation_seconds"]["scoring"] == 7
-    assert report["experiments"][0]["repair_rounds"] == 2
-    assert report["totals"]["requests"] == report["totals"]["failed"] == 1
-    assert report["totals"]["compactions"] == 1
-    assert report["totals"]["auto_retry_start"] == report["totals"]["auto_retry_end"] == 1
-    assert report["instances"][0]["experiment"] == 1
-    assert report["instances"][0]["tools"] == {"read": 1}
-    assert report["instances"][0]["isError"] == 1
-
-
-@pytest.mark.parametrize("worker_name", ["worker.jsonl", "timestamp_worker.jsonl", "opaque.jsonl"])
-def test_shared_native_sessions_attribute_compactions_to_owner(tmp_path, worker_name):
-    root, out = tmp_path / "run", tmp_path / "audit"
-    out.mkdir()
-    sessions = root / "sessions/worker_reviewer12"
-    sessions.mkdir(parents=True)
-    for name, role in [
-        (worker_name, "worker"),
-        ("timestamp_reviewer.jsonl", "experiment_reviewer"),
-        ("timestamp_finish_reviewer.jsonl", "finish_reviewer"),
-        ("planner.jsonl", "planner"),
-    ]:
-        (sessions / name).write_text(
+    for folder, role in (
+        ("worker_reviewer12-worker", "worker"),
+        ("worker_reviewer12-reviewer", "experiment_reviewer"),
+        ("finish_reviewer", "finish_reviewer"),
+        ("planner", "planner"),
+    ):
+        directory = root / "sessions" / folder
+        directory.mkdir(parents=True)
+        (directory / "opaque.jsonl").write_text(
             json.dumps({"type": "session", "id": role})
             + "\n"
-            + json.dumps(
-                {
-                    "type": "compaction",
-                    "id": role + "-c",
-                    **({"role": role} if name == "opaque.jsonl" else {}),
-                }
-            )
+            + json.dumps({"type": "compaction", "id": role + "-c"})
             + "\n"
         )
-    for suffix, role in [
-        ("reviewer", "experiment_reviewer"),  # Iterated before worker, sharing the same files.
-        ("worker", "worker"),
-        ("finish", "finish_reviewer"),
-        ("planner", "planner"),
-    ]:
-        agent = root / f"agents/worker_reviewer12-{suffix}"
-        put(agent / "host/role.json", {"role": role})
-        (agent / "pi-home").mkdir()
-        (agent / "pi-home/sessions").symlink_to(sessions)
+        put(root / "agents" / folder / "host/role.json", {"role": role})
     report = audit(root, out)
     assert report["totals"]["compactions"] == 4
     for role in ("worker", "experiment_reviewer", "finish_reviewer", "planner"):
@@ -183,7 +92,6 @@ def test_shared_native_sessions_attribute_compactions_to_owner(tmp_path, worker_
         event = next(e for e in report["lifecycle"]["compactions"] if e["role"] == role)
         instance = next(p for p in report["instances"] if p["instance"] == event["instance"])
         assert instance["role"] == role
-
 
 def test_event_duration_and_reuse_are_authoritative(tmp_path):
     root, out = tmp_path / "run", tmp_path / "audit"
@@ -377,8 +285,7 @@ def vec_candidate(number, scores, instruction="", accepted=True):
     }
 
 
-@pytest.mark.parametrize("layout", ["legacy", "jsonl"])
-def test_vec_lineage_paired_best_ancestry_excerpts_and_readonly(tmp_path, vec_plugin, layout):
+def test_vec_lineage_paired_best_ancestry_excerpts_and_readonly(tmp_path, vec_plugin):
     root, out = tmp_path / "run", tmp_path / "audit"
     out.mkdir()
     baseline = vec_candidate(0, [0, 0, 0])
@@ -401,8 +308,7 @@ def test_vec_lineage_paired_best_ancestry_excerpts_and_readonly(tmp_path, vec_pl
         vec_candidate(5, [20, 20, 20], accepted=False),
     ]
     put(root / "result.json", {"baseline": baseline, "history": history})
-    agent = root / "agents" / ("worker_1" if layout == "legacy" else "worker_reviewer1-worker")
-    put(agent / "host" / ("request.json" if layout == "legacy" else "request.jsonl"), {"number": 1})
+
     method = root / "work/worker_reviewer2/output/METHOD.md"
     method.parent.mkdir(parents=True)
     method.write_text("# Method\n\nChange only embryo geometry by replacing the rotation.\n")

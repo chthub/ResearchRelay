@@ -41,7 +41,7 @@ def session(path, events, *, provider="one"):
 def test_native_latency_failures_dedup_overlap_and_interrupt(tmp_path):
     run, peer, out = tmp_path / "run", tmp_path / "peer", tmp_path / "out"
     out.mkdir()
-    path = run / "sessions/worker_reviewer1/worker.jsonl"
+    path = run / "sessions/worker_reviewer1-worker/worker.jsonl"
     entries = [
         native("a", "start", 0),
         native("a", "end", 10, outcome="error"),
@@ -68,10 +68,10 @@ def test_native_latency_failures_dedup_overlap_and_interrupt(tmp_path):
         )
     session(path, entries)
     # Copied native history is counted once even through a second physical path.
-    copy = run / "sessions/worker_reviewer1/copied_worker.jsonl"
+    copy = run / "sessions/worker_reviewer1-worker/copied_worker.jsonl"
     copy.write_bytes(path.read_bytes())
     session(
-        peer / "sessions/worker_reviewer1/worker.jsonl",
+        peer / "sessions/worker_reviewer1-worker/worker.jsonl",
         [
             native("peer", "start", 2),
             native("peer", "end", 8, provider="one"),
@@ -149,7 +149,7 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
             )
     agent = run / "agents/worker"
     put(agent / "host/role.json", {"role": "worker"})
-    put(agent / "host/request.json", {"number": 1, "workspace": "/work/worker_reviewer1"})
+    jsonl(agent / "host/request.jsonl", [{"number": 1, "workspace": "/work/worker_reviewer1"}])
     jsonl(agent / "logs/trajectory.jsonl", events)
     out = tmp_path / "out"
     out.mkdir()
@@ -169,6 +169,7 @@ def test_unavailable_native_and_interruption_evidence(tmp_path):
     out.mkdir()
     put(run / "state.json", {"status": "interrupted", "pending_experiments": [{"number": 7}]})
     report = audit(run, out, {"frozen_package": str(run)})
+    assert report["timing_source"] == "unavailable" and not report["stages"]
     assert report["model_latency"]["status"] == "unavailable"
     assert report["anomalies"]["interrupt_status"] == "unavailable"
     assert report["waiting"]["status"] == "unavailable"
@@ -197,9 +198,9 @@ def test_static_writes_do_not_count_read_open():
 
 def test_resumed_native_history_uses_current_rpc_starts(tmp_path):
     run = tmp_path / "run"
-    put(run / "state.json", {"continuation": {"source": "../old"}})
+    put(run / "state.json", {"continuation": {"source": str(tmp_path / "old")}})
     session(
-        run / "sessions/worker_reviewer1/worker.jsonl",
+        run / "sessions/worker_reviewer1-worker/worker.jsonl",
         [
             native("old", "start", 0),
             native("old", "end", 2),

@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from ..requests import read_request, role_request_path
+from ..requests import read_request
 
 
 def read(path: Path) -> dict:
@@ -40,26 +40,19 @@ def records(path: Path, cache: dict | None = None, warnings: list | None = None)
                         raise ValueError(f"Malformed audit input {path}:{line}") from error
 
 
-def native_role(path: Path, event: dict, fallback: str) -> str:
-    """Shared session directories contain several roles; the reader is not the owner."""
-    names = {
-        "worker": "worker",
-        "reviewer": "experiment_reviewer",
-        "experiment_reviewer": "experiment_reviewer",
-        "finish_reviewer": "finish_reviewer",
-        "planner": "planner",
-    }
-    if event.get("role") in names:
-        return names[event["role"]]
-    for name, role in sorted(names.items(), key=lambda item: -len(item[0])):
-        if path.stem == name or path.stem.endswith("_" + name):
-            return role
-    return fallback
+def session_files(run: Path):
+    """Read native histories by their owning role directory."""
+    for path in sorted((run / "sessions").glob("*/*.jsonl")):
+        name = path.parent.name
+        if name in {"planner", "finish_reviewer"}:
+            yield path, name, None
+        elif match := re.fullmatch(r"worker_reviewer(\d+)-(worker|reviewer)", name):
+            role = "worker" if match[2] == "worker" else "experiment_reviewer"
+            yield path, role, int(match[1])
 
 
 def request(agent: Path) -> dict:
-    path = role_request_path(agent)
-    return read_request(path if path.exists() else agent / "request.jsonl")
+    return read_request(agent / "host/request.jsonl")
 
 
 def source_runs(run: Path) -> list[Path]:
@@ -72,7 +65,9 @@ def source_runs(run: Path) -> list[Path]:
         if not source:
             break
         source = Path(source)
-        run = source.resolve() if source.is_absolute() else (run / source).resolve()
+        if not source.is_absolute():
+            break
+        run = source.resolve()
     return list(reversed(chain))
 
 
@@ -81,8 +76,6 @@ def mount_snapshots(run: Path) -> list[dict]:
     for agent in sorted((run / "agents").glob("*")):
         role = read(agent / "host/role.json").get("role", "unknown")
         path = agent / "host/paths.json"
-        if not path.exists():
-            path = agent / "paths.json"
         if path.exists():
             snapshots.append(
                 {
@@ -99,7 +92,7 @@ def frozen_package(run: Path, options: dict | None = None) -> Path | None:
     explicit = (options or {}).get("frozen_package")
     if explicit:
         return Path(explicit).resolve()
-    runtime = read(run / "runtime-config.json") or read(run.parent / "runtime.json")
+    runtime = read(run / "runtime-config.json")
     # A snapshot locates a referenced package, not necessarily the resume launcher.
     snapshot = runtime.get("snapshot")
     if snapshot:
@@ -122,15 +115,14 @@ def frozen_task(run: Path, options: dict | None = None) -> Path | None:
             return path
     package = frozen_package(run, options)
     if package:
-        for name in ("task.json", "task/task.json"):
-            path = package / name
-            if path.is_file():
-                return path
+        path = package / "task/task.json"
+        if path.is_file():
+            return path
     return None
 
 
 def configuration(run: Path, options: dict, mounts: list[dict]) -> dict:
-    runtime = read(run / "runtime-config.json") or read(run.parent / "runtime.json")
+    runtime = read(run / "runtime-config.json")
     package = frozen_package(run, options)
     expected = read(package / "runtime.template.json") if package else {}
     fields = (
@@ -220,12 +212,6 @@ def configuration(run: Path, options: dict, mounts: list[dict]) -> dict:
     }
 
 
-def _text(value) -> str:
-    if isinstance(value, str):
-        return value
-    return "\n".join(x.get("text", "") for x in value or [] if x.get("type") == "text")
-
-
 def snapshot(
     run: Path,
     report: dict,
@@ -261,14 +247,6 @@ def snapshot(
             message = event.get("message", {})
             if event.get("type") == "message_end":
                 group["available"].update(t["name"] for t in message.get("toolsAdded", []))
-                text = _text(message.get("content"))
-                if message.get("role") == "user" and text.startswith(
-                    "FORMAT/OUTPUT CORRECTION ONLY"
-                ):
-                    match = re.search(r"Issue: (.*?)(?: Write or update|$)", text, re.S)
-                    lifecycle["format_corrections"].append(
-                        {**base, "reason": match.group(1) if match else text}
-                    )
             if event.get("type") in {"auto_retry_start", "auto_retry_end"}:
                 lifecycle["auto_retries"].append({**base, **event})
             if event.get("type") == "tool_execution_start":
@@ -297,7 +275,7 @@ def snapshot(
                 group["queries"][tool] += 1
                 signature = (launches, tool, json.dumps(args, sort_keys=True))
                 queries[signature].append({"line": line, "is_error": bool(event.get("isError"))})
-        group["role_launches"] += launch_count or 1
+        group["role_launches"] += launch_count
         for (_, tool, signature), calls in queries.items():
             if len(calls) > 1:
                 group["repeats"].append(
@@ -310,41 +288,33 @@ def snapshot(
                         "events": calls,
                     }
                 )
-        for native in sorted((agent / "pi-home/sessions").glob("*.jsonl")):
-            identity = None
-            for line, event in records(native, record_cache):
-                if event.get("type") == "session":
-                    identity = (event.get("id"), event.get("timestamp"), event.get("cwd"))
-                if native_role(native, event, role) != role:
-                    continue
-                key = (identity, event.get("id") or json.dumps(event, sort_keys=True))
-                if key in native_seen:
-                    continue
-                native_seen.add(key)
-                message = event.get("message", {})
-                group["available"].update(t["name"] for t in message.get("toolsAdded", []))
-                if event.get("type") == "compaction":
-                    lifecycle["compactions"].append(
-                        {
-                            "run": str(run),
-                            "instance": agent.name,
-                            "role": role,
-                            "line": line,
-                            "identity": [
-                                identity,
-                                event.get("id") or json.dumps(event, sort_keys=True),
-                            ],
-                            "tokens_before": event.get("tokensBefore"),
-                        }
-                    )
-    events = list(records(run / "events.jsonl", record_cache))
-    corrections = [
-        {"run": str(run), "line": line, **e, "reason": e.get("issue", e.get("reason", "unknown"))}
-        for line, e in events
+    for native, role, _ in session_files(run):
+        identity = None
+        for line, event in records(native, record_cache):
+            if event.get("type") == "session":
+                identity = (event.get("id"), event.get("timestamp"), event.get("cwd"))
+            key = (identity, event.get("id") or json.dumps(event, sort_keys=True))
+            if key in native_seen:
+                continue
+            native_seen.add(key)
+            message = event.get("message", {})
+            roles[role]["available"].update(t["name"] for t in message.get("toolsAdded", []))
+            if event.get("type") == "compaction":
+                lifecycle["compactions"].append(
+                    {
+                        "run": str(run),
+                        "instance": native.parent.name,
+                        "role": role,
+                        "line": line,
+                        "identity": list(key),
+                        "tokens_before": event.get("tokensBefore"),
+                    }
+                )
+    lifecycle["format_corrections"] = [
+        {"run": str(run), "line": line, **e, "reason": e.get("issue", "unknown")}
+        for line, e in records(run / "events.jsonl", record_cache)
         if e.get("type") == "format_correction"
     ]
-    if corrections:
-        lifecycle["format_corrections"] = corrections
     tables = {}
     accepted = report["experiments"]
     experiment_denominator = len([e for e in accepted if e["number"] != 0])
@@ -436,7 +406,7 @@ def combine(segments: list[tuple[Path, dict]]) -> dict:
         segments[-1][0],
         read(segments[-1][0] / "result.json") or read(segments[-1][0] / "state.json"),
     )
-    runtime = read(current / "runtime-config.json") or read(current.parent / "runtime.json")
+    runtime = read(current / "runtime-config.json")
     counts["compactions"] = len(compactions)
     merged_tools = {}
     for role in role_counts:
@@ -482,8 +452,8 @@ def combine(segments: list[tuple[Path, dict]]) -> dict:
         )
     return {
         **counts,
-        "active_time_budget_seconds": result.get("effective_seconds", runtime.get("seconds")),
-        "time_extensions": result.get("time_extensions", []),
+        "active_time_budget_seconds": result.get("effective_seconds"),
+        "time_extensions": result.get("time_extensions"),
         "model_call_budget": runtime.get("model_calls"),
         "recorded_model_calls": result.get("model_calls"),
         "request_count_matches_state": counts["requests"] == result.get("model_calls")

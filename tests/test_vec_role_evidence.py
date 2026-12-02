@@ -4,7 +4,7 @@ import json
 
 import pytest
 from test_closeout_plugins import load, put
-from test_harness_closeout import jsonl, session
+from test_harness_closeout import jsonl
 from test_spatial_closeout_plugins import score_candidate
 
 
@@ -86,7 +86,7 @@ def test_reviewer_execution_excludes_inspection_and_resolves_parent(tmp_path):
     ]
     agent = run / "agents/reviewer"
     put(agent / "host/role.json", {"role": "experiment_reviewer"})
-    put(agent / "host/request.json", {"number": 1, "workspace": "/work/worker_reviewer1"})
+    jsonl(agent / "host/request.jsonl", [{"number": 1, "workspace": "/work/worker_reviewer1"}])
     jsonl(
         agent / "logs/trajectory.jsonl",
         [
@@ -212,7 +212,7 @@ def test_unit_script_imports_and_read_only_commands(tmp_path):
     )
     agent = run / "agents/reviewer"
     put(agent / "host/role.json", {"role": "experiment_reviewer"})
-    put(agent / "host/request.json", {"number": 1, "workspace": root})
+    jsonl(agent / "host/request.jsonl", [{"number": 1, "workspace": root}])
     jsonl(
         agent / "logs/trajectory.jsonl",
         [
@@ -262,25 +262,19 @@ def test_t1_exact_parent_source_and_reference(instruction, expected):
     assert load("examples/vec/t1_audit.py").parent(instruction) == expected
 
 
-def test_baseline_only_native_fallback_and_missing_duration(tmp_path):
+def test_baseline_only_rpc_call_with_missing_duration(tmp_path):
     run = tmp_path / "run"
-    session(
-        run / "sessions/worker_reviewer1/reviewer.jsonl",
+    agent = run / "agents/worker_reviewer1-reviewer"
+    put(agent / "host/role.json", {"role": "experiment_reviewer"})
+    jsonl(agent / "host/request.jsonl", [{"number": 1, "workspace": "/work/worker_reviewer1"}])
+    jsonl(
+        agent / "logs/trajectory.jsonl",
         [
             {
-                "id": "call",
-                "message": {
-                    "role": "assistant",
-                    "content": [
-                        {
-                            "type": "toolCall",
-                            "name": "bash",
-                            "arguments": {
-                                "command": "cd /materials/baseline && python3 predict.py req out"
-                            },
-                        }
-                    ],
-                },
+                "type": "tool_execution_start",
+                "toolCallId": "call",
+                "toolName": "bash",
+                "args": {"command": "cd /materials/baseline && python3 predict.py req out"},
             }
         ],
     )

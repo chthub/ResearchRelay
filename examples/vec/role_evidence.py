@@ -237,6 +237,7 @@ def _python_imports(source: str, cwd: str, script: str | None = None) -> list[st
 
 
 def executions(run: Path, options: dict) -> dict:
+    """Find reviewer predictor invocations recorded in RPC tool logs."""
     patterns = options.get("prediction_script_patterns", [r"(?:^|/)(?:parent\d+_)?predict\.py$"])
     calls = tool_calls(run)
     reviewers = [c for c in calls if c["role"] in {"experiment_reviewer", "finish_reviewer"}]
