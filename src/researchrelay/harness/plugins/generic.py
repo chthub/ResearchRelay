@@ -63,6 +63,7 @@ def _agents(
             "outcomes": Counter(),
             "tools": Counter(),
             "errors": Counter(),
+            "expected_nonzero": 0,
             "auto_retry_start": 0,
             "auto_retry_end": 0,
             "compactions": 0,
@@ -83,6 +84,7 @@ def _agents(
             "outcomes": Counter(),
             "tools": Counter(),
             "errors": Counter(),
+            "expected_nonzero": 0,
             "auto_retry_start": 0,
             "auto_retry_end": 0,
             "format_corrections": corrections[agent.name],
@@ -91,10 +93,12 @@ def _agents(
         }
         log = agent / "logs/trajectory.jsonl"
         launch_id = None
+        bash_args = {}
         for event in records(log, record_cache):
             usage.observe(agent, role, req, event)
             if event.get("type") == "role_launch":
                 launch_id = event.get("instance_id")
+                bash_args.clear()
             entry = event.get("entry", {})
             stamp = entry.get("timestamp")
             if stamp:
@@ -113,13 +117,18 @@ def _agents(
             kind = event.get("type")
             if kind in {"auto_retry_start", "auto_retry_end"}:
                 proc[kind] += 1
+            if kind == "tool_execution_start" and event.get("toolName") == "bash":
+                bash_args[event.get("toolCallId")] = event.get("args", {})
             if kind == "tool_execution_end":
                 key = (agent.name, launch_id, event.get("toolCallId"))
                 if key not in tool_seen:
                     tool_seen.add(key)
                     tool = event.get("toolName", "unknown")
                     proc["tools"][tool] += 1
-                    if event.get("isError"):
+                    outcome = mechanical.tool_outcome(event, bash_args.pop(key[-1], {}))
+                    if outcome == "expected_nonzero":
+                        proc["expected_nonzero"] += 1
+                    elif outcome == "error":
                         proc["errors"][tool] += 1
         proc["timing_source"] = (
             "trajectory_timestamp" if proc["first"] is not None else "unavailable"
@@ -130,7 +139,13 @@ def _agents(
         proc["failed"] = sum(proc["outcomes"].values()) - proc["success"]
         proc["unfinished_requests"] = proc["requests"] - sum(proc["outcomes"].values())
         instances.append(proc)
-        for k in ("requests", "auto_retry_start", "auto_retry_end", "format_corrections"):
+        for k in (
+            "requests",
+            "auto_retry_start",
+            "auto_retry_end",
+            "format_corrections",
+            "expected_nonzero",
+        ):
             roles[role][k] += proc[k]
         for k in ("outcomes", "tools", "errors"):
             roles[role][k].update(proc[k])
@@ -241,6 +256,7 @@ def _segment(run_dir: Path, out_dir: Path, record_cache: dict) -> dict:
             "auto_retry_start",
             "auto_retry_end",
             "format_corrections",
+            "expected_nonzero",
         )
     }
     totals.update(
@@ -272,7 +288,7 @@ def _segment(run_dir: Path, out_dir: Path, record_cache: dict) -> dict:
         "",
         f"Requests: {totals['requests']} ({totals['success']} success, {totals['failed']} failed, "
         f"{totals['unfinished_requests']} unfinished). Tools: {totals['tool_calls']}; "
-        f"isError: {totals['tool_errors']}.",
+        f"Errors: {totals['tool_errors']}. Expected non-zero: {totals['expected_nonzero']}.",
         "",
         "| Experiment | Score | Accepted | Repairs | Generate s | Score s |",
         "|---|---:|---|---:|---:|---:|",

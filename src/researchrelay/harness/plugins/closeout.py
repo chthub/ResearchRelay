@@ -153,11 +153,13 @@ def tool_calls(run: Path, cache: dict | None = None) -> list[dict]:
                 starts[key] = item
                 calls.append(item)
             if event.get("type") == "tool_execution_end" and key in starts:
+                outcome = mechanical.tool_outcome(event, starts[key]["arguments"])
                 starts[key].update(
                     duration_seconds=(event["durationMs"] / 1000)
                     if event.get("durationMs") is not None
                     else None,
-                    is_error=bool(event.get("isError")),
+                    is_error=outcome == "error",
+                    expected_nonzero=outcome == "expected_nonzero",
                 )
     return calls
 

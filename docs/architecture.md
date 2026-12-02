@@ -110,7 +110,9 @@ status query no more often than every 15 s. If `sbatch` returns neither a job ID
 definite rejection, the manager looks up the recorded Slurm job name in the queue and
 accounting. The job remains active with state `unknown` until the manager recovers its ID
 or both queries report it absent after the accounting grace period. The local backend
-queues work until the current run's GPUs are free.
+queues work until the current run's GPUs are free. If launch recording fails, the backend
+stops and reaps the child. On local cancellation it waits for the process group to exit,
+escalating from SIGTERM to SIGKILL if needed, before releasing the GPUs.
 
 Both backends require `max_gpus_per_job` and `max_minutes_per_job`. Three admission caps
 are independently optional: `max_gpu_hours` for the whole run,
@@ -329,7 +331,9 @@ material. The task layer carries progress forward between runs. In the VEC bundl
   current-format run evidence and leaves missing measurements unavailable. The generic
   plugin reports per-experiment scores and repairs, stage timings and concurrency, model
   latency, provider-error classes, tool usage, writes outside a role's workspace and
-  continuation accounting. Task plugins add domain statistics; `examples/vec/vec_audit.py`
+  continuation accounting. Bash status 1 from `diff`, `cmp`, `grep`, `rg`, `test` or `[`
+  is listed separately from errors, including after a leading `cd ... &&`, environment
+  assignments or `timeout N`. Task plugins add domain statistics; `examples/vec/vec_audit.py`
   adds paired-seed gains, parent lineage, source diffs and checks on whether reviewers ran
   the candidate.
 - **Evidence export** (`evidence.py`, `examples/vec/evidence.py`): secret scanning and redaction

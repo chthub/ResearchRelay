@@ -15,6 +15,14 @@ BUILTIN_EXTENSIONS = {"codemode", "tool_search"}
 TASK_IN_SANDBOX = "/task.md"
 
 
+def role_config(config: dict, role: str | None) -> dict:
+    override = config.get("roles", {}).get(role, {}) if role is not None else {}
+    effective = config | override
+    if "models" in override and "snapshot" not in override:
+        effective.pop("snapshot", None)
+    return effective
+
+
 def resource_path(relative: str) -> Path:
     """Use checkout resources when available and packaged resources otherwise."""
     source = PROJECT / relative

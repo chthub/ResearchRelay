@@ -76,6 +76,20 @@ def test_cli_reports_missing_model_descriptor(
     assert capsys.readouterr().err == f"ERROR: FileNotFoundError: {str(missing)!r}\n"
 
 
+@pytest.mark.parametrize("command", ["check", "prepare"])
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [({"provider": "typo"}, "worker.*typo"), ({"model": ""}, "worker.*explicit model")],
+)
+def test_offline_commands_reject_invalid_role_overrides(runtime, command, override, message):
+    config = json.loads(runtime.read_text())
+    config["roles"] = {"worker": override}
+    runtime.write_text(json.dumps(config))
+    args = cli.parser().parse_args([command, "--task", str(EXAMPLE), "--runtime", str(runtime)])
+    with pytest.raises(RelayError, match=message):
+        cli.dispatch(args)
+
+
 @pytest.mark.parametrize("error_class", [FileNotFoundError, NotADirectoryError, PermissionError])
 def test_cli_reports_only_path_from_path_error(monkeypatch, capsys, error_class):
     def fail(_args):

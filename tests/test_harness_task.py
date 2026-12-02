@@ -83,6 +83,33 @@ def test_example_has_only_public_paths_in_agent_context():
     assert "expected" not in json.dumps(task.public_view())
 
 
+@pytest.mark.parametrize("name", ["_data", "-data", "host"])
+def test_public_input_names_must_be_mountable(tmp_path, name):
+    with pytest.raises(RelayError, match="Input/material names"):
+        Task.load(task_file(tmp_path, inputs={name: str(EXAMPLE.parent / "numbers.txt")}))
+
+
+@pytest.mark.parametrize("stage", ["command", "generate", "finalize"])
+def test_evaluator_argv_requires_absolute_sandbox_executable(tmp_path, stage):
+    path = task_file(tmp_path)
+    value = read_json(path)
+    value["evaluator"][stage] = ["python", "-I"]
+    path.write_text(json.dumps(value))
+    with pytest.raises(RelayError, match="absolute sandbox command"):
+        Task.load(path)
+
+
+def test_delivery_inputs_require_finalize(tmp_path):
+    path = task_file(tmp_path)
+    value = read_json(path)
+    value["evaluator"].pop("finalize", None)
+    value.pop("delivery_outputs", None)
+    value["evaluator"]["delivery_inputs"] = {"query": str(EXAMPLE.parent / "numbers.txt")}
+    path.write_text(json.dumps(value))
+    with pytest.raises(RelayError, match="delivery inputs require a finalize command"):
+        Task.load(path)
+
+
 @pytest.mark.parametrize("name", ["../escape", "/absolute", "a/../b", "a//b", "a\\b", ""])
 def test_output_names_cannot_escape(tmp_path, name):
     with pytest.raises(RelayError):

@@ -36,6 +36,16 @@ def get(name: object) -> Provider:
     return provider
 
 
+def harness_provider(role: str, config: dict) -> Provider:
+    name = config.get("provider")
+    provider = find(name)
+    if provider is None or not provider.harness:
+        raise RelayError(f"{role}: provider {name!r} has no isolated harness runtime")
+    if not isinstance(config.get("model"), str) or not config["model"]:
+        raise RelayError(f"{role}: an explicit model is required")
+    return provider
+
+
 def names() -> list[str]:
     return sorted(_REGISTRY)
 
@@ -70,6 +80,7 @@ __all__ = [
     "ProviderResources",
     "find",
     "get",
+    "harness_provider",
     "names",
     "register",
     "sandbox_env_names",

@@ -120,6 +120,8 @@ def run_job(spec: dict, *, local_selection: str | None = None) -> int:
         cpus=int(allocated_cpus) if allocated_cpus is not None else spec["cpus"],
         gpus=devices,
         driver_library_dir=Path(library) if library else None,
+        # The local backend already created a session and waits for its process group.
+        new_session=local_selection is None,
     )
     # Start bwrap with a clean environment: never forward scheduler or host variables.
     return subprocess.run(
