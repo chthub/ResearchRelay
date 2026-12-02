@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ..common import RelayError
 from .pi_launch import resource_path, role_config
-from .task import Task, check_evaluator_inputs, read_json, write_json
+from .task import INPUT_NAME, Task, check_evaluator_inputs, read_json, write_json
 
 
 def add_command(commands: argparse._SubParsersAction) -> None:
@@ -165,15 +165,23 @@ def copy_tree(source: Path, target: Path) -> None:
         path.chmod(0o700 if path.is_dir() else 0o600)
 
 
+def _linked_path(path: Path) -> bool:
+    return any(part.is_symlink() for part in (path, *path.parents))
+
+
 def absolute_task(path: Path) -> dict:
     task = read_json(path)
+    inputs = task.get("inputs", {})
     for mapping in (
-        task.get("inputs", {}),
+        inputs,
         task["evaluator"].get("private_inputs", {}),
         task["evaluator"].get("delivery_inputs", {}),
     ):
         for key, value in mapping.items():
-            mapping[key] = str((path.parent / Path(value).expanduser()).resolve())
+            source = path.parent / Path(value).expanduser()
+            if mapping is inputs and _linked_path(source):
+                raise RelayError(f"Public input {key} must use a path without symlinks")
+            mapping[key] = str(source.resolve())
     for obj, key in ((task, "baseline"), (task["evaluator"], "directory")):
         if obj.get(key):
             obj[key] = str((path.parent / Path(obj[key]).expanduser()).resolve())
@@ -250,15 +258,26 @@ TEXT_LIMIT = 1 << 20
 
 def snapshot_input_texts(task: dict, target: Path) -> None:
     """Record the small public texts roles can read at freeze time; runs keep original paths."""
-    roots = sorted(
-        {Path(value) for value in task.get("inputs", {}).values() if Path(value).is_dir()}
-    )
-    # Nested public inputs (e.g. external inside task materials) are recorded once.
-    roots = [root for root in roots if not any(root.is_relative_to(o) and root != o for o in roots)]
-    for root in roots:
+    roots = {}
+    for name, value in sorted(task.get("inputs", {}).items()):
+        if not INPUT_NAME.fullmatch(name):
+            raise RelayError("Input names must use letters, numbers, '_' or '-'")
+        root = Path(value)
+        if not _linked_path(root) and root.is_dir():
+            roots[name] = root
+
+    for name, root in roots.items():
+        # Nested public inputs (e.g. external inside task materials) are recorded once.
+        if any(root != other and root.is_relative_to(other) for other in roots.values()):
+            continue
         for path in sorted(root.rglob("*")):
-            if path.is_file() and path.suffix in TEXT_SUFFIXES and path.stat().st_size < TEXT_LIMIT:
-                destination = target / root.name / path.relative_to(root)
+            if (
+                path.suffix in TEXT_SUFFIXES
+                and not path.is_symlink()
+                and path.is_file()
+                and path.stat().st_size < TEXT_LIMIT
+            ):
+                destination = target / name / path.relative_to(root)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, destination)
 
@@ -359,6 +378,8 @@ def freeze(args: argparse.Namespace) -> dict:
             check_evaluator_inputs(Path(path), private, original_evaluator, f"{label}.{key}")
     if original is not None:
         check_evaluator_inputs(original, private, original_evaluator, "Baseline")
+        if any(path.is_symlink() for path in original.rglob("*")):
+            raise RelayError("Cannot archive a baseline containing symlinks")
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
     templates = args.template_dir or resource_path("examples/slurm")
     template = read_json(templates / "template.json")

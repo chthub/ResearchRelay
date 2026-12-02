@@ -25,6 +25,7 @@ RESPONSE_FIELDS = {
 
 
 IMPLEMENTATION_STATES = ("as_planned", "deviated", "incomplete", "error")
+INPUT_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def validate_implementation(value: Any) -> None:
@@ -96,7 +97,7 @@ def _files(value: Any, base: Path) -> dict[str, Path]:
         raise RelayError("Input files must map names to local paths")
     result = {}
     for name, raw in value.items():
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        if not isinstance(name, str) or not INPUT_NAME.fullmatch(name):
             raise RelayError("Input names must use letters, numbers, '_' or '-'")
         if not isinstance(raw, str) or not raw:
             raise RelayError("Each input needs a local path")
