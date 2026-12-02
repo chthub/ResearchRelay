@@ -435,15 +435,16 @@ def test_resume_retains_reused_evaluation_fingerprint_without_stale_marker(tmp_p
     assert "evaluation_stale" not in copied
 
 
-def test_resume_reads_lf_delimited_worker_requests(tmp_path):
+@pytest.mark.parametrize("suffix", ["", "\ud83d"])
+def test_resume_reads_lf_delimited_worker_requests(tmp_path, suffix):
     source, task, config, limits = source_run(tmp_path)
     request = source / "agents/worker_reviewer1-worker/host/request.jsonl"
     instruction = "Keep\u2028these\u2029paragraphs\u0085together"
-    append_request(request, {"number": 1, "instruction": instruction})
+    append_request(request, {"number": 1, "instruction": instruction + suffix})
     append_request(request, {"number": 1, "question": "Which input?"})
     assert request_records(request) == [
         {"number": 1},
-        {"instruction": instruction},
+        {"instruction": instruction + ("?" if suffix else "")},
         {"question": "Which input?"},
     ]
     resume = load_resume(source, task, config, limits)

@@ -24,7 +24,7 @@ def emit(run_dir: Path, event_type: str, **fields) -> None:
                 "type": event_type,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
-            with (run_dir / "events.jsonl").open("a", encoding="utf-8") as stream:
+            with (run_dir / "events.jsonl").open("a", encoding="utf-8", errors="replace") as stream:
                 stream.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
     except Exception:
         _LOG.exception("Could not append harness event %s; execution continues", event_type)

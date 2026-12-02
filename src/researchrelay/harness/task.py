@@ -61,7 +61,11 @@ def read_json(path: Path) -> dict:
 def write_json(path: Path, value: dict) -> None:
     """Small status files only. Large candidate data stays in files."""
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+    temporary.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+        errors="replace",
+    )
     temporary.replace(path)
 
 

@@ -116,6 +116,6 @@ def append_request(path: Path, request: dict, *, full: bool = False) -> tuple[di
             "prior_findings",
         }
     }
-    with path.open("a", encoding="utf-8") as stream:
+    with path.open("a", encoding="utf-8", errors="replace") as stream:
         stream.write(json.dumps(delta, ensure_ascii=False, allow_nan=False) + "\n")
     return delta, len(records) + 1

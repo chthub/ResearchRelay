@@ -134,7 +134,11 @@ class RpcTransport:
             if self.compact_log:
                 archived = compact_record(record)
                 if archived is not None:
-                    self.raw.write((json.dumps(archived, ensure_ascii=False) + "\n").encode())
+                    self.raw.write(
+                        (json.dumps(archived, ensure_ascii=False) + "\n").encode(
+                            "utf-8", errors="replace"
+                        )
+                    )
             if record["type"] == "response":
                 identifier = record.get("id")
                 ticket = self.pending.get(identifier) if isinstance(identifier, str) else None

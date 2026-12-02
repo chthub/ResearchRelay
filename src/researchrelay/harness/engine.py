@@ -359,7 +359,7 @@ class Harness:
         if previous is not None and attempt > 0:
             self._snapshot(number, attempt - 1, workspace, repair)
         output = workspace / "output"
-        (workspace / "task.md").write_text(instruction + "\n")
+        (workspace / "task.md").write_text(instruction + "\n", encoding="utf-8", errors="replace")
         if repair is not None:
             write_json(workspace / "review.json", repair)
         prior_evaluation = previous["evaluation"] if previous else None
@@ -465,7 +465,9 @@ class Harness:
             return response
 
     def _answer_worker(self, job: _Worker, question: str) -> str:
-        (job.workspace / "question.md").write_text(question + "\n")
+        (job.workspace / "question.md").write_text(
+            question + "\n", encoding="utf-8", errors="replace"
+        )
         reply = self.directory / "work" / "planner" / f"worker{job.number}_reply.md"
         self._record("worker_question", experiment=job.number, question=question)
         with self.planner_lock:
@@ -486,7 +488,7 @@ class Harness:
         answer = response.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise RelayError("Planner must return a nonempty text answer to the worker question")
-        reply.write_text(answer + "\n")
+        reply.write_text(answer + "\n", encoding="utf-8", errors="replace")
         self._record("worker_answer", experiment=job.number, answer=answer)
         return answer
 

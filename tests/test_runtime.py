@@ -42,6 +42,21 @@ def test_jsonl_utf8_crlf_unicode_separators_and_raw_bytes(replay, chunk_size):
     assert transport.partial == b""
 
 
+def test_compact_rpc_log_replaces_lone_surrogate_and_dispatches_event():
+    raw = io.BytesIO()
+    events = []
+    transport = RpcTransport(io.BytesIO(), raw, events.append, compact_log=True)
+    try:
+        transport.feed(
+            b'{"type":"message_end","message":{"role":"assistant","content":"A\\ud83dB"}}\n'
+        )
+        assert events[0]["message"]["content"] == "A\ud83dB"
+        assert json.loads(raw.getvalue().split(b"\n")[1])["message"]["content"] == "A?B"
+        assert transport.protocol_errors == 0
+    finally:
+        transport.close()
+
+
 def test_response_correlation_is_not_event_order_or_completion(replay):
     transport, _, raw, events, errors = replay
     first = transport.send({"type": "prompt", "message": "synthetic"})

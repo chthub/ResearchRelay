@@ -54,7 +54,11 @@ class AgentError(RelayError):
 
 def _json(path: Path, value: object) -> None:
     # Replace contents in place: existing readonly file bind mounts retain the inode.
-    path.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False) + "\n")
+    path.write_text(
+        json.dumps(value, ensure_ascii=False, allow_nan=False) + "\n",
+        encoding="utf-8",
+        errors="replace",
+    )
 
 
 def _mount_paths(argv: list[str]) -> list[dict]:

@@ -303,9 +303,11 @@ def test_complete_workflow_keeps_candidate_in_shared_workspace(tmp_path):
     assert phases[-1] == "closed"
 
 
-def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_path):
+@pytest.mark.parametrize("suffix", ["", "\ud83d"])
+def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_path, suffix):
     question = "Should every public number be included?"
     answer = "Include every public number."
+    written = "?" if suffix else ""
 
     class QuestioningAgents(ScriptedAgents):
         def act(self, role, request, **kwargs):
@@ -316,20 +318,20 @@ def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_
                 assert request["instruction"] == "Sum the public numbers"
                 assert request["parent"] == 0
                 assert request["parent_output_directory"] == "/materials/baseline"
-                assert request["question"] == question
+                assert request["question"] == question + suffix
                 assert request["question_path"] == "/work/worker_reviewer1/question.md"
                 assert request["reply_path"] == "/work/planner/worker1_reply.md"
                 assert request["response_path"] == "/work/planner/response.json"
                 assert request["response_required"] == ["answer"]
                 assert (
                     kwargs["workspace"].parent / "worker_reviewer1/question.md"
-                ).read_text().strip() == question
-                return {"answer": answer}
+                ).read_text().strip() == question + written
+                return {"answer": answer + suffix}
             if role == "worker" and not self.calls["worker"]:
-                assert kwargs["on_question"](question) == answer
+                assert kwargs["on_question"](question + suffix) == answer + suffix
                 assert (
                     kwargs["workspace"].parent / "planner/worker1_reply.md"
-                ).read_text().strip() == answer
+                ).read_text().strip() == answer + written
             return super().act(role, request, **kwargs)
 
     result, agents, evaluator, root = run(
@@ -361,12 +363,12 @@ def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_
         {k: item[k] for k in ("phase", "experiment", "question")}
         for item in events(root)
         if item["phase"] == "worker_question"
-    ] == [{"phase": "worker_question", "experiment": 1, "question": question}]
+    ] == [{"phase": "worker_question", "experiment": 1, "question": question + written}]
     assert [
         {k: item[k] for k in ("phase", "experiment", "answer")}
         for item in events(root)
         if item["phase"] == "worker_answer"
-    ] == [{"phase": "worker_answer", "experiment": 1, "answer": answer}]
+    ] == [{"phase": "worker_answer", "experiment": 1, "answer": answer + written}]
 
 
 def test_planner_explicitly_selects_lower_scoring_candidate_after_zero_remaining_turn(tmp_path):
