@@ -123,6 +123,10 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
                 ("bash_jobs", {"action": "status", "job_id": "job"}),
                 ("bash_jobs", {"action": "status", "job_id": "job"}),
                 ("bash_jobs", {"action": "list"}),
+                ("gpu_status", {"job_id": "gpu"}),
+                ("gpu_status", {"job_id": "gpu"}),
+                ("gpu_status", {"job_id": "gpu"}),
+                ("gpu_status", {}),
                 ("bash", {"command": "echo waiting; sleep 20; tail log"}),
                 ("write", {"path": "/work/worker_reviewer1/file"}),
                 ("edit", {"path": "/work/worker_reviewer2/file"}),
@@ -154,7 +158,8 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     report = audit(run, out, {"frozen_package": str(run)})
-    assert report["waiting"]["max_job_status_calls"] == 2
+    assert report["waiting"]["max_job_status_calls"] == 6
+    assert report["waiting"]["all_gpu_status_calls"] == 2
     assert report["waiting"]["sleep_bash_calls"] == 2
     assert report["waiting"]["sleep_seconds"] == 3
     row = report["role_boundaries"]["roles"]["worker"]
@@ -299,7 +304,8 @@ def test_static_writes_do_not_count_read_open():
     assert closeout.summary([]) == {"n": 0, "mean": None, "median": None, "p90": None, "max": None}
 
 
-def test_resumed_native_history_uses_current_rpc_starts(tmp_path):
+@pytest.mark.parametrize("with_calls", [False, True])
+def test_resumed_native_history_uses_current_rpc_starts(tmp_path, with_calls):
     run = tmp_path / "run"
     put(run / "state.json", {"continuation": {"source": str(tmp_path / "old")}})
     session(
@@ -316,7 +322,8 @@ def test_resumed_native_history_uses_current_rpc_starts(tmp_path):
             native("new", "end", 15),
         ],
     )
-    jsonl(run / "agents/worker/logs/trajectory.jsonl", [{"entry": native("new", "start", 10)}])
+    if with_calls:
+        jsonl(run / "agents/worker/logs/trajectory.jsonl", [{"entry": native("new", "start", 10)}])
     report = closeout.native_requests(run, {})
-    assert [r["call_id"] for r in report["requests"]] == ["new"]
+    assert [r["call_id"] for r in report["requests"]] == (["new"] if with_calls else [])
     assert report["errors"] == []

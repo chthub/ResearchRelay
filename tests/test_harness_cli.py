@@ -19,9 +19,12 @@ EXAMPLE = Path(__file__).parents[1] / "examples/harness/sum/task.json"
 @pytest.fixture
 def runtime(tmp_path):
     models = tmp_path / "models.json"
-    models.write_text('{"providers": {}}')
+    models.write_text(json.dumps({
+        "providers": {"openai-codex": {"models": [{"id": "example-model"}]}}
+    }))
     environment, node_modules = tmp_path / "python", tmp_path / "node_modules"
-    environment.mkdir()
+    (environment / "bin").mkdir(parents=True)
+    (environment / "bin/python").symlink_to(sys.executable)
     node_modules.mkdir()
     path = tmp_path / "runtime.json"
     path.write_text(
@@ -73,7 +76,46 @@ def test_cli_reports_missing_model_descriptor(
         argv += ["--out", str(runtime.parent / "run")]
     monkeypatch.setattr(sys, "argv", argv)
     assert entrypoint.main() == 2
-    assert capsys.readouterr().err == f"ERROR: FileNotFoundError: {str(missing)!r}\n"
+    message = capsys.readouterr().err
+    assert str(missing) in message
+    assert ("roles.worker.models" if role_override else "snapshot") in message
+
+
+@pytest.mark.parametrize("command", ["check", "prepare"])
+@pytest.mark.parametrize(
+    ("change", "key", "location"),
+    [
+        ("corrupt", "snapshot", "models.json"),
+        ("wrong_shape", "snapshot", "models.json"),
+        ("no_python", "runtime_env", "python/bin/python"),
+        ("missing_skill", "roles.worker.skills", "missing-skill"),
+        ("tools_string", "default_tools", "runtime.json"),
+        ("search_key", "web_search_config", "web.json"),
+        ("typo_role", "roles.wroker", "runtime.json"),
+    ],
+)
+def test_offline_runtime_errors_name_key_and_path(runtime, command, change, key, location):
+    config = json.loads(runtime.read_text())
+    if change in {"corrupt", "wrong_shape"}:
+        (runtime.parent / "models.json").write_text(
+            "invalid {" if change == "corrupt" else '{"providers": []}'
+        )
+    elif change == "no_python":
+        (runtime.parent / "python/bin/python").unlink()
+    elif change == "missing_skill":
+        config["roles"] = {"worker": {"skills": ["missing-skill"]}}
+    elif change == "tools_string":
+        config["default_tools"] = "bash,read"
+    elif change == "typo_role":
+        config["roles"] = {"wroker": {}}
+    elif change == "search_key":
+        config["web_search_config"] = "web.json"
+        (runtime.parent / "web.json").write_text('{"tavilyApiKey":"synthetic"}')
+    runtime.write_text(json.dumps(config))
+    args = cli.parser().parse_args([command, "--task", str(EXAMPLE), "--runtime", str(runtime)])
+    with pytest.raises(RelayError) as caught:
+        cli.dispatch(args)
+    assert key in str(caught.value) and str(runtime.parent / location) in str(caught.value)
 
 
 @pytest.mark.parametrize("command", ["check", "prepare"])

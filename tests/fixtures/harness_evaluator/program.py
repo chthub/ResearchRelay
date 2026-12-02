@@ -36,7 +36,13 @@ data = int(Path(request["inputs"]["data"]).read_text())
 if operation == "generate":
     assert request["phase"] == "development"
     assert "extra" not in request["inputs"]
-    (output / "value.txt").write_text(str(data + 1))
+    target = output / "value.txt"
+    if parameters.get("bad_entry") == "symlink":
+        target.symlink_to("/inputs/data/data")
+    elif parameters.get("bad_entry") == "fifo":
+        os.mkfifo(target)
+    else:
+        target.write_text(str(data + 1))
 else:
     assert request["phase"] == "delivery"
     data += int(Path(request["inputs"]["extra"]).read_text())
@@ -44,5 +50,5 @@ else:
     destination = output / "nested" / "delivered.txt"
     if parameters.get("symlink_delivery"):
         destination.symlink_to("/inputs/data/extra")
-    else:
+    elif not parameters.get("missing_delivery"):
         destination.write_text(str(data))

@@ -767,7 +767,7 @@ class PiAgents:
         )
         private = self.root / folder
         private.mkdir(mode=0o700, exist_ok=True)
-        for name in ("logs", "host"):
+        for name in ("logs", "host", "host/launches"):
             (private / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         (private / "pi-home").mkdir(mode=0o700, exist_ok=True)
         with self._lock:
@@ -984,13 +984,14 @@ class PiAgents:
             if handle.process is not None:
                 argv = handle.process.args
                 if isinstance(argv, (list, tuple)):
-                    _json(
-                        host / "paths.json",
-                        {
-                            "paths": _mount_paths([str(a) for a in argv]),
-                            "resources": sandbox_resources,
-                        },
-                    )
+                    evidence = {
+                        "instance_id": instance,
+                        "launch": launch_number,
+                        "paths": _mount_paths([str(a) for a in argv]),
+                        "resources": sandbox_resources,
+                    }
+                    _json(host / "launches" / f"{launch_number}.json", evidence)
+                    _json(host / "paths.json", evidence)
             return session
         except BaseException:
             stack.close()
@@ -1050,22 +1051,36 @@ class PiAgents:
                 for candidate in accounts:
                     if self._quota_until.get(candidate, 0) > now:
                         continue
-                    if covers(
-                        candidate,
-                        deadline,
-                        self.config
-                        | {
-                            "runtime_env": str(self.runtime_env),
-                            "node_modules": str(self.node_modules),
-                        },
-                        self._token_refresh_event,
-                    ):
+                    # Host auth may block on I/O. Let other roles keep accounting
+                    # and running while this role checks a fallback.
+                    self._condition.release()
+                    try:
+                        eligible = covers(
+                            candidate,
+                            deadline,
+                            self.config
+                            | {
+                                "runtime_env": str(self.runtime_env),
+                                "node_modules": str(self.node_modules),
+                            },
+                            self._token_refresh_event,
+                        )
+                    finally:
+                        self._condition.acquire()
+                    if self._closed:
+                        raise AgentError("Role runner closed")
+                    checked = time.monotonic()
+                    if self._quota_until.get(candidate, 0) > checked:
+                        continue  # Another role hit quota while the lock was released.
+                    if eligible:
                         ready.append(candidate)
                     else:
-                        self._quota_until[candidate] = time.monotonic() + interval
+                        self._quota_until[candidate] = checked + interval
                 now = time.monotonic()
                 if now >= deadline:
                     raise AgentError("Run time budget exhausted while waiting for provider quota")
+                # Later probes can release the lock after an earlier account was checked.
+                ready = [p for p in ready if self._quota_until.get(p, 0) <= now]
                 # Try unused fallbacks in order before cycling recovered accounts.
                 available = next((p for p in ready if p not in self._quota_until), None)
                 if available is None:
@@ -1084,7 +1099,8 @@ class PiAgents:
                         )
                     self._condition.notify_all()
                     return
-                seconds = min(deadline - now, min(self._quota_until[p] for p in accounts) - now)
+                first_ready = min(self._quota_until.get(p, 0) for p in accounts)
+                seconds = min(deadline, first_ready) - now
                 if seconds <= 0:
                     # A cooldown expired during another account's bounded Pi refresh.
                     continue
@@ -1338,8 +1354,7 @@ class PiAgents:
                 writable = inside_response.rsplit("/", 1)[0]
                 readonly = "All" if role == "experiment_reviewer" else "Other"
                 message = (
-                    opening + "Read the last line of /materials/host/request.jsonl "
-                    "and carry out your assignment. "
+                    opening + "Apply field updates from /materials/host/request.jsonl in order. "
                     "Follow task.instructions and task.role_instruction for your role. "
                     f"Your writable directory is {writable}. "
                     f"{readonly} /work directories are read-only. "
@@ -1354,18 +1369,15 @@ class PiAgents:
                         "different content or do not exist in other sandboxes; copy the values "
                         "they need into files in your writable directory."
                         " Put check scripts and results in checks/ under your writable directory, "
-                        "outside output/. Keep output/ for prediction files and documentation only."
+                        "outside output/. Keep task deliverables under output/."
                     )
                 if role == "planner" and request.get("mode") == "answer_question":
                     message = (
                         f"Experiment {request['experiment']}'s worker has asked one question. "
-                        "Read the last line of /materials/host/request.jsonl "
-                        "for its assignment and question. "
+                        "Read /materials/host/request.jsonl for its assignment and question. "
                         "Answer only this current question; your complete answer will be returned "
                         "to that specific worker as its ask_planner tool result. "
-                        "Do not submit experiments or answer any other queued question. "
-                        "After this answer has been delivered, the harness will give you the next "
-                        'question, if any. Write {"answer": "your full reply"} '
+                        'Do not submit experiments. Write {"answer": "your full reply"} '
                         f"to {request['response_path']}. "
                     )
                 elif role == "planner":
@@ -1382,7 +1394,7 @@ class PiAgents:
                             if item.get("retries_exhausted"):
                                 lines.append("Its review still has unresolved repair findings.")
                         lines.append(
-                            "Read the last line of /materials/host/request.jsonl for the reviews "
+                            "Read /materials/host/request.jsonl for the reviews "
                             "and results in completed_experiments, "
                             f"then write your decision to {request['response_path']}."
                         )
@@ -1405,14 +1417,14 @@ class PiAgents:
                         message = (
                             "A new delivery is ready after the previous implementation repair. "
                             "Recheck prior_findings against request.selection.candidate and "
-                            "/materials/delivery using the last line of "
-                            "/materials/host/request.jsonl. "
+                            "/materials/delivery using /materials/host/request.jsonl "
+                            "with field updates applied in order. "
                             "Keep conclusions for unaffected parts. "
                         )
                     else:
                         message = (
                             "The selected candidate's delivery is ready for final review. "
-                            "Read the last line of /materials/host/request.jsonl, "
+                            "Read /materials/host/request.jsonl, "
                             "request.selection.candidate and "
                             "/materials/delivery. "
                         )
@@ -1433,7 +1445,7 @@ class PiAgents:
                         f"Address the review findings in {request['workspace']}/review.json: "
                         f"{request['repair'].get('feedback', '')}\n"
                         f"The evaluation is at {request['evaluation_path']}; "
-                        "read request.evaluation in the last line of "
+                        "read request.evaluation from "
                         "/materials/host/request.jsonl for the previous result. "
                         f"Fix the implementation in the same {request['output_directory']} "
                         "without changing the hypothesis. "

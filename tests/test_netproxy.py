@@ -58,7 +58,7 @@ def test_allowed_http_reaches_local_fake_upstream(tmp_path, monkeypatch):
 
     class Upstream(socketserver.BaseRequestHandler):
         def handle(self):
-            requests.append(self.request.recv(4096).split(b"\r\n", 1)[0])
+            requests.append(self.request.recv(4096).split(b"\r\n", 2)[:2])
             self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
 
     with socketserver.TCPServer(("127.0.0.1", 0), Upstream) as upstream:
@@ -73,7 +73,7 @@ def test_allowed_http_reaches_local_fake_upstream(tmp_path, monkeypatch):
                 client.connect(str(sock))
                 client.sendall(
                     b"GET http://user:password@allowed.org:8080/a?token=synthetic#fragment"
-                    b" HTTP/1.1\r\nHost: allowed.org:8080\r\n\r\n"
+                    b" HTTP/1.1\r\nHost: unexpected.org\r\n\r\n"
                 )
                 client.shutdown(socket.SHUT_WR)
                 chunks = []
@@ -81,7 +81,7 @@ def test_allowed_http_reaches_local_fake_upstream(tmp_path, monkeypatch):
                     chunks.append(block)
                 assert b"200 OK" in b"".join(chunks)
         upstream.shutdown()
-    assert requests == [b"GET /a?token=synthetic HTTP/1.1"]
+    assert requests == [[b"GET /a?token=synthetic HTTP/1.1", b"Host: allowed.org:8080"]]
     record = json.loads(log.read_text())
     assert record["status"] == "ok"
     assert (record["host"], record["port"], record["url"]) == (

@@ -96,7 +96,9 @@ def _slurm_state(value: str) -> str:
     state = value.split()[0].rstrip("+") if value.strip() else "UNKNOWN"
     if state in {"PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD"}:
         return "queued"
-    if state in {"RUNNING", "COMPLETING", "SIGNALING", "STAGE_OUT", "SUSPENDED", "RESIZING"}:
+    if state in {
+        "RUNNING", "COMPLETING", "SIGNALING", "STAGE_OUT", "SUSPENDED", "RESIZING", "STOPPED"
+    }:
         return "running"
     return {"COMPLETED": "succeeded", "CANCELLED": "cancelled", "TIMEOUT": "timed_out"}.get(
         state, "failed"

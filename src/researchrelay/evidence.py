@@ -13,6 +13,7 @@ import os
 import re
 import zipfile
 from collections.abc import Mapping
+from itertools import chain
 from pathlib import Path
 
 from . import providers
@@ -93,7 +94,7 @@ def check_secrets(path: Path, extra_files: Mapping[str, str] | None = None) -> N
         # is always seen with its key.
         chunk: list[bytes] = []
         size = 0
-        for line in [*handle, b""]:
+        for line in chain(handle, (b"",)):
             chunk.append(line)
             size += len(line)
             if size < 1024 * 1024 and line:

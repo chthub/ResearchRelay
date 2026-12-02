@@ -10,6 +10,7 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from ..agentbox import validate_role_mount_name, validate_sandbox_argv
@@ -61,13 +62,21 @@ def read_json(path: Path) -> dict:
 
 def write_json(path: Path, value: dict) -> None:
     """Small status files only. Large candidate data stays in files."""
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-        errors="replace",
-    )
-    temporary.replace(path)
+    write_text(path, json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+
+
+def write_text(path: Path, value: str) -> None:
+    """Atomically publish a host record without opening a workspace entry for writing."""
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", errors="replace", dir=path.parent, delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(value)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def relative_file(value: Any) -> str:
@@ -96,12 +105,16 @@ def _files(value: Any, base: Path) -> dict[str, Path]:
     return result
 
 
-def check_baseline_inputs(baseline: Path, private_inputs: Collection[Path]) -> None:
+def check_evaluator_inputs(
+    source: Path, private_inputs: Collection[Path], directory: Path, label: str
+) -> None:
     if any(
-        baseline.is_relative_to(private) or private.is_relative_to(baseline)
+        source.is_relative_to(private) or private.is_relative_to(source)
         for private in private_inputs
     ):
-        raise RelayError("Baseline must not overlap private evaluator inputs")
+        raise RelayError(f"{label} must not overlap private evaluator inputs: {source}")
+    if directory.is_relative_to(source):
+        raise RelayError(f"{label} must not contain the evaluator directory: {source}")
 
 
 def _command(value: Any) -> tuple[str, ...]:
@@ -280,19 +293,17 @@ class Task:
         for input_name in inputs:
             validate_role_mount_name(input_name)
         private_inputs = _files(raw.get("private_inputs", {}), base)
-        if any(
-            public.is_relative_to(private) or private.is_relative_to(public)
-            for public in inputs.values()
-            for private in private_inputs.values()
-        ):
-            raise RelayError("Public inputs must not expose private evaluator inputs")
+        delivery_inputs = _files(raw.get("delivery_inputs", {}), base)
+        for label, paths in (("Public inputs", inputs), ("Delivery inputs", delivery_inputs)):
+            for key, public in paths.items():
+                check_evaluator_inputs(public, private_inputs.values(), directory, f"{label}.{key}")
         evaluator = Evaluator(
             directory,
             _command(raw.get("command")),
             private_inputs,
             _command(raw["generate"]) if "generate" in raw else None,
             _command(raw["finalize"]) if "finalize" in raw else None,
-            _files(raw.get("delivery_inputs", {}), base),
+            delivery_inputs,
             parameters,
         )
         if evaluator.finalize is None:
@@ -306,7 +317,7 @@ class Task:
             else None
         )
         if baseline is not None:
-            check_baseline_inputs(baseline, private_inputs.values())
+            check_evaluator_inputs(baseline, private_inputs.values(), directory, "Baseline")
         return cls(
             name,
             instructions,

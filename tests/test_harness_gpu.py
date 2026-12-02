@@ -92,6 +92,35 @@ def managed(tmp_path):
         manager.close()
 
 
+@pytest.mark.parametrize(("field", "value", "label"), [
+    ("args", ["x\0y"], r"args\[0\]"),
+    ("args", ["\ud800"], r"args\[0\]"),
+    ("script", "file\ud800.py", "script"),
+    ("interpreter", "py\ud800", "interpreter"),
+])
+def test_run_gpu_rejects_unpassable_arguments_before_admission(managed, field, value, label):
+    manager, workspace, backend = managed
+    args = {"interpreter": "python", "script": "script.py", "minutes": 1} | {field: value}
+    with pytest.raises(RelayError, match=f"run_gpu {label}.*launcher"):
+        manager.submit(1, workspace, (), args)
+    assert not manager.jobs and not backend.specs
+
+
+def test_local_admission_uses_manager_affinity(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(4)))
+    workspace = workspace_at(tmp_path)
+    config = GPU | {"backend": "local", "local": {"cpus_per_gpu": 4, "memory_per_gpu": "8G"}}
+    manager = GPUJobs(tmp_path, config, Path(sys.prefix), backend=FakeBackend())
+    try:
+        monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0})
+        receipt = manager.submit(1, workspace, (), {
+            "interpreter": "python", "script": "script.py", "minutes": 1,
+        })
+        assert manager.jobs[receipt["job_id"]]["cpus"] == 4
+    finally:
+        manager.close()
+
+
 def test_limits_evidence_and_cancellation(managed):
     manager, workspace, backend = managed
     command = {"interpreter": "python", "script": "script.py", "minutes": 3, "args": [";", "x y"]}
@@ -426,7 +455,7 @@ def test_slurm_fake_cli_submission_status_failures_timeout_cancel_and_lost(tmp_p
         json.dumps(
             {
                 "sbatch": [0, "41;example\n"],
-                "squeue": [0, "41|PENDING|N/A\n42|RUNNING|2026-01-01T12:00:00\n"],
+                "squeue": [0, "41|PENDING|N/A\n42|STOPPED|2026-01-01T12:00:00\n"],
             }
         )
     )
@@ -807,7 +836,7 @@ def test_local_launch_record_failure_kills_and_reaps_child(tmp_path, monkeypatch
         json.dumps({"gpus": 1, "stdout": str(spec.stdout), "stderr": str(spec.stderr)})
     )
     monkeypatch.setattr(gpu_backends.subprocess, "Popen", start)
-    monkeypatch.setattr(Path, "write_text", fail_write)
+    monkeypatch.setattr(gpu_backends, "write_json", fail_write)
     handle = backend.submit(spec)
     try:
         status = backend.poll([handle])[handle]

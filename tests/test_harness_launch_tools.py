@@ -7,6 +7,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 import tomllib
 from pathlib import Path
@@ -204,6 +205,12 @@ def test_dotted_overrides_and_comparison():
 def offline_package(tmp_path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
+    environment = tmp_path / "runtime-env"
+    (environment / "bin").mkdir(parents=True)
+    (environment / "bin/python").symlink_to(sys.executable)
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("# Test skill\n")
     baseline = tmp_path / "baseline"
     baseline.mkdir()
     (baseline / "predict.py").write_text("public baseline")
@@ -225,7 +232,7 @@ def offline_package(tmp_path, monkeypatch):
         "model": "toy",
         "thinking": "high",
         "snapshot": str(tmp_path / "pi-models.json"),
-        "runtime_env": str(data),
+        "runtime_env": str(environment),
         "node_modules": str(data),
         "cpus": 2,
         "max_workers": 1,
@@ -233,7 +240,7 @@ def offline_package(tmp_path, monkeypatch):
         "seconds": 300,
         "model_calls": 20,
         "default_tools": ["+codemode"],
-        "skills": ["unchanged"],
+        "skills": ["skill"],
         "extensions": [],
     }
     write_json(tmp_path / "runtime.json", runtime)
@@ -354,7 +361,7 @@ def test_freeze_cli_real_shell_startup_and_seal(offline_package, monkeypatch, in
     assert "offline check" in (out / "validation/startup-check.log").read_text()
     assert "offline prepare" in (out / "validation/startup-check.log").read_text()
     assert not any(path.stat().st_mode & 0o222 for path in [out, *out.rglob("*")])
-    assert read_json(out / "runtime.template.json")["skills"] == ["unchanged"]
+    assert read_json(out / "runtime.template.json")["skills"] == [str(root / "skill")]
     assert read_json(out / "runtime.template.json")["memory_guard"] is True
     assert (out / "task/baseline/predict.py").read_text() == "public baseline"
     task = read_json(out / "task/task.json")
@@ -374,6 +381,37 @@ def test_freeze_cli_real_shell_startup_and_seal(offline_package, monkeypatch, in
     # Restore only this test's temporary tree so pytest can remove it.
     for path in [out, *out.rglob("*")]:
         path.chmod(0o700 if path.is_dir() else 0o600)
+
+
+def test_freeze_defaults_cpus_and_captures_external_scorer(offline_package):
+    root, _ = offline_package
+    runtime = read_json(root / "runtime.json")
+    del runtime["cpus"]
+    write_json(root / "runtime.json", runtime)
+    scorer = root / "external-evaluator"
+    scorer.mkdir()
+    (scorer / "score.py").write_text("# original scorer\n")
+    task = read_json(root / "task.json")
+    task["evaluator"]["directory"] = str(scorer)
+    write_json(root / "task.json", task)
+    out = root / "package"
+    args = parser().parse_args([
+        "freeze", "--task", str(root / "task.json"), "--runtime", str(root / "runtime.json"),
+        "--repo", str(ROOT), "--out", str(out), "--allow-dirty",
+        "--template-dir", str(ROOT / "examples/local"),
+        "--python", sys.executable, "--log-dir", str(root / "logs"),
+    ])
+    try:
+        dispatch(args)
+        (scorer / "score.py").write_text("# changed scorer\n")
+        frozen = Path(read_json(out / "task/task.json")["evaluator"]["directory"])
+        assert (frozen / "score.py").read_text() == "# original scorer\n"
+        assert read_json(out / "runtime.template.json")["cpus"] == 1
+        assert read_json(out / "deployment.json")["cpus"] == 1
+    finally:
+        for path in (out, *out.rglob("*")):
+            if path.is_dir():
+                path.chmod(0o700)
 
 
 @pytest.mark.parametrize("provider", ["openai-codex", "glm-local"])
@@ -440,6 +478,7 @@ def test_freeze_reuse_refreshes_provider_snapshots(offline_package, window, inhe
         runtime["snapshot"] = runtime["roles"]["worker"]["snapshot"]
     reuse = root / "old"
     reuse.mkdir()
+    runtime["skills"] = [str(root / "skill")]
     write_json(reuse / "runtime.template.json", runtime)
     write_json(reuse / "deployment.json", {})
     (reuse / "task").mkdir()
@@ -530,8 +569,12 @@ def test_smoke_public_stages_and_no_launch(tmp_path, monkeypatch):
     for stage in ("E7.25", "E8.0", "E8.75", "E9.5"):
         (public / f"data/{stage}.h5ad").write_text(stage)
     environment = tmp_path / "vec-agent"
-    (environment / "envs/experiment").mkdir(parents=True)
+    (environment / "envs/experiment/bin").mkdir(parents=True)
+    (environment / "envs/experiment/bin/python").symlink_to(sys.executable)
     (environment / "node_modules").mkdir()
+    skill = environment / "agent-skills/paper-lookup"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Synthetic skill\n")
 
     def export(_repo, _commit, out, *_args, **kwargs):
         assert kwargs["exact_commit"]
@@ -543,7 +586,10 @@ def test_smoke_public_stages_and_no_launch(tmp_path, monkeypatch):
     monkeypatch.setattr(tools.subprocess, "Popen", lambda *a, **kw: pytest.fail("must not launch"))
     out = tmp_path / "smoke"
     args = tools.parser().parse_args(
-        ["smoke", "--out", str(out), "--root", str(tmp_path), "--repo", str(repo), "--cpus", "1"]
+        [
+            "smoke", "--out", str(out), "--root", str(tmp_path), "--repo", str(repo),
+            "--cpus", "1", "--set", "web_search_config=null",
+        ]
     )
     result = tools.prepare_smoke(args)
     assert not result["started"]

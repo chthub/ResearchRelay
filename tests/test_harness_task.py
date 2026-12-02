@@ -198,6 +198,33 @@ def test_unknown_domain_fields_do_not_silently_change_the_workflow(tmp_path):
         Task.load(task_file(tmp_path, target_stage="E99"))
 
 
+def test_delivery_input_cannot_overlap_private_input(tmp_path):
+    path = task_file(tmp_path)
+    value = json.loads(path.read_text())
+    value["evaluator"]["finalize"] = ["/bin/true"]
+    value["evaluator"]["delivery_inputs"] = value["evaluator"]["private_inputs"]
+    path.write_text(json.dumps(value))
+    with pytest.raises(RelayError, match="Delivery inputs.*private"):
+        Task.load(path)
+
+
+def test_host_record_writes_replace_workspace_links(tmp_path):
+    from researchrelay.harness.task import write_json, write_text
+
+    unrelated = tmp_path / "unrelated"
+    unrelated.write_text("untouched")
+    target = tmp_path / "evaluation.json"
+    target.symlink_to(unrelated)
+    target.with_suffix(".json.tmp").symlink_to(unrelated)
+    write_json(target, {"valid": True})
+    assert not target.is_symlink() and json.loads(target.read_text()) == {"valid": True}
+    target.unlink()
+    target.symlink_to(unrelated)
+    write_text(target, "changed workspace text")
+    assert target.read_text() == "changed workspace text"
+    assert unrelated.read_text() == "untouched"
+
+
 def test_public_directory_cannot_expose_private_truth(tmp_path):
     with pytest.raises(RelayError, match="private"):
         Task.load(task_file(tmp_path, inputs={"all": str(EXAMPLE.parent)}))

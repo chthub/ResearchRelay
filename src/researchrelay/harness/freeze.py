@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ..common import RelayError
 from .pi_launch import resource_path, role_config
-from .task import Task, check_baseline_inputs, read_json, write_json
+from .task import Task, check_evaluator_inputs, read_json, write_json
 
 
 def add_command(commands: argparse._SubParsersAction) -> None:
@@ -347,11 +347,18 @@ def freeze(args: argparse.Namespace) -> dict:
     ):
         raise RelayError("Worktree has uncommitted/untracked changes; use --allow-dirty explicitly")
     task = absolute_task(task_path)
+    original_evaluator = Path(task["evaluator"]["directory"])
     baseline = args.baseline or (Path(task["baseline"]) if task.get("baseline") else None)
     original = baseline.resolve(strict=True) if baseline is not None else None
+    private = tuple(Path(path) for path in task["evaluator"].get("private_inputs", {}).values())
+    for label, paths in (
+        ("Public inputs", task.get("inputs", {})),
+        ("Delivery inputs", task["evaluator"].get("delivery_inputs", {})),
+    ):
+        for key, path in paths.items():
+            check_evaluator_inputs(Path(path), private, original_evaluator, f"{label}.{key}")
     if original is not None:
-        private_inputs = task["evaluator"].get("private_inputs", {})
-        check_baseline_inputs(original, tuple(Path(path) for path in private_inputs.values()))
+        check_evaluator_inputs(original, private, original_evaluator, "Baseline")
     export_source(repo, args.commit, out / "source", args.allow_dirty, args.include_untracked)
     templates = args.template_dir or resource_path("examples/slurm")
     template = read_json(templates / "template.json")
@@ -370,6 +377,17 @@ def freeze(args: argparse.Namespace) -> dict:
                 if archived.exists():
                     mapping[key] = str(archived)
     (out / "task").mkdir()
+    evaluator = Path(task["evaluator"]["directory"])
+    if not (evaluator.is_relative_to(out / "source") and evaluator.is_dir()):
+        frozen = out / "task/evaluator"
+        copy_tree(original_evaluator, frozen)
+        task["evaluator"]["directory"] = str(frozen)
+        # Private truth is a separate mount. If stored below the scorer directory,
+        # point the frozen task at the copied file as well.
+        for key, value in task["evaluator"].get("private_inputs", {}).items():
+            path = Path(value)
+            if path.is_relative_to(evaluator):
+                task["evaluator"]["private_inputs"][key] = str(frozen / path.relative_to(evaluator))
     if original is not None:
         copy_tree(original, out / "task/baseline")
         task["baseline"] = str(out / "task/baseline")
@@ -401,9 +419,16 @@ def freeze(args: argparse.Namespace) -> dict:
     previous = copy.deepcopy(config)
     # Resolve runtime file paths before relocating inherited package paths.
     for obj in (config, *config.get("roles", {}).values()):
-        for field in ("snapshot", "models", "auth_file", "runtime_env", "node_modules"):
+        for field in (
+            "snapshot", "models", "auth_file", "runtime_env", "node_modules", "web_search_config"
+        ):
             if isinstance(obj.get(field), str):
                 obj[field] = str((runtime_path.parent / Path(obj[field]).expanduser()).resolve())
+        if isinstance(obj.get("skills"), list):
+            obj["skills"] = [
+                str((runtime_path.parent / Path(p).expanduser()).resolve())
+                for p in obj["skills"]
+            ]
         if isinstance(obj.get("auth_fallbacks"), list):
             obj["auth_fallbacks"] = [
                 str((runtime_path.parent / Path(p).expanduser()).resolve())
@@ -430,6 +455,7 @@ def freeze(args: argparse.Namespace) -> dict:
             obj["snapshot"] = str(templates / provider_defaults[provider]["snapshot"])
     if args.cpus is not None:
         config["cpus"] = args.cpus
+    config.setdefault("cpus", 1)
     snapshots(config, runtime_path.parent, out)
     write_json(out / "runtime.template.json", config)
     write_json(

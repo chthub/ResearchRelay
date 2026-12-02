@@ -93,36 +93,46 @@ def _sandbox_auth(entry: dict) -> dict:
     }}
 
 
-def _refresh_pi_command(config: dict) -> list[str]:
+_PI_RESOLVE_OAUTH = """
+import { pathToFileURL } from "node:url";
+const [modules, authFile, minimum] = process.argv.slice(1);
+const load = (relative) => import(pathToFileURL(modules + "/" + relative).href);
+const { AuthStorage } = await load("@earendil-works/pi-coding-agent/dist/core/auth-storage.js");
+const { createModels } = await load("@earendil-works/pi-ai/dist/models.js");
+const { openaiCodexProvider } = await load("@earendil-works/pi-ai/dist/providers/openai-codex.js");
+const models = createModels({ credentials: AuthStorage.create(authFile) });
+models.setProvider(openaiCodexProvider());
+const auth = await models.getAuth("openai-codex", { minOAuthValidityMs: Number(minimum) });
+if (auth?.source !== "OAuth") process.exitCode = 1;
+""".strip()
+
+
+def _refresh_pi_command(config: dict, path: Path, minimum_ms: int) -> list[str]:
     override = config.get("auth_refresh_command")
     if override is not None:
         if not isinstance(override, list) or not override or any(
             not isinstance(item, str) or not item for item in override
         ):
             raise RelayError("auth_refresh_command must be a nonempty command list")
-        return list(override)
-    # Use the same Node/Pi installation as the research runtime, not a PATH pi wrapper.
+        return [*override, str(path), str(minimum_ms)]
+    # Use the same Node and pinned Pi installation as the research runtime.
     runtime = Path(config.get("runtime_env", "/missing"))
     node = shutil.which("node") or str(runtime / "bin/node")
     modules = Path(config.get("node_modules", Path(__file__).resolve().parents[3] / "node_modules"))
-    entry = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-    if not Path(node).is_file() or not entry.is_file():
+    if not Path(node).is_file() or not modules.is_dir():
         raise RelayError("Pi refresh runtime unavailable")
-    return [node, str(entry)]
-
-
-def _minimal_pi_refresh(path: Path, config: dict, deadline: float) -> None:
-    command = [
-        *_refresh_pi_command(config),
-        "--print", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
-        "--no-prompt-templates", "--no-themes", "--no-context-files",
-        "--provider", NAME, "--model", config.get("model", MODEL),
-        "--thinking", "off", "--system-prompt", "Reply OK.", "OK",
+    return [
+        node, "--input-type=module", "-e", _PI_RESOLVE_OAUTH,
+        str(modules.resolve()), str(path), str(minimum_ms),
     ]
-    environment = dict(os.environ, PI_CODING_AGENT_DIR=str(path.parent))
+
+
+def _minimal_pi_refresh(path: Path, config: dict, deadline: float, minimum_ms: int) -> None:
+    command = _refresh_pi_command(config, path, minimum_ms)
+    environment = dict(os.environ)
     for key in ("PI_SESSION_ID", "PI_SESSION_FILE", "PI_PARENT_SESSION_ID"):
         environment.pop(key, None)
-    # An empty cwd keeps project instructions/configuration out of this host-only call.
+    # OAuth resolution is host-only; never expose stdout or stderr to role tools.
     with tempfile.TemporaryDirectory(prefix="pi-auth-refresh-") as cwd:
         with subprocess.Popen(
             command, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
@@ -134,7 +144,7 @@ def _minimal_pi_refresh(path: Path, config: dict, deadline: float) -> None:
                 if child.poll() is None:
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
-    # Even a quota error can follow a successful OAuth refresh. The caller rereads auth.
+    # Reread the persisted token even if the process returned an error after rotation.
 
 
 def codex_auth_with_refresh(
@@ -174,7 +184,10 @@ def codex_auth_with_refresh(
             except _CodexTokenExpiry:
                 if time.monotonic() >= end:
                     raise TimeoutError from None
-                _minimal_pi_refresh(path, config or {}, end)
+                # Give the resolver the same validity threshold, plus a small
+                # allowance for the subprocess and re-read just after refresh.
+                minimum_ms = (valid_for_seconds + 3600 + 5) * 1000
+                _minimal_pi_refresh(path, config or {}, end, minimum_ms)
                 result = codex_auth(valid_for_seconds, str(path))
             success = True
             return result
