@@ -59,7 +59,8 @@ Decide what to try next or select a candidate."""
     )
 
 
-def test_planner_receives_results_and_active_numbers():
+@pytest.mark.parametrize(("parent", "label"), [(0, "baseline"), (1, "experiment 1")])
+def test_planner_receives_results_and_active_numbers(parent, label):
     message = role_message(
         "planner",
         {
@@ -72,7 +73,7 @@ def test_planner_receives_results_and_active_numbers():
             ],
             "history": [{"number": 2, "evaluation": {
                 **EVALUATION, "reported_metrics": {"r2": 0.9616802575, "rmse": 0.12345},
-                "parent_metrics": {"r2": 0.58, "rmse": 0.42},
+                "parent": parent, "parent_metrics": {"r2": 0.58, "rmse": 0.42},
             }}],
             "running_experiments": [{"number": 1, "instruction": "Do not repeat this assignment"}],
             "free_worker_slots": 1,
@@ -88,8 +89,8 @@ def test_planner_receives_results_and_active_numbers():
     assert message == (
         "Experiment 2 finished. Score 0.9617 (valid, passes the evaluator's goal). "
         "Review: approve. Checks passed.\n"
-        "r2: 0.9617 (parent: 0.58)\n"
-        "rmse: 0.1235 (parent: 0.42)\n"
+        f"r2: 0.9617 ({label}: 0.58)\n"
+        f"rmse: 0.1235 ({label}: 0.42)\n"
         "Evaluation file: /work/worker_reviewer2/evaluation.json\n"
         "Still running: experiment 1. Free worker slots: 1. Experiments left: 0. "
         "Time left: 40 min. Model calls left: 158.\n"

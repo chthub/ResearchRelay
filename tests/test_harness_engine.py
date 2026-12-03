@@ -190,6 +190,10 @@ def test_parent_recorded_and_passed_through_repair_and_final_review(tmp_path, pa
         selection = call["request"]["selection"]
         assert {key: selection[key] for key in expected} == expected
     planner = agents.calls["planner"][-1]["request"]
+    if parent == 1:
+        evaluation = planner["history"][1]["evaluation"]
+        assert evaluation["parent"] == 1
+        assert evaluation["parent_metrics"] == {"absolute_error": 2, "exact_match": False}
     for record in [planner["history"][1], planner["completed_experiments"][0]]:
         assert {key: record[key] for key in expected} == expected
     for filename in ("state.json", "result.json"):
@@ -199,6 +203,47 @@ def test_parent_recorded_and_passed_through_repair_and_final_review(tmp_path, pa
         e for e in events(root) if e.get("phase") == "reviewed" and e["latest"]["number"] == 2
     ]
     assert all(e["latest"]["parent"] == parent for e in reviewed)
+
+
+def test_candidate_starts_from_accepted_study_without_parent_metrics(tmp_path):
+    class StudyAgents(ScriptedAgents):
+        def reply(self, role, request, **kwargs):
+            result = super().reply(role, request, **kwargs)
+            if role == "worker" and request["kind"] == "study":
+                output = kwargs["workspace"] / "output"
+                (output / "answer.txt").rename(output / "evidence.txt")
+                return {
+                    "summary": "Saved the result as evidence.",
+                    "conclusion": "supported",
+                    "statement": "The sum is positive.",
+                }
+            if role == "worker":
+                assert request["parent"] == 1
+                assert request["parent_output_directory"] == "/work/worker_reviewer1/output"
+                source = kwargs["workspace"].parent.parent / request[
+                    "parent_output_directory"
+                ].lstrip("/")
+                shutil.copyfile(source / "evidence.txt", kwargs["workspace"] / "output/answer.txt")
+            return result
+
+    agents = StudyAgents(answers=(42, 0), proposals=[
+        {"stop": False, "experiments": [{
+            "kind": "study", "parent": 0, "instruction": "Compute the sum",
+            "question": "Is the sum positive?",
+        }]},
+        {"stop": False, "experiments": [
+            {"kind": "candidate", "parent": 1, "instruction": "Use the study's output"}
+        ]},
+        {"stop": True, "experiments": [], "selection": 2},
+    ])
+    result, _, evaluator, root = run(tmp_path, agents=agents, candidates=2)
+    assert result["status"] == "completed", result
+    assert result["history"][0]["status"] == "accepted"
+    assert evaluator.evaluated == [root / "work/worker_reviewer2/output"]
+    assert evaluator.contents == [42]
+    evaluation = agents.calls["planner"][-1]["request"]["history"][1]["evaluation"]
+    assert evaluation["reported_metrics"] == {"absolute_error": 0, "exact_match": True}
+    assert evaluation["parent_metrics"] == {}
 
 
 def events(root):

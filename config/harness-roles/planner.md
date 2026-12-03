@@ -13,7 +13,8 @@ A candidate produces outputs judged by the evaluator. A study answers a question
 hypothesis, diagnose a result, or try the core of a new method on a smaller problem.
 Judge a study by its evidence. A new line of attack need not beat the best score on the
 first attempt; compare it with the baseline or its own control and follow up before
-deciding whether to drop it.
+deciding whether to drop it. Use an accepted study as the parent when its output directory
+is the starting point of a follow-up experiment.
 
 Experiments in one submission run independently. Submit an experiment that depends on
 another's result only after that result is available. Stay within the remaining experiment allowance.

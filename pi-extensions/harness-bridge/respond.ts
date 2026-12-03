@@ -4,7 +4,7 @@ import type { HostCall } from "./host.ts";
 
 const assignment = {
   instruction: Type.String({ description: "The worker's assignment." }),
-  parent: Type.Integer({ minimum: 0, description: "0 for baseline, otherwise a completed experiment number." }),
+  parent: Type.Integer({ minimum: 0, description: "0 for baseline, otherwise the number of an earlier candidate or study." }),
 };
 const experiment = Type.Union([
   Type.Object({ ...assignment, kind: Type.Literal("candidate", { description: "Produce task outputs for scoring." }) }),

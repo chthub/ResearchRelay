@@ -359,6 +359,7 @@ class Harness:
         return {
             **{key: value for key, value in evaluation.items() if key != "metrics"},
             "reported_metrics": self.task.reported_metrics(evaluation["metrics"]),
+            "parent": parent,
             "parent_metrics": (reference or {}).get("reported_metrics", {}),
         }
 

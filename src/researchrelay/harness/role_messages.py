@@ -28,10 +28,12 @@ def _metrics(evaluation: dict) -> str:
             return f"{value:.4g}"
         return "unavailable" if value is None else str(value)
 
-    parent = evaluation.get("parent_metrics", {})
+    parent = evaluation.get("parent")
+    source = "baseline" if parent == 0 else f"experiment {parent}"
+    parent_metrics = evaluation.get("parent_metrics", {})
     return _lines(*(
         f"{key}: {readable(value)}"
-        + (f" (parent: {readable(parent[key])})" if key in parent else "")
+        + (f" ({source}: {readable(parent_metrics[key])})" if key in parent_metrics else "")
         for key, value in evaluation.get("reported_metrics", {}).items()
     ))
 
