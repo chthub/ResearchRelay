@@ -146,9 +146,14 @@ Keep the row order.
 
 Required outputs: predict.py
 
-Generator request: candidate at /inputs/candidate; phase is development or delivery.
-Generator parameters: {"threshold": 0.95, "center": true}
-Inputs added or replaced at delivery only: query at /inputs/data/query
+The host runs the task's configured command to produce outputs before scoring, \
+at delivery if your submission is selected, or both, depending on the task.
+During those runs, your submitted files are read-only at /inputs/candidate, \
+and new outputs go to /work/output.
+In the JSON passed to the command, request.phase is development before scoring \
+and delivery when producing the delivery outputs.
+The command receives request.parameters = {"threshold": 0.95, "center": true}.
+At delivery, these inputs are added or replaced: query at /inputs/data/query.
 
 CPUs assigned to this experiment: 2.
 

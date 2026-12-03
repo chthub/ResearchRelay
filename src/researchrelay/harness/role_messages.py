@@ -43,13 +43,22 @@ def _generator_context(contract: dict) -> str:
     if not contract:
         return ""
     request = contract["request"]
-    return _lines(
-        f"Generator request: candidate at {request['candidate']}; phase is {request['phase']}.",
-        _label("Generator parameters", json.dumps(request["parameters"], ensure_ascii=False))
-        if request["parameters"] else "",
-        _label("Inputs added or replaced at delivery only",
-               _input_locations(contract.get("delivery_inputs", {}))),
-    )
+    lines = [
+        "The host runs the task's configured command to produce outputs before scoring, "
+        "at delivery if your submission is selected, or both, depending on the task.",
+        f"During those runs, your submitted files are read-only at {request['candidate']}, "
+        "and new outputs go to /work/output.",
+        "In the JSON passed to the command, request.phase is development before scoring "
+        "and delivery when producing the delivery outputs.",
+    ]
+    if parameters := request["parameters"]:
+        parameters_json = json.dumps(parameters, ensure_ascii=False)
+        lines.append(f"The command receives request.parameters = {parameters_json}.")
+    if inputs := contract.get("delivery_inputs"):
+        lines.append(
+            f"At delivery, these inputs are added or replaced: {_input_locations(inputs)}."
+        )
+    return _lines(*lines)
 
 
 def _task_blocks(role: str, request: dict) -> list[str]:
