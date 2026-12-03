@@ -47,7 +47,7 @@ def candidate(n, values, parent=0, accepted=True):
     source = "/materials/baseline" if parent == 0 else f"/work/worker_reviewer{parent}/output"
     return {
         "number": n,
-        "accepted": accepted,
+        "status": "accepted" if accepted else "not_accepted",
         "instruction": f"Exact main parent is {source}/predict.py. Change only the support ranks.",
         "evaluation": {
             "score": statistics.mean(values),

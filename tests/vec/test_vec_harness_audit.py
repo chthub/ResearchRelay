@@ -51,7 +51,7 @@ def test_vec_final_implementation_counts_and_columns(tmp_path, vec_plugin, task,
     for number in range(1, 6):
         candidate = {
             "number": number,
-            "accepted": False,
+            "status": "not_accepted",
             "instruction": "Exact parent /materials/baseline.",
             "evaluation": {"score": None, "metrics": {"rows": []}},
             "review": {"verdict": "revise", "feedback": "Final review"},
@@ -113,7 +113,7 @@ def test_vec_structured_parent_priority_and_legacy_fallback(tmp_path, vec_plugin
             for seed in (0, 1)
         ]
         return {
-            "number": number, "accepted": True,
+            "number": number, "status": "accepted",
             "instruction": "Exact parent /materials/baseline.",
             "evaluation": {"score": float(number), "metrics": {"rows": rows}},
             "review": {"verdict": "approve", "implementation": "as_planned"},
@@ -149,7 +149,7 @@ def vec_candidate(number, scores, instruction="", accepted=True):
     boards = ["T2:embryo:val_interp", "T2:heart:val_extrap"]
     return {
         "number": number,
-        "accepted": accepted,
+        "status": "accepted" if accepted else "not_accepted",
         "instruction": instruction,
         "evaluation": {
             "score": statistics.mean(scores),

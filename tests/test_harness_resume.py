@@ -88,6 +88,48 @@ def test_resume_requires_recorded_initial_baseline(tmp_path, baseline_dir):
         load_resume(source, current, config, limits)
 
 
+@pytest.mark.parametrize("when", ["scored", "under_review"])
+def test_resume_reviews_scored_selection_without_rescoring(tmp_path, when):
+    class InterruptResearch(ScriptedAgents):
+        def reply(self, role, request, **kwargs):
+            if when == "scored" and role == "planner" and request["history"]:
+                raise RelayError("Interrupted after scoring")
+            if when == "under_review" and role == "experiment_reviewer":
+                original.deadline = time.monotonic() - 1
+            return super().reply(role, request, **kwargs)
+
+    fixture, task, config, limits = source_run(tmp_path / "fixture")
+    limits = replace(limits, candidates=1)
+    source = tmp_path / "original"
+    source.mkdir()
+    for name in ("runtime-config.json", "task-view.json", "evaluation-contract.json"):
+        shutil.copyfile(fixture / name, source / name)
+    original = Harness(
+        task, source, evaluator=FakeEvaluator(), limits=limits,
+        agents=InterruptResearch(selection=1, proposals=[
+            {"stop": False, "experiments": [
+                {"kind": "candidate", "parent": 0, "instruction": "A"},
+            ]},
+        ]), deadline=time.monotonic() + limits.seconds,
+    )
+    first = original.run()
+    assert first["status"] == "interrupted" and first["history"][0]["status"] == when
+    assert not (source / "delivery").exists()
+    if when == "under_review":
+        assert first["error"]["type"] == "TimeoutError" and first["requested_selection"] == 1
+
+    continued_evaluator, continued_agents = FakeEvaluator(), ScriptedAgents(selection=1)
+    continued = Harness(
+        task, tmp_path / "continued", agents=continued_agents, evaluator=continued_evaluator,
+        limits=limits, deadline=time.monotonic() + limits.seconds,
+    ).run(resume=load_resume(source, task, config, limits))
+    assert continued["status"] == "completed", continued
+    assert continued["selection"]["status"] == "accepted"
+    assert not continued_evaluator.evaluated and not continued_agents.calls["worker"]
+    assert len(continued_agents.calls["experiment_reviewer"]) == 1
+    assert len(continued_agents.calls["planner"]) == int(when == "scored")
+
+
 def test_resume_retries_first_finish_review_without_planning_or_scoring(tmp_path):
     class InterruptedFinish(ScriptedAgents):
         def reply(self, role, request, **kwargs):
@@ -286,7 +328,7 @@ def test_saved_worker_assessed_then_next_experiment_and_delivery(tmp_path):
     assert [r["number"] for r in result["history"]] == [1, 2]
     assert [r["request"]["number"] for r in agents.calls["worker"]] == [2]
     assert agents.calls["planner"][0]["request"]["remaining_candidates"] == 1
-    assert result["model_calls"] == 9  # Three historical + six new role calls.
+    assert result["model_calls"] == 8  # Three historical + five new role calls.
     assert result["elapsed_seconds"] >= 5
     assert result["admitted"] == 2 and result["pending_experiments"] == []
     trail = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()]
@@ -365,7 +407,7 @@ def test_incomplete_initial_worker_restarts_empty_without_changing_source_or_sav
     assert worker[0]["request"]["number"] == 1 and worker[0]["request"]["instruction"] == "Sum"
     assert worker[0]["request"]["attempt"] == 0
     assert not (output / "work/worker_reviewer1/unfinished.txt").exists()
-    assert result["admitted"] == 2 and result["model_calls"] == 8
+    assert result["admitted"] == 2 and result["model_calls"] == 7
     assert original == {
         p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()
     }
@@ -523,7 +565,7 @@ def test_resume_retains_reused_evaluation_fingerprint_without_stale_marker(tmp_p
         "evaluation_fingerprint": evaluation_fingerprint(
             task, source / "work/worker_reviewer1/output"
         ),
-        "accepted": True,
+        "status": "accepted",
     }
     state.update(history=[record], pending_experiments=[])
     (source / "result.json").write_text(json.dumps(state))
@@ -693,8 +735,8 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
     )
     assert first["status"] == "interrupted" and first["pending_experiments"] == []
     assert [item["number"] for item in first["history"]] == [1, 2]
-    assert all(item["accepted"] for item in first["history"])
-    assert first["baseline"]["accepted"] and first["baseline"]["evaluation_fingerprint"]
+    assert all(item["status"] == "scored" for item in first["history"])
+    assert first["baseline"]["status"] == "accepted" and first["baseline"]["evaluation_fingerprint"]
     chosen = first["baseline"] if selection == 0 else first["history"][1]
     if fingerprint == "missing":
         chosen.pop("evaluation_fingerprint")
@@ -723,7 +765,7 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
             if fingerprint == "missing"
             else "Candidate files changed since the recorded evaluation"
         )
-        assert not rejected["accepted"] and rejected["delivery_error"] == reason
+        assert rejected["status"] != "accepted" and rejected["delivery_error"] == reason
         assert len(corrections) == 2  # The scripted planner submits the same selection again.
         assert all(reason in event["issue"] for event in corrections)
         assert all("not deliverable" in event["issue"] for event in corrections)

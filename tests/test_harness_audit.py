@@ -103,7 +103,7 @@ def test_event_duration_and_reuse_are_authoritative(tmp_path):
     out.mkdir()
     put(
         root / "result.json",
-        {"history": [{"number": 1, "accepted": True, "evaluation": {"score": 3}}]},
+        {"history": [{"number": 1, "status": "accepted", "evaluation": {"score": 3}}]},
     )
     controlled = []
     for kind, stamp in [

@@ -658,7 +658,7 @@ def _segment(run_dir: Path, out_dir: Path, private_paths: list[str]) -> dict:
                 strict=True,
             )
             candidates.append(
-                {**pending, "accepted": None, "evaluation": evaluation, "pending": True}
+                {**pending, "evaluation": evaluation, "pending": True}
             )
     warnings: list[dict] = []
     events = list(read_jsonl(run_dir / "events.jsonl", strict=True, warnings=warnings))
@@ -700,7 +700,7 @@ def _segment(run_dir: Path, out_dir: Path, private_paths: list[str]) -> dict:
                 "kind": c.get("kind", "candidate"),
                 **{key: c[key] for key in ("question", "conclusion", "statement") if key in c},
                 "score": c.get("evaluation", {}).get("score"),
-                "accepted": c.get("accepted"),
+                "accepted": c.get("status") == "accepted",
                 "pending": c.get("pending", False),
                 "repair_rounds": c.get("attempt", 0),
                 "evaluation_seconds": {

@@ -148,9 +148,12 @@ class GatedAgents(ScriptedRole):
 
 
 class OrderedEvaluator:
-    def __init__(self, trace: Trace, *, passed: set[str] | None = None):
+    def __init__(
+        self, trace: Trace, *, passed: set[str] | None = None, invalid: set[str] | None = None,
+    ):
         self.trace = trace
         self.passed = passed or set()
+        self.invalid = invalid or set()
         self.closed = False
         self.evaluated: list[str] = []
 
@@ -158,6 +161,8 @@ class OrderedEvaluator:
         label = (candidate / "answer.txt").read_text()
         self.trace.add("evaluate", label)
         self.evaluated.append(label)
+        if label in self.invalid:
+            return Evaluation(False, None)
         return Evaluation(True, 1.0, label in self.passed)
 
     def deliver(
@@ -256,7 +261,7 @@ def assert_closed(result: dict, agents: GatedAgents, evaluator: OrderedEvaluator
 def test_parallel_pipeline_evaluates_and_reviews_before_peer_worker_finishes(tmp_path: Path):
     trace = Trace()
     agents = GatedAgents([proposal("A", "B")], ["A", "B"], trace)
-    evaluator = OrderedEvaluator(trace)
+    evaluator = OrderedEvaluator(trace, invalid={"B"})
     instance = harness(tmp_path, agents, evaluator, candidates=2, workers=2)
     main = threading.get_ident()
 
@@ -278,8 +283,8 @@ def test_parallel_pipeline_evaluates_and_reviews_before_peer_worker_finishes(tmp
     assert trace.when("evaluate", "A") > trace.when("worker_end", "A")
     assert all(
         thread != main
-        for event, _, _, thread in trace.rows
-        if event in {"worker_start", "evaluate", "review_result"}
+        for event, label, _, thread in trace.rows
+        if event in {"worker_start", "evaluate"} or (event == "review_result" and label == "B")
     )
     assert all(
         thread == main
@@ -324,17 +329,17 @@ def test_single_submission_per_turn_waits_for_batch_results(tmp_path: Path):
     result = controlled(instance, agents, control)
     assert agents.peak == 1 and evaluator.evaluated == list("ABC")
     for left, right in zip("AB", "BC", strict=True):
-        assert trace.when("worker_start", right) > trace.when("review_result", left)
+        assert trace.when("worker_start", right) > trace.when("evaluate", left)
     assert len(agents.planner_requests) == 4
     assert agents.planner_requests[-1]["remaining_candidates"] == 0
     for index, request in enumerate(agents.planner_requests):
         assert [item["instruction"] for item in request["history"]] == list("ABC"[:index])
         if index:
             latest = request["history"][-1]
-            assert latest["accepted"] and latest["review"]["verdict"] == "approve"
+            assert latest["status"] == "scored" and "review" not in latest
             assert latest["evaluation"]["score"] == 1.0
             assert trace.when("planner", str(3 - index)) > trace.when(
-                "review_done", "ABC"[index - 1]
+                "evaluate", "ABC"[index - 1]
             )
     assert_closed(result, agents, evaluator)
 
@@ -364,7 +369,7 @@ def test_old_execution_fields_are_ignored_and_whole_batch_finishes_before_replan
         agents.release["D"].set()
         wait(agents.started["E"])
         agents.release["E"].set()
-        wait(agents.reviewed["E"])
+        wait(agents.finished["E"])
         assert len(agents.planner_requests) == 1
         agents.release["B"].set()
 
@@ -373,7 +378,7 @@ def test_old_execution_fields_are_ignored_and_whole_batch_finishes_before_replan
     assert trace.when("worker_start", "C") < trace.when("worker_end", "B")
     planner_rows = [stamp for event, _, stamp, _ in trace.rows if event == "planner"]
     assert len(planner_rows) == 2 and planner_rows[1] > max(
-        trace.when("review_done", label) for label in "ABCDE"
+        trace.when("evaluate", label) for label in "ABCDE"
     )
     assert all("execution" not in item for item in result["history"])
     assert_closed(result, agents, evaluator)
@@ -384,7 +389,7 @@ def test_parallel_limit_keeps_slot_until_review_then_refills_without_waiting_for
 ):
     trace = Trace()
     agents = GatedAgents([proposal(*"ABCD")], list("ABCD"), trace)
-    evaluator = OrderedEvaluator(trace)
+    evaluator = OrderedEvaluator(trace, invalid={"B"})
     instance = harness(tmp_path, agents, evaluator, candidates=4, workers=2)
     agents.review_release["B"].clear()
 
@@ -475,7 +480,7 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
 
     def record(phase: str, **fields) -> None:
         original(phase, **fields)
-        if phase == "reviewed":
+        if phase in {"scored", "reviewed"}:
             recorded[fields["latest"]["instruction"]].set()
 
     instance._record = record
@@ -520,12 +525,55 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
     assert [r["remaining_candidates"] for r in requests] == [6, 3, 0, 0, 0]
     assert 0 < requests[1]["remaining_wall_seconds"] < 15
     assert requests[1]["remaining_model_calls"] == 195  # 1 planner, 3 workers, 1 review.
-    assert requests[1]["completed_experiments"][0]["accepted"] is False
+    assert requests[1]["completed_experiments"][0]["status"] == "not_accepted"
     assert requests[-1]["free_worker_slots"] == 3
     assert agents.peak == 3
 
 
+def test_rolling_children_share_one_parent_review_across_plans(tmp_path: Path):
+    trace = Trace()
+    first_children = proposal("B", "C", "D")
+    for item in first_children["experiments"][:2]:
+        item["parent"] = 1
+    later_child = proposal("E")
+    later_child["experiments"][0]["parent"] = 1
+    agents = GatedAgents([proposal("A"), first_children, later_child], list("ABCDE"), trace)
+    evaluator = OrderedEvaluator(trace)
+    instance = harness(tmp_path, agents, evaluator, candidates=5, workers=2, planner_mode="rolling")
+    later_admitted = threading.Event()
+    original = instance._record
+
+    def record(phase: str, **fields) -> None:
+        original(phase, **fields)
+        if phase == "admitted" and instance.admitted == 5:
+            later_admitted.set()
+
+    instance._record = record
+    agents.review_release["A"].clear()
+
+    def control():
+        wait(agents.started["A"])
+        assert not agents.review_started["A"].is_set()
+        agents.release["A"].set()
+        wait(agents.review_started["A"])
+        wait(agents.started["D"])
+        agents.release["D"].set()
+        wait(later_admitted)
+        assert all(not agents.started[label].is_set() for label in "BCE")
+        agents.review_release["A"].set()
+        for label in "BCE":
+            wait(agents.started[label])
+            agents.release[label].set()
+
+    result = controlled(instance, agents, control)
+    assert result["status"] == "completed", result
+    assert trace.labels("review_result") == ["A"]
+    assert all(trace.when("worker_start", x) > trace.when("review_done", "A") for x in "BCE")
+    assert [item["status"] for item in result["history"]] == ["accepted"] + ["scored"] * 4
+
+
 def test_rolling_resume_keeps_out_of_order_results_and_pending_experiments(tmp_path: Path):
+
     trace = Trace()
     second_turn_answered = threading.Event()
 
@@ -668,7 +716,7 @@ def test_default_single_worker_limit_runs_one_assumption_at_a_time(
 
     result = controlled(instance, agents, control)
     assert agents.peak == 1 and evaluator.evaluated == ["A", "B"]
-    assert trace.when("worker_start", "B") > trace.when("review_done", "A")
+    assert trace.when("worker_start", "B") > trace.when("evaluate", "A")
     assert_closed(result, agents, evaluator)
 
 

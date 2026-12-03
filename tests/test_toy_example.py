@@ -88,14 +88,14 @@ def test_toy_task_full_run_with_fake_model(tmp_path, monkeypatch):
     )
     result = cli.dispatch(args)
 
-    # planner -> worker -> experiment review -> planner stop -> finish review.
+    # Planner -> worker/score -> planner stop -> deferred review -> finish review.
     assert result["status"] == "completed" and result["shutdown_confirmed"], result
     assert result["model_calls"] == 5 and cli.exit_code(args, result) == 0
     assert result["delivered"] and result["goal_met"]
     baseline = result["baseline"]["evaluation"]
     experiment = result["history"][0]
     assert not baseline["passed"] and baseline["score"] < 0.7  # Straight line.
-    assert experiment["accepted"] and experiment["evaluation"]["passed"]
+    assert experiment["status"] == "accepted" and experiment["evaluation"]["passed"]
     assert experiment["evaluation"]["score"] > 0.95 > baseline["score"]
     assert result["selection"]["number"] == 1
     assert "math.sin(2 * x)" in (out / "work/worker_reviewer1/output/predict.py").read_text()

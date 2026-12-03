@@ -498,7 +498,7 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
                 "parent": parents[n],
                 "implementation": implementation(c),
                 "score": overall["mean"],
-                "accepted": c.get("accepted"),
+                "accepted": c.get("status") == "accepted",
                 "row_count": len(rows[n]),
                 "row_problems": issues[n],
                 "boards": data,

@@ -18,7 +18,7 @@ const verdict = Type.Union([Type.Literal("approve"), Type.Literal("revise")]);
 const feedback = Type.String({ description: "Reasons for approval or specific findings the worker can fix." });
 const formats = {
   planner: {
-    description: "Plan with stop=false and a list of experiments; use an empty list only to wait for pending work. Stop with stop=true, an empty list, and selection (0 for baseline or an accepted experiment). When answering a worker question, supply only answer, the full reply sent to that worker.",
+    description: "Plan with stop=false and a list of experiments; use an empty list only to wait for pending work. Stop with stop=true, an empty list, and selection (0 for baseline or a scored or accepted candidate). When answering a worker question, supply only answer, the full reply sent to that worker.",
     schema: Type.Union([
       Type.Object({ stop: Type.Literal(false), experiments: Type.Array(experiment) }),
       Type.Object({ stop: Type.Literal(true), experiments: Type.Array(experiment, { maxItems: 0 }), selection: Type.Integer({ minimum: 0 }) }),

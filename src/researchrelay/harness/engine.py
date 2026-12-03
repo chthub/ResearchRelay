@@ -6,7 +6,7 @@ import shutil
 import time
 from collections import deque
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -185,10 +185,12 @@ def _parse_plan(
     *, pending: bool, select: bool = True,
 ) -> tuple[list[dict], dict | None]:
     experiments = parse_experiments(
-        proposal, remaining, submitted={item["number"] for item in history}, allow_empty=pending,
+        proposal, remaining,
+        submitted={item["number"] for item in history if item.get("status") != "not_accepted"},
+        allow_empty=pending,
     )
     selection = (
-        selected_result(proposal, baseline, history)
+        selected_result(proposal, baseline, history, allow_scored=True)
         if select and proposal["stop"] and not pending
         else None
     )
@@ -258,6 +260,8 @@ class Harness:
         self.running: set[int] = set()
         self.notified_experiments: set[int] = set()
         self.deferred_stop = False
+        self.requested_selection: int | None = None
+        self.review_updates: list[dict] = []
 
     def _record(self, phase: str, **fields) -> None:
         with self.lock:
@@ -267,6 +271,8 @@ class Harness:
                 admitted=self.admitted,
                 planner_notified=self.notified,
                 pending_experiments=list(self.pending),
+                requested_selection=self.requested_selection,
+                review_updates=list(self.review_updates),
                 **fields,
             )
             if self.rolling:
@@ -292,9 +298,10 @@ class Harness:
         history = []
         for item in restored["history"]:
             record = dict(item)
-            candidate = Path(record["candidate"])
-            if candidate.is_relative_to(resume.source):
-                record["candidate"] = str(self.directory / candidate.relative_to(resume.source))
+            if "candidate" in record:
+                candidate = Path(record["candidate"])
+                if candidate.is_relative_to(resume.source):
+                    record["candidate"] = str(self.directory / candidate.relative_to(resume.source))
             history.append(record)
         if self.gpu is not None:
             self.gpu.restore(resume.source)
@@ -311,6 +318,8 @@ class Harness:
             self.notified_experiments = set(restored["planner_notified_experiments"])
             self.deferred_stop = restored["planner_deferred_stop"]
         self.pending = list(resume.pending)
+        self.requested_selection = restored.get("requested_selection")
+        self.review_updates = list(restored.get("review_updates", []))
         self.saved_workers = dict(resume.saved_workers)
         self.started -= resume.elapsed
         self._previous_quota = restored["provider_quota"]
@@ -323,7 +332,9 @@ class Harness:
                 **self.state["time_extensions"][-1],
                 effective_seconds=self.state["effective_seconds"],
             )
-        self._attempts = {item["number"]: item["attempt"] + 1 for item in self.history}
+        self._attempts = {
+            item["number"]: item["attempt"] + 1 for item in self.history if "attempt" in item
+        }
         self.state["continuation"] = {
             "source": str(resume.source),
             "previous_elapsed_seconds": resume.elapsed,
@@ -374,7 +385,8 @@ class Harness:
                 "summary",
                 "evaluation_path",
                 "review",
-                "accepted",
+                "status",
+                "blocked_by",
                 "repair_round",
                 "attempt",
                 "retries_exhausted",
@@ -517,24 +529,24 @@ class Harness:
                 metrics={"evaluation_stale": True},
                 feedback="Candidate modification started; evaluation stale.",
             ).to_dict()
+            stale = {
+                **previous, "status": "under_review", "evaluation_stale": True,
+                "evaluation": invalid, "reported_metrics": {},
+            }
             if Path(previous["candidate"]) == self.task.baseline:
                 # Seed only declared outputs; the supplied baseline remains untouched.
                 for name in self.task.outputs:
                     destination = output / name
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(Path(previous["candidate"]) / name, destination)
-                if previous is self.selection:
-                    self.selection = {
-                        **previous,
-                        "candidate": str(output),
-                        "evaluation_path": self._shared_path(workspace / "evaluation.json"),
-                        "evaluation": invalid,
-                        "accepted": False,
-                        "evaluation_stale": True,
-                    }
+                stale.update(
+                    candidate=str(output),
+                    evaluation_path=self._shared_path(workspace / "evaluation.json"),
+                )
             else:
-                with self.lock:
-                    previous.update(accepted=False, evaluation_stale=True, evaluation=invalid)
+                self._remember(stale)
+            if previous is self.selection:
+                self.selection = stale
             write_json(workspace / "evaluation.json", invalid)
             self._record(
                 "evaluation_invalidated",
@@ -662,12 +674,12 @@ class Harness:
         records = [*self.history, *([self.baseline] if self.baseline is not None else [])]
         for record in records:
             evaluation = record.get("evaluation", {})
-            if not evaluation.get("valid"):
+            if record.get("status") != "accepted" or not evaluation.get("valid"):
                 continue
             try:
                 verify_evaluation(self.task, record)
             except (OSError, RelayError) as error:
-                record["accepted"] = False
+                record["status"] = "not_accepted"
                 record["delivery_error"] = str(error)
 
     def _score_candidate(self, job: _Worker) -> dict:
@@ -723,9 +735,11 @@ class Harness:
             } if study else self._score_candidate(job)),
         }
 
-    def _review_result(self, result: dict, prior_findings: dict | None) -> dict:
+    def _review_result(
+        self, result: dict, prior_findings: dict | None, *, deferred: bool = False
+    ) -> dict:
         candidate = Path(result["candidate"])
-        review = self._review(
+        return self._review(
             "result",
             {
                 **(self._role_result(result) or {}),
@@ -736,6 +750,7 @@ class Harness:
                     else {}
                 ),
                 "incremental": prior_findings is not None,
+                "deferred": deferred,
                 "prior_findings": prior_findings,
                 "current_candidate": self._shared_path(candidate),
             },
@@ -743,24 +758,81 @@ class Harness:
             experiment=result["number"],
             workspace=candidate.parent,
         )
-        return {
-            **result,
-            "review": review,
-            "accepted": (
-                review["verdict"] == "approve"
-                and (result["kind"] == "study" or result["evaluation"]["valid"])
-            ),
-        }
 
-    def _remember(self, result: dict) -> None:
+    def _review_and_repair(
+        self, result: dict, max_retries: int, *, prior_findings: dict | None = None,
+        deferred: bool = False,
+    ) -> dict:
+        while True:
+            result = {**result, "status": "under_review"}
+            self._remember(result)
+            review = self._review_result(result, prior_findings, deferred=deferred)
+            if time.monotonic() >= self.deadline:
+                raise TimeoutError("Run time budget exhausted")
+            result = {**result, "review": review}
+            revise = review["verdict"] == "revise"
+            repair_round = result["repair_round"]
+            if not revise or repair_round == max_retries:
+                accepted = not revise and (
+                    result["kind"] == "study" or result["evaluation"]["valid"]
+                )
+                return {
+                    **result, "status": "accepted" if accepted else "not_accepted",
+                    **({"retries_exhausted": True} if revise else {}),
+                }
+            self._remember(result, phase="reviewed")
+            job = self._prepare_worker(
+                result["number"], result["instruction"], parent=result["parent"],
+                kind=result["kind"], question=result.get("question"),
+                repair=review, previous=result, repair_round=repair_round + 1,
+            )
+            prior_findings = review
+            submission = self._submission(job, self._work(job), repair_round + 1)
+            if deferred:
+                submission.update(
+                    review=review, score_before_review=result["score_before_review"]
+                )
+            result = submission
+
+    def _deferred_review(self, result: dict) -> dict:
+        number = result["number"]
+        score = result.get("score_before_review", result["evaluation"]["score"])
+        with self.lock:
+            self.running.add(number)
+        with self.agents.assumption():
+            if time.monotonic() >= self.deadline:
+                raise TimeoutError("Run time budget exhausted")
+            try:
+                verify_evaluation(self.task, result)
+            except (OSError, RelayError) as error:
+                result = {**result, "status": "not_accepted", "delivery_error": str(error)}
+            else:
+                result = self._review_and_repair(
+                    {**result, "score_before_review": score}, self.limits.max_worker_retries,
+                    prior_findings=result.get("review"), deferred=True,
+                )
+        with self.lock:
+            self.running.discard(number)
+            self.review_updates.append({
+                "number": number, "status": result["status"],
+                "score_changed": result["evaluation"]["score"] != score,
+                "selection": number == self.requested_selection,
+                "feedback": result.get("delivery_error")
+                or result.get("review", {}).get("feedback"),
+            })
+            self._remember(result)
+        return result
+
+    def _remember(self, result: dict, *, phase: str | None = None) -> None:
         with self.lock:
             self.history = [item for item in self.history if item["number"] != result["number"]]
             self.history.append(result)
             self.history.sort(key=lambda item: item["number"])
-            self._record("reviewed", latest=result, history=self.history)
+            status: str = result["status"]
+            default_phase = "reviewed" if status in {"accepted", "not_accepted"} else status
+            self._record(phase or default_phase, latest=result, history=self.history)
 
-    def _pipeline(self, job: _Worker, max_retries: int) -> dict:
-        prior_findings = job.request.get("repair")
+    def _pipeline(self, job: _Worker, max_retries: int, *, review: bool = False) -> dict:
         emit(
             self.directory,
             "experiment_dispatch",
@@ -768,30 +840,13 @@ class Harness:
             attempt=job.attempt,
         )
         with self.agents.assumption(), span(self.directory, "assumption", experiment=job.number):
-            for repair_round in range(max_retries + 1):
-                result = self._review_result(
-                    self._submission(job, self._work(job), repair_round), prior_findings
-                )
-                revise = result["review"]["verdict"] == "revise"
-                if revise and repair_round == max_retries:
-                    result["retries_exhausted"] = True
-                terminal = not revise or repair_round == max_retries
-                if terminal:
-                    break
-                self._remember(result)
-                prior_findings = result["review"]
-                job = self._prepare_worker(
-                    job.number,
-                    job.instruction,
-                    parent=result["parent"],
-                    kind=result["kind"],
-                    question=result.get("question"),
-                    repair=prior_findings,
-                    previous=result,
-                    repair_round=repair_round + 1,
+            result = self._submission(job, self._work(job), 0)
+            if review or result["kind"] == "study" or not result["evaluation"]["valid"]:
+                result = self._review_and_repair(
+                    result, max_retries, prior_findings=job.request.get("repair")
                 )
             else:
-                raise AssertionError("A pipeline must complete at least one attempt")
+                result["status"] = "scored"
         with self.lock:
             self.pending = [item for item in self.pending if item["number"] != job.number]
             self.running.discard(job.number)
@@ -822,24 +877,6 @@ class Harness:
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
 
-    def _parallel(self, jobs: list[_Worker], *, max_retries: int | None = None) -> list[dict]:
-        width = min(self.limits.max_workers, len(jobs))
-        self.agents.begin_worker_batch(width)
-        self._record(
-            "parallel_workers", experiments=[job.number for job in jobs], max_workers=width
-        )
-        retries = self.limits.max_worker_retries if max_retries is None else max_retries
-        with self._worker_pool(width) as pool:
-            futures = [pool.submit(self._pipeline, job, retries) for job in jobs]
-            done, _ = wait(futures, return_when=FIRST_EXCEPTION)
-            for future in futures:
-                if future in done and future.exception() is not None:
-                    future.result()
-            # Return in submission order; history is kept sorted as pipelines finish.
-            results = [future.result() for future in futures]
-        self.agents.begin_worker_batch(1)
-        return results
-
     def _completed(self, history: list[dict]) -> list[dict]:
         if not self.rolling:
             return history[self.notified :]
@@ -853,7 +890,8 @@ class Harness:
     def _plan(self) -> bool:
         with self.planner_lock:
             with self.lock:
-                history = self._finished_history() if self.rolling else self.history
+                history = self._finished_history()
+                updates = list(self.review_updates)
                 pending = bool(self.pending)
                 remaining_calls = max(0, self.limits.model_calls - self.agents.model_calls)
                 scheduling = (
@@ -874,31 +912,7 @@ class Harness:
                     if self.rolling
                     else {}
                 )
-            completed = [
-                {
-                    "number": result["number"],
-                    "parent": result["parent"],
-                    "parent_output_directory": result["parent_output_directory"],
-                    "kind": result["kind"],
-                    **(
-                        {
-                            key: result[key]
-                            for key in ("question", "conclusion", "statement", "summary_path")
-                        }
-                        if result["kind"] == "study"
-                        else {
-                            "score": result["evaluation"]["score"],
-                            "evaluation_path": result["evaluation_path"],
-                        }
-                    ),
-                    "review_path": f"/work/worker_reviewer{result['number']}/review.json",
-                    "review": result["review"],
-                    "implementation": result["review"].get("implementation"),
-                    "accepted": result["accepted"],
-                    **({"retries_exhausted": True} if result.get("retries_exhausted") else {}),
-                }
-                for result in self._completed(history)
-            ]
+            completed = [self._completion(result) for result in self._completed(history)]
             experiments: list[dict] = []
             selection: dict | None = None
             remaining = self.limits.candidates - self.admitted
@@ -920,6 +934,7 @@ class Harness:
                         "remaining_wall_seconds": max(0, self.deadline - time.monotonic()),
                         "remaining_model_calls": remaining_calls,
                         "completed_experiments": completed,
+                        "review_updates": updates,
                         **scheduling,
                     },
                     materials=self._materials(),
@@ -930,12 +945,14 @@ class Harness:
                 )
             with self.lock:
                 self.notified = len(history)
+                del self.review_updates[:len(updates)]
                 if self.rolling:
                     self.notified_experiments.update(item["number"] for item in completed)
                 self.deferred_stop = proposal["stop"] and pending
                 if proposal["stop"] and not pending:
-                    self.selection = selection
-                    self._record("selected", selection=self.selection, delivery_round=0)
+                    assert selection is not None
+                    self.requested_selection = selection["number"]
+                    self._record("selection_requested")
                     return True
                 for experiment in experiments:
                     self.admitted += 1
@@ -944,18 +961,81 @@ class Harness:
                 self._record("admitted" if experiments else "planner_waiting")
             return False
 
-    def _research(self) -> None:
-        if self.rolling:
-            self._rolling_research()
-        else:
-            while not self._plan():
-                self._run_pending()
+    @staticmethod
+    def _completion(result: dict) -> dict:
+        view = {key: result[key] for key in (
+            "number", "kind", "status", "parent", "parent_output_directory", "blocked_by",
+            "question", "conclusion", "statement", "summary_path", "evaluation_path",
+            "review", "retries_exhausted",
+        ) if key in result}
+        if "evaluation" in result:
+            view["score"] = result["evaluation"]["score"]
+        if "review" in result:
+            view["implementation"] = result["review"].get("implementation")
+            view["review_path"] = f"/work/worker_reviewer{result['number']}/review.json"
+        return view
 
-    def _run_rolling_experiment(self, item: dict) -> dict:
+    def _research(self) -> None:
+        while self.selection is None:
+            if self.requested_selection is None:
+                if self.rolling:
+                    self._rolling_research()
+                else:
+                    while not self._plan():
+                        self._run_pending()
+            number = self.requested_selection
+            result = self.baseline if number == 0 else next(
+                item for item in self.history if item["number"] == number
+            )
+            assert result is not None
+            if result["status"] in {"scored", "under_review"}:
+                result = self._deferred_review(result)
+            if time.monotonic() >= self.deadline:
+                raise TimeoutError("Run time budget exhausted")
+            self.requested_selection = None
+            if result["status"] == "accepted":
+                self.selection = result
+                self._record("selected", selection=result, delivery_round=0)
+
+    def _run_experiment(self, item: dict) -> dict:
         with self.lock:
             self.running.add(item["number"])
-        job = self._prepare_experiment(item)
+        job = self._prepare_worker(
+            item["number"], item["instruction"], parent=item["parent"],
+            kind=item["kind"], question=item.get("question"),
+        )
         return self._pipeline(job, self.limits.max_worker_retries)
+
+    def _dispatch_ready(
+        self, pool: ThreadPoolExecutor, futures: dict[int, Future[dict]]
+    ) -> None:
+        for number, future in list(futures.items()):
+            if future.done():
+                future.result()
+                del futures[number]
+        with self.lock:
+            parents = {item["number"]: item for item in self.history}
+            for item in list(self.pending):
+                number = item["number"]
+                if number in futures:
+                    continue
+                parent = parents.get(item["parent"]) if item["parent"] else None
+                if parent is not None and parent["status"] == "not_accepted":
+                    self.pending.remove(item)
+                    self._remember({
+                        **item, "status": "not_accepted", "blocked_by": parent["number"],
+                    })
+                elif parent is None or parent["status"] == "accepted":
+                    futures[number] = pool.submit(self._run_experiment, item)
+                elif parent["number"] not in futures:
+                    futures[parent["number"]] = pool.submit(self._deferred_review, parent)
+
+    def _wait_for_work(self, futures: dict[int, Future[dict]]) -> None:
+        if not wait(
+            futures.values(), timeout=max(0, self.deadline - time.monotonic()),
+            return_when=FIRST_COMPLETED,
+        ).done:
+            raise TimeoutError("Run time budget exhausted")
 
     def _rolling_research(self) -> None:
         width = self.limits.max_workers
@@ -963,38 +1043,35 @@ class Harness:
         with self._worker_pool(width) as pool:
             futures: dict[int, Future[dict]] = {}
             while True:
-                for number, future in list(futures.items()):
-                    if future.done():
-                        future.result()
-                        del futures[number]
+                self._dispatch_ready(pool, futures)
                 with self.lock:
-                    queued = [item for item in self.pending if item["number"] not in futures]
                     plan = not self.pending or (
-                        not self.deferred_stop and bool(self._completed(self._finished_history()))
+                        not self.deferred_stop
+                        and (self.review_updates or self._completed(self._finished_history()))
                     )
-                for item in queued:
-                    futures[item["number"]] = pool.submit(self._run_rolling_experiment, item)
                 if plan:
                     if self._plan():
                         break
-                elif not wait(
-                    futures.values(),
-                    timeout=max(0, self.deadline - time.monotonic()),
-                    return_when=FIRST_COMPLETED,
-                ).done:
-                    raise TimeoutError("Run time budget exhausted")
+                else:
+                    self._wait_for_work(futures)
         self.agents.begin_worker_batch(1)
 
-    def _prepare_experiment(self, item: dict) -> _Worker:
-        return self._prepare_worker(
-            item["number"], item["instruction"], parent=item["parent"],
-            kind=item["kind"], question=item.get("question"),
-        )
-
     def _run_pending(self) -> None:
-        jobs = [self._prepare_experiment(item) for item in self.pending]
-        if jobs:
-            self._parallel(jobs)
+        if not self.pending:
+            return
+        width = min(self.limits.max_workers, len(self.pending))
+        self.agents.begin_worker_batch(width)
+        self._record(
+            "parallel_workers", experiments=[item["number"] for item in self.pending],
+            max_workers=width,
+        )
+        with self._worker_pool(width) as pool:
+            futures: dict[int, Future[dict]] = {}
+            while self.pending or futures:
+                self._dispatch_ready(pool, futures)
+                if futures:
+                    self._wait_for_work(futures)
+        self.agents.begin_worker_batch(1)
 
     def _finish(self) -> bool:
         assert self.selection is not None
@@ -1090,10 +1167,10 @@ class Harness:
                 repair=review,
                 previous=self.selection,
             )
-            repaired = self._parallel([job], max_retries=0)[0]
+            repaired = self._pipeline(job, max_retries=0, review=True)
             self.selection = repaired
             self._record("finish_repaired", selection=repaired)
-            if not repaired["accepted"]:
+            if repaired["status"] != "accepted":
                 self._record("finish_repair_failed")
                 return False
         return False
@@ -1130,7 +1207,7 @@ class Harness:
                         evaluation.metrics, baseline=True
                     ),
                     "evaluation_fingerprint": evaluation_fingerprint(self.task, self.task.baseline),
-                    "accepted": True,
+                    "status": "accepted",
                 }
             if self.selection is None:
                 self._research()

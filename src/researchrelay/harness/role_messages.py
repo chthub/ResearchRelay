@@ -121,42 +121,24 @@ def _task_blocks(role: str, request: dict) -> list[str]:
 
 
 def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
-    lines = []
     scored = {item["number"]: item.get("evaluation") for item in request.get("history", [])}
+    lines = [
+        _review_update(item, scored.get(item["number"]))
+        for item in request.get("review_updates", [])
+        if item not in previous.get("review_updates", [])
+    ]
     reported = {item["number"]: item for item in previous.get("completed_experiments", [])}
     for result in request.get("completed_experiments", []):
         number = result["number"]
         if result == reported.get(number):
             lines.append(f"Experiment {number} finished; see the earlier result.")
             continue
-        if result.get("kind") == "study":
+        if result.get("blocked_by") is not None:
+            lines.append(_blocked(result))
+        elif result.get("kind") == "study":
             lines.append(_finding(result))
-            continue
-        evaluation = scored.get(number)
-        review = result.get("review", {})
-        score = (
-            _score(evaluation)
-            if evaluation
-            else (f"Score {result['score']:.4g}." if result.get("score") is not None else "")
-        )
-        verdict = f"Review: {review['verdict']}." if review.get("verdict") else ""
-        implementation = result.get("implementation")
-        lines.append(
-            " ".join(
-                filter(
-                    None,
-                    (
-                        f"Experiment {number} finished.",
-                        score,
-                        verdict,
-                        f"Implementation: {implementation}." if implementation else "",
-                        review.get("feedback"),
-                    ),
-                )
-            )
-        )
-        lines.append(_metrics(evaluation or {}))
-        lines.append(_label("Evaluation file", result.get("evaluation_path")))
+        else:
+            lines.append(_candidate_result(result, scored.get(number)))
     status = []
     for key, label in (("running_experiments", "Still running"), ("queued_experiments", "Queued")):
         if items := request.get(key):
@@ -182,6 +164,48 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
         if available != request["remaining_model_calls"]:
             status.append(f"Calls available now: {available}.")
     return [*lines, " ".join(status), "Decide what to try next or select a candidate."]
+
+
+def _candidate_result(result: dict, evaluation: dict | None) -> str:
+    review = result.get("review", {})
+    score = _score(evaluation) if evaluation else (
+        f"Score {result['score']:.4g}." if result.get("score") is not None else ""
+    )
+    verdict = f"Review: {review['verdict']}." if review.get("verdict") else ""
+    implementation = result.get("implementation")
+    return _lines(
+        " ".join(filter(None, (
+            f"Experiment {result['number']} finished.", score,
+            "It has not been reviewed yet." if result.get("status") == "scored" else "",
+            verdict, f"Implementation: {implementation}." if implementation else "",
+            review.get("feedback"),
+        ))),
+        _metrics(evaluation or {}),
+        _label("Evaluation file", result.get("evaluation_path")),
+    )
+
+
+def _review_update(update: dict, evaluation: dict | None) -> str:
+    number = update["number"]
+    if update["status"] == "accepted":
+        return _lines(
+            f"Experiment {number} was accepted after review."
+            + (f" Updated {_score(evaluation or {}).lower()}" if update["score_changed"] else ""),
+            _metrics(evaluation or {}) if update["score_changed"] else "",
+            update.get("feedback") or "",
+        )
+    return _lines(
+        f"Experiment {number} could not be accepted after review.",
+        update.get("feedback") or "",
+        "Choose another candidate for delivery." if update["selection"] else "",
+    )
+
+
+def _blocked(result: dict) -> str:
+    return (
+        f"Experiment {result['number']} did not start because its parent, experiment "
+        f"{result['blocked_by']}, could not be accepted."
+    )
 
 
 def _finding(result: dict) -> str:
@@ -286,6 +310,16 @@ def _review(request: dict, previous: dict, initial: bool) -> list[str]:
     ]
 
 
+def _deferred_review(request: dict, previous: dict, initial: bool) -> list[str]:
+    lines = _review(request, previous, initial)
+    if not request.get("incremental"):
+        lines[0] = (
+            f"Experiment {request['number']} was scored earlier and is now ready for review. "
+            "The files are unchanged since scoring."
+        )
+    return lines
+
+
 def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
     incremental = request.get("incremental")
     return [
@@ -371,7 +405,10 @@ def role_message(
         else:
             builder = _repair if request.get("repair") else _worker
     elif role == "experiment_reviewer":
-        builder = _study_review if request.get("kind") == "study" else _review
+        if request.get("kind") == "study":
+            builder = _study_review
+        else:
+            builder = _deferred_review if request.get("deferred") else _review
     else:
         builder = _finish
     notice = (

@@ -83,6 +83,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   const asks = request.task.instructions.includes('Ask the planner');
   const parallel = request.task.instructions.includes('parallel batch');
   const extension = request.task.instructions.includes('Extend previous worker');
+  const repairParent = request.task.instructions.includes('Repair the parent');
   const studyFirst = request.task.instructions.includes('Study first');
   const toy = request.task.name === 'toy_curve_fit';  // examples/toy end-to-end test
   let response;
@@ -101,6 +102,8 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     response = request.fake_planner_response;
   } else if (role === 'planner') {
     const done = [...new Map(requests.flatMap(r => r.completed_experiments || []).map(r => [r.number, r])).values()];
+    const rejected = new Set(requests.flatMap(r => r.review_updates || [])
+      .filter(r => r.status === 'not_accepted').map(r => r.number));
     if (studyFirst && !done.length) {
       response = {stop: false, experiments: [{kind: 'study', parent: 0,
         instruction: 'Check the sign of the public sum.',
@@ -109,7 +112,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
       response = {stop: false, experiments: [{kind: 'candidate', parent: 1,
         instruction: 'Use the study evidence to compute the answer.'}]};
     } else if (done.length && (!extension || done.length >= 2)) {
-      response = {stop: true, experiments: [], selection: done.find(x => x.kind !== 'study' && x.accepted)?.number ?? 0};
+      response = {stop: true, experiments: [], selection: done.find(x => x.kind === 'candidate' && x.status !== 'not_accepted' && !rejected.has(x.number))?.number ?? 0};
     } else if (extension && done.length) {
       response = {stop: false, experiments: [{kind: 'candidate', parent: 1, instruction:
         'Read /work/worker_reviewer1/output/answer.txt and extend that implementation.'}]};
@@ -143,7 +146,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
       fs.writeFileSync('started', '');
       const peer = request.number === 1
         ? '/work/worker_reviewer2/started'
-        : '/work/worker_reviewer1/review.json';
+        : '/work/worker_reviewer1/started';
       const deadline = Date.now() + 30000;
       while (!fs.existsSync(peer)) {
         if (Date.now() >= deadline) throw Error('Waiting for ' + peer);
@@ -174,7 +177,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
       fs.writeFileSync(path.join(request.output_directory, 'solve.py'), candidateProgram(request.repair ? 0 : 1));
     } else {
       const values = fs.readFileSync(request.task.inputs.numbers, 'utf8').trim().split(/\s+/).map(Number);
-      const offset = !asks && parallel && !request.repair && request.number === 1 ? 1 : 0;
+      const offset = !asks && (parallel || repairParent) && !request.repair && request.number === 1 ? 1 : 0;
       fs.writeFileSync(path.join(request.output_directory, 'answer.txt'), String(values.reduce((a,b) => a+b, 0) + offset) + '\n');
     }
     response = {summary: request.repair ? 'Fixed off-by-one implementation.' : 'Implemented the sum task.'};

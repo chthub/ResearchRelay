@@ -199,7 +199,7 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
         if exhausted
         else ""
     )
-    calls = 10 if generated else 6 if exhausted else 5
+    calls = 10 if generated else 7 if exhausted else 5
     result, out, events, observations, launches, released, args = prepare(
         tmp_path, monkeypatch, instructions=instructions, generated=generated, calls=calls
     )
@@ -217,7 +217,7 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
                     *(source for source, _ in context.extra_ro),
                 ]
             )
-    assert len(released) == calls
+    assert len(released) == calls - int(exhausted)  # The reselection reuses the planner process.
     assert cli.exit_code(args, result) == (1 if exhausted else 0)
     if exhausted:
         assert result["status"] == "interrupted"  # No valid candidate/baseline for selection=0.
@@ -242,22 +242,23 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
     planner = [o for o in observations if o["role"] == "planner"]
     assert "remaining_candidates" in planner[-1]["request"]
     assert "history" not in planner[-1]["request"]
-    assert len(planner[-1]["request"]["completed_experiments"]) == 1
-    completed = planner[-1]["request"]["completed_experiments"][0]
-    assert completed["score"] == latest["evaluation"]["score"]
-    assert completed["review"]["verdict"] == latest["review"]["verdict"]
-    assert (
-        completed["implementation"]
-        == latest["review"]["implementation"]
-        == ("incomplete" if exhausted else "as_planned")
-    )
+    completed = planner[1]["request"]["completed_experiments"][0]
+    assert completed["score"] == (-1 if generated else 0)
+    assert completed["status"] == "scored" and "review" not in completed
+    if exhausted:
+        assert planner[-1]["request"]["review_updates"][0]["status"] == "not_accepted"
     planner_message = next(
         e["message"] for e in events
         if e["type"] == "host_message" and e["role"] == "planner"
         and e["request"].get("completed_experiments")
     )
-    assert f"Review: {completed['review']['verdict']}." in planner_message
+    assert "It has not been reviewed yet." in planner_message
     assert completed["evaluation_path"] in planner_message
+    first_review = next(
+        e for e in events if e["type"] == "host_message" and e["role"] == "experiment_reviewer"
+    )
+    assert "The files are unchanged since scoring." in first_review["message"]
+    assert first_review["request"]["deferred"]
     assert (
         sorted(p.name for p in (out / "agents").iterdir())
         == ["finish_reviewer", "planner", "worker_reviewer1-reviewer", "worker_reviewer1-worker"]
@@ -333,7 +334,7 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
 
 @pytest.mark.parametrize("questions", [False, True], ids=["repair", "worker-questions"])
 def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeypatch, questions):
-    calls = 11 if questions else 9
+    calls = 10 if questions else 8
     result, out, events, _, launches, released, _ = prepare(
         tmp_path,
         monkeypatch,
@@ -343,8 +344,8 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
         candidates=2,
     )
     assert result["status"] == "completed" and result["model_calls"] == calls, result
-    assert len(released) == 9  # Two questions resume workers within the existing processes.
-    assert len(result["history"]) == 2 and all(r["accepted"] for r in result["history"])
+    assert len(released) == 8  # Two questions reuse existing processes.
+    assert [r["status"] for r in result["history"]] == ["accepted", "scored"]
     assert (out / "delivery/answer.txt").read_text().strip() == "42"
     intervals = [
         json.loads(line)
@@ -363,16 +364,13 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
     )
     cpu_sets = {}
     for context, _, cpus in launches:
-        if context.rpc and context.instance_id.startswith(("worker_", "experiment_reviewer_")):
+        if context.rpc and context.instance_id.startswith("worker_"):
             cpu_sets.setdefault(context.workspace.name, cpus)
-            assert cpu_sets[context.workspace.name] == cpus
         if not context.rpc:
             assert set(json.loads((context.workspace / "observed_cpus.json").read_text())) == cpus
     assert cpu_sets["worker_reviewer1"].isdisjoint(cpu_sets["worker_reviewer2"])
     if not questions:
-        # The waiting worker has seen review.json before its turn ends. The host
-        # writes it on tool acceptance, which can precede the reviewer settling.
-        assert order["review_start", 1] < order["worker_end", 2]
+        assert order["worker_end", 2] < order["review_start", 1]
         assert len(intervals) == 3
         assert result["history"][0]["attempt"] == 1
         return
@@ -414,21 +412,36 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
     assert "task" in rows[0] and all("task" not in row for row in rows[1:])
 
 
-def test_new_worker_reads_previous_worker_folder_without_session_reuse(tmp_path, monkeypatch):
-    result, out, _, observations, _, _, _ = prepare(
-        tmp_path, monkeypatch, instructions="Extend previous worker.", candidates=2, calls=8
+@pytest.mark.parametrize("repair", [False, True])
+def test_new_worker_starts_after_deferred_parent_review(tmp_path, monkeypatch, repair):
+    result, out, events, observations, _, _, _ = prepare(
+        tmp_path, monkeypatch, candidates=2, calls=10,
+        instructions="Extend previous worker." + (" Repair the parent." if repair else ""),
     )
     assert result["status"] == "completed" and len(result["history"]) == 2, result
-    workers = [o for o in observations if o["role"] == "worker"]
-    assert len(workers) == 2 and all(o["remembered_findings"] == [] for o in workers)
+    assert [r["status"] for r in result["history"]] == ["accepted", "scored"]
+    reviews = [o["request"] for o in observations if o["role"] == "experiment_reviewer"]
+    assert [r["number"] for r in reviews] == [1] * (2 if repair else 1)
+    assert reviews[0]["deferred"]
+    assert (reviews[-1].get("incremental") is True) == repair
+    assert not (out / "work/worker_reviewer2/review.json").exists()
+    last_parent_review = max(
+        i for i, event in enumerate(events) if event["type"] == "review_end"
+    )
+    child_start = next(
+        i for i, event in enumerate(events)
+        if event["type"] == "worker_start" and event["experiment"] == 2
+    )
+    assert last_parent_review < child_start
+    notice = next(
+        e["message"] for e in events
+        if e["type"] == "host_message" and "was accepted after review." in e["message"]
+    )
+    assert ("Updated score 0" in notice) == repair
+    request = next(o["request"] for o in observations
+                   if o["role"] == "worker" and o["request"]["number"] == 2)
     expected = {"parent": 1, "parent_output_directory": "/work/worker_reviewer1/output"}
-    for role in ("worker", "experiment_reviewer"):
-        request = next(
-            o["request"]
-            for o in observations
-            if o["role"] == role and o["request"].get("number") == 2
-        )
-        assert {key: request[key] for key in expected} == expected
+    assert {key: request[key] for key in expected} == expected
     assert {key: result["history"][1][key] for key in expected} == expected
     assert (out / "sessions/worker_reviewer1-worker/worker.jsonl").is_file()
     assert (out / "sessions/worker_reviewer2-worker/worker.jsonl").is_file()
@@ -449,7 +462,7 @@ def test_study_runs_without_task_outputs_and_can_start_a_candidate(tmp_path, mon
     )
     assert result["status"] == "completed", result
     study, candidate = result["history"]
-    assert study["kind"] == "study" and study["accepted"]
+    assert study["kind"] == "study" and study["status"] == "accepted"
     assert study["conclusion"] == "refuted" and study["statement"] == "The sum is positive."
     assert "evaluation" not in study
     assert candidate["parent"] == 1 and result["selection"]["number"] == 2

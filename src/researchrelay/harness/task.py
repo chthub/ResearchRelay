@@ -181,8 +181,10 @@ def parse_experiments(
     return result
 
 
-def selected_result(proposal: dict, baseline: dict | None, history: list[dict]) -> dict:
-    """Resolve a stopped planner's selection to baseline or an accepted experiment."""
+def selected_result(
+    proposal: dict, baseline: dict | None, history: list[dict], *, allow_scored: bool = False
+) -> dict:
+    """Resolve a selection; only planning can name a still unchecked candidate."""
     number = proposal.get("selection")
     result = (
         baseline
@@ -193,17 +195,15 @@ def selected_result(proposal: dict, baseline: dict | None, history: list[dict]) 
         raise RelayError(f"Study {number} cannot be selected for delivery")
     if result is not None and result.get("delivery_error"):
         raise RelayError(f"Selection {number} is not deliverable: {result['delivery_error']}")
-    if result is None or not result.get("accepted"):
-        accepted = sorted(
-            {
-                item["number"]
-                for item in history
-                if item.get("accepted") and item.get("kind") != "study"
-            }
+    eligible = {"accepted", "scored"} if allow_scored else {"accepted"}
+    if result is None or result.get("status") not in eligible:
+        choices = sorted(
+            item["number"] for item in history
+            if item.get("status") in eligible and item.get("kind") != "study"
         )
         raise RelayError(
-            f"Selection {number} is not an accepted experiment; select 0 for the baseline"
-            f" or one of the accepted experiments {accepted}"
+            f"Selection {number} is not deliverable; select 0 for the baseline "
+            f"or one of these candidates: {choices}"
         )
     return result
 

@@ -67,11 +67,14 @@ class ScriptedAgents(ScriptedRole):
                     ],
                 }
             else:
-                accepted = [item["number"] for item in request["history"] if item["accepted"]]
+                eligible = [
+                    item["number"] for item in request["history"]
+                    if item.get("status") in {"accepted", "scored"}
+                ]
                 number = (
                     self.selection
                     if self.selection is not None
-                    else (accepted[-1] if accepted else 0)
+                    else (eligible[-1] if eligible else 0)
                 )
                 response = {"stop": True, "experiments": [], "selection": number}
             return response
@@ -159,7 +162,7 @@ def run(
 def test_parent_recorded_and_passed_through_repair_and_final_review(tmp_path, parent):
     agents = ScriptedAgents(
         answers=(40, 41, 42, 42),
-        reviews=("approve", "revise", "approve", "revise", "approve", "approve"),
+        reviews=("approve",) * parent + ("revise", "approve", "revise", "approve", "approve"),
         proposals=(
             {
                 "stop": False,
@@ -203,7 +206,7 @@ def events(root):
 
 
 @pytest.mark.parametrize("implementation", ["as_planned", "deviated", "incomplete", "error"])
-def test_implementation_recorded_and_sent_to_planner(tmp_path, implementation):
+def test_implementation_recorded_on_deferred_review(tmp_path, implementation):
     class Reviewer(ScriptedAgents):
         def reply(self, role, request, **kwargs):
             result = super().reply(role, request, **kwargs)
@@ -211,10 +214,14 @@ def test_implementation_recorded_and_sent_to_planner(tmp_path, implementation):
                 result["implementation"] = implementation
             return result
 
-    result, agents, _, root = run(tmp_path, agents=Reviewer())
+    result, agents, _, root = run(tmp_path, agents=Reviewer(answers=(42, 42), proposals=[
+        {"stop": False, "experiments": [{"kind": "candidate", "parent": 0, "instruction": "A"}]},
+        {"stop": False, "experiments": [{"kind": "candidate", "parent": 1, "instruction": "B"}]},
+        {"stop": True, "experiments": [], "selection": 1},
+    ]), candidates=2)
     assert result["status"] == "completed"
     # The reviewer decides acceptance independently of implementation status.
-    assert result["history"][0]["accepted"]
+    assert result["history"][0]["status"] == "accepted"
     assert result["history"][0]["review"]["implementation"] == implementation
     for filename in ("state.json", "result.json"):
         saved = json.loads((root / filename).read_text())
@@ -225,9 +232,8 @@ def test_implementation_recorded_and_sent_to_planner(tmp_path, implementation):
     )
     review_event = next(event for event in events(root) if event["type"] == "review_end")
     assert review_event["implementation"] == implementation
-    notice = agents.calls["planner"][-1]["request"]["completed_experiments"][0]
-    assert notice["implementation"] == notice["review"]["implementation"] == implementation
-    assert notice["review"]["verdict"] == "approve"
+    notice = agents.calls["planner"][-1]["request"]["review_updates"][0]
+    assert notice["number"] == 1 and notice["status"] == "accepted"
     assert (
         agents.calls["planner"][-1]["request"]["history"][0]["review"]["implementation"]
         == implementation
@@ -250,7 +256,7 @@ def test_engine_supplies_implementation_validation_to_custom_agents(tmp_path, im
     result, _, _, _ = run(tmp_path, agents=Reviewer())
     assert result["status"] == "interrupted"
     assert "implementation" in result["error"]["message"]
-    assert result["history"] == []
+    assert result["history"][0]["status"] == "under_review"
 
 
 def test_complete_workflow_keeps_candidate_in_shared_workspace(tmp_path):
@@ -342,14 +348,11 @@ def test_worker_question_is_recorded_and_returns_through_tool(tmp_path, suffix):
         "parent": 0,
         "parent_output_directory": "/materials/baseline",
         "evaluation_path": "/work/worker_reviewer1/evaluation.json",
-        "review_path": "/work/worker_reviewer1/review.json",
         "score": result["history"][0]["evaluation"]["score"],
-        "review": result["history"][0]["review"],
-        "implementation": "as_planned",
-        "accepted": result["history"][0]["accepted"],
+        "status": "scored",
     }
     assert [item["number"] for item in result["history"]] == [1, 2]
-    assert len(evaluator.evaluated) == 2 and result["model_calls"] == 9
+    assert len(evaluator.evaluated) == 2 and result["model_calls"] == 8
     assert [
         {k: item[k] for k in ("phase", "experiment", "question")}
         for item in events(root)
@@ -473,11 +476,51 @@ def test_stop_requires_existing_accepted_integer_selection(tmp_path, selection):
 
 
 def test_stop_cannot_select_rejected_latest_result(tmp_path):
-    result, _, _, root = run(tmp_path, reviews=("revise",), retries=0, selection=1)
+    result, agents, _, root = run(tmp_path, reviews=("revise",), retries=0, selection=1)
     assert result["status"] == "interrupted"
-    assert not result["history"][0]["accepted"]
-    assert "accepted" in result["error"]["message"]
+    assert result["history"][0]["status"] == "not_accepted"
+    assert "not deliverable" in result["error"]["message"]
+    notice = agents.calls["planner"][-1]["request"]["review_updates"][0]
+    assert notice["selection"] and notice["status"] == "not_accepted"
     assert not (root / "delivery").exists()
+
+
+def test_children_dropped_if_parent_cannot_be_accepted(tmp_path):
+    agents = ScriptedAgents(answers=(41, 42), reviews=("revise",), proposals=[
+        {"stop": False, "experiments": [
+            {"kind": "candidate", "parent": 0, "instruction": "Parent"},
+            {"kind": "candidate", "parent": 0, "instruction": "Alternative"},
+        ]},
+        {"stop": False, "experiments": [
+            {"kind": "candidate", "parent": 1, "instruction": "First child"},
+            {"kind": "candidate", "parent": 1, "instruction": "Second child"},
+        ]},
+        {"stop": True, "experiments": [], "selection": 2},
+    ])
+    result, agents, evaluator, _ = run(tmp_path, agents=agents, candidates=4, retries=0)
+    assert result["status"] == "completed", result
+    assert result["admitted"] == 4 and len(evaluator.evaluated) == 2
+    assert len(agents.calls["worker"]) == 2 and len(agents.calls["experiment_reviewer"]) == 2
+    assert [item["status"] for item in result["history"]] == [
+        "not_accepted", "accepted", "not_accepted", "not_accepted",
+    ]
+    notice = agents.calls["planner"][-1]["request"]
+    assert [item["blocked_by"] for item in notice["completed_experiments"]] == [1, 1]
+    assert notice["review_updates"][0]["status"] == "not_accepted"
+
+
+def test_deferred_review_refuses_changed_scored_files(tmp_path):
+    class ChangesScoredFiles(ScriptedAgents):
+        def reply(self, role, request, **kwargs):
+            if role == "planner" and len(request["history"]) == 1 and not request["review_updates"]:
+                (kwargs["workspace"].parent / "worker_reviewer1/output/answer.txt").write_text("99")
+            return super().reply(role, request, **kwargs)
+
+    agents = ChangesScoredFiles(selection=1)
+    result, _, _, root = run(tmp_path, agents=agents)
+    assert result["history"][0]["status"] == "not_accepted"
+    assert "changed" in result["history"][0]["delivery_error"]
+    assert not agents.calls["experiment_reviewer"] and not (root / "delivery").exists()
 
 
 def test_result_repair_overwrites_same_output_and_persists_only_latest_history(tmp_path):
@@ -532,7 +575,7 @@ def test_repair_rescores_when_symlink_changes(tmp_path, retarget):
     result, _, evaluator, root = run(
         tmp_path, agents=RepairLink((42, 42), ("revise", "approve"))
     )
-    assert result["history"][0]["accepted"]
+    assert result["history"][0]["status"] == "accepted"
     assert evaluator.contents == [42, 42]
     before, after = [item["latest"] for item in events(root) if item["phase"] == "reviewed"]
     assert before["evaluation_fingerprint"] != after["evaluation_fingerprint"]
@@ -596,7 +639,7 @@ def test_repair_reuses_only_valid_scores_with_unchanged_evaluation_files(
     )
     latest = result["history"][0]
     assert latest == result["selection"]
-    assert latest["accepted"] and latest["attempt"] == 1
+    assert latest["status"] == "accepted" and latest["attempt"] == 1
     assert "evaluation_stale" not in latest
     assert "evaluation_stale" not in latest["evaluation"]["metrics"]
     pair = root / "work/worker_reviewer1"
@@ -681,7 +724,7 @@ def test_previous_score_invalidated_before_repair_worker_starts(tmp_path):
                 assert Evaluation.parse(invalid).metrics["evaluation_stale"] is True
                 state = json.loads((pair.parent.parent / "state.json").read_text())
                 assert state["history"][0]["evaluation_stale"]
-                assert not state["history"][0]["accepted"]
+                assert state["history"][0]["status"] != "accepted"
                 assert state["history"][0]["evaluation"] == invalid
                 assert json.loads((pair / "review.json").read_text()) == request["repair"]
                 assert (pair / "task.md").read_text().strip() == request["instruction"]
@@ -701,32 +744,32 @@ def test_repeated_result_repair_stops_at_limit_and_returns_latest_to_planner(tmp
         tmp_path,
         candidates=2,
         retries=retries,
-        answers=tuple(range(30, 30 + attempts)) + (42,),
-        reviews=("revise",) * attempts,
+        agents=ScriptedAgents(
+            answers=tuple(range(30, 30 + attempts)) + (42,), reviews=("revise",) * attempts,
+            proposals=(
+                {"stop": False, "experiments": [
+                    {"kind": "candidate", "parent": 0, "instruction": "First"},
+                ]},
+                {"stop": True, "experiments": [], "selection": 1},
+                {"stop": False, "experiments": [
+                    {"kind": "candidate", "parent": 0, "instruction": "Alternative"},
+                ]},
+                {"stop": True, "experiments": [], "selection": 2},
+            ),
+        ),
     )
     assert result["status"] == "completed"
     assert len(agents.calls["worker"]) == len(evaluator.evaluated) == attempts + 1
-    prior = agents.calls["planner"][1]["request"]["history"]
+    retry = agents.calls["planner"][2]["request"]
+    prior = retry["history"]
     assert len(prior) == 1 and prior[0]["repair_round"] == retries
-    assert prior[0]["retries_exhausted"] and not prior[0]["accepted"]
+    assert prior[0]["retries_exhausted"] and prior[0]["status"] != "accepted"
     assert prior[0]["review"]["verdict"] == "revise"
     assert prior[0]["evaluation"]["score"] == -(12 - retries)
     assert prior[0]["candidate"] == "/work/worker_reviewer1/output"
-    assert agents.calls["planner"][1]["request"]["completed_experiments"] == [
-        {
-            "number": 1,
-            "kind": "candidate",
-            "evaluation_path": prior[0]["evaluation_path"],
-            "parent": 0,
-            "parent_output_directory": "/materials/baseline",
-            "retries_exhausted": True,
-            "review_path": "/work/worker_reviewer1/review.json",
-            "score": prior[0]["evaluation"]["score"],
-            "review": prior[0]["review"],
-            "implementation": "as_planned",
-            "accepted": prior[0]["accepted"],
-        }
-    ]
+    assert not retry["completed_experiments"]
+    assert retry["review_updates"][0]["status"] == "not_accepted"
+    assert retry["review_updates"][0]["selection"]
     assert [item["number"] for item in result["history"]] == [1, 2]
     assert (root / "delivery/answer.txt").read_text() == "42"
 
@@ -742,7 +785,7 @@ def test_final_review_repairs_same_experiment_and_regenerates_once(tmp_path):
                 assert (pair / "task.md").read_text().strip() == request["instruction"]
                 state = json.loads((pair.parent.parent / "state.json").read_text())
                 assert state["selection"]["evaluation_stale"]
-                assert not state["selection"]["accepted"]
+                assert state["selection"]["status"] != "accepted"
                 assert state["selection"]["evaluation"]["score"] is None
             return super().reply(role, request, **kwargs)
 
@@ -753,7 +796,7 @@ def test_final_review_repairs_same_experiment_and_regenerates_once(tmp_path):
                 assert state["phase"] == "generating_delivery"
                 assert state["selection"] == state["history"][0]
                 assert state["selection"]["attempt"] == 1
-                assert state["selection"]["accepted"]
+                assert state["selection"]["status"] == "accepted"
                 assert state["selection"]["evaluation"]["score"] == 0
                 assert "evaluation_stale" not in state["selection"]
             return super().deliver(candidate, destination, experiment=experiment)
@@ -798,7 +841,7 @@ def test_baseline_final_repair_seeds_worker_zero_without_changing_baseline(tmp_p
                 state = json.loads((pair.parent.parent / "state.json").read_text())
                 assert state["selection"]["candidate"] == str(pair / "output")
                 assert state["selection"]["evaluation_stale"]
-                assert not state["selection"]["accepted"]
+                assert state["selection"]["status"] != "accepted"
                 assert state["selection"]["evaluation"]["score"] is None
                 baseline_evaluation = json.loads(
                     (pair.parent / "baseline-evaluation.json").read_text()
@@ -808,7 +851,7 @@ def test_baseline_final_repair_seeds_worker_zero_without_changing_baseline(tmp_p
                 state = json.loads((kwargs["workspace"].parent.parent / "state.json").read_text())
                 assert state["selection"] == state["history"][0]
                 assert state["selection"]["candidate"].endswith("/worker_reviewer0/output")
-                assert state["selection"]["accepted"]
+                assert state["selection"]["status"] == "accepted"
                 assert state["selection"]["evaluation"]["score"] == 0
             return super().reply(role, request, **kwargs)
 
@@ -838,7 +881,7 @@ def test_failed_final_repair_never_reselects_previous_candidate(tmp_path):
         tmp_path, answers=(41, "broken"), reviews=("approve", "revise", "approve")
     )
     assert result["status"] == "incomplete" and not result["delivered"]
-    assert not result["selection"]["accepted"]
+    assert result["selection"]["status"] != "accepted"
     assert result["selection"]["evaluation"]["score"] is None
     assert not (root / "delivery").exists()
 
@@ -861,8 +904,8 @@ def test_submitted_experiment_starts_worker_without_design_review(tmp_path):
         "starting",
         "planner",
         "admitted",
-        "worker",
         "parallel_workers",
+        "worker",
         "evaluating",
     ]
     assert "design_rejected" not in phases

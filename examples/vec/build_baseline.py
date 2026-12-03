@@ -466,7 +466,9 @@ def plan(args: argparse.Namespace) -> dict:
     )
     item = next(row for row in result["history"] if row["number"] == args.experiment)
     require(
-        item["accepted"] and item["review"]["verdict"] == "approve",
+        item.get("kind") != "study"
+        and item.get("status", "accepted" if item.get("accepted") else None) == "accepted"
+        and item["review"]["verdict"] == "approve",
         "Candidate must have an accepted original review",
     )
     require(
@@ -662,7 +664,7 @@ def plan(args: argparse.Namespace) -> dict:
         "result_history_index": result["history"].index(item),
         "review": item["review"],
         "finish_review": result.get("finish_review") if selected and not unfinished else None,
-        "accepted": item["accepted"],
+        "accepted": True,
         "repair_round": item.get("repair_round", 0),
         "development_generation_directory": str(dev / "work/output"),
         "development_request_path": str(dev / "request/request.json"),

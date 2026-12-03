@@ -265,7 +265,7 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
                 "implementation": common.implementation(c),
                 "headline": headline,
                 "stored_headline": metrics.get("headline"),
-                "accepted": c.get("accepted"),
+                "accepted": c.get("status") == "accepted",
                 "row_count": len(rows[n]),
                 "stored_row_count": len(metrics.get("rows", [])),
                 "row_problems": problems[n],

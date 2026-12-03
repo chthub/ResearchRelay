@@ -69,7 +69,7 @@ def score_candidate(n, task="T2", parent=0, delta=None, accepted=True):
     source = "/materials/baseline" if parent == 0 else f"/work/worker_reviewer{parent}/output"
     return {
         "number": n,
-        "accepted": accepted,
+        "status": "accepted" if accepted else "not_accepted",
         "instruction": f"Exact implementation parent is {source}/predict.py. "
         "Change only heart extrapolation expression.",
         "evaluation": {

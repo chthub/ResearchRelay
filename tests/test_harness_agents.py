@@ -1003,12 +1003,12 @@ def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, t
         "planner",
         fake="planner_selection_once",
         invalid_selection=1,
-        history=[{"number": 1, "accepted": False}],
-        baseline={"number": 0, "accepted": True},
+        history=[{"number": 1, "status": "not_accepted"}],
+        baseline={"number": 0, "status": "accepted"},
         response={"stop": True, "experiments": [], "selection": 0},
     )
     assert result["selection"] == 0 and result["prompts"] == 1
-    assert "Selection 1 is not an accepted experiment" in tool_replies(workspace)[0]["error"]
+    assert "Selection 1 is not deliverable" in tool_replies(workspace)[0]["error"]
 
 
 @pytest.mark.parametrize("initial", ["missing", None, True, -1, "0", 0.5, [], {}, 2, 3])
@@ -1022,7 +1022,7 @@ def test_parent_gets_one_same_session_format_correction(setup, tmp_path, initial
         "planner",
         fake="planner_parent_once",
         initial_parent=initial,
-        history=[{"number": 1, "accepted": False}],
+        history=[{"number": 1, "status": "scored"}],
         response={
             "stop": False,
             "experiments": [{"instruction": "Extend", "kind": "candidate", "parent": 1}],
@@ -1233,8 +1233,8 @@ def test_planner_jsonl_keeps_questions_and_only_new_scientific_content(setup, tm
     make, _ = setup
     runner = make()
     workspace = tmp_path / "shared/planner"
-    history = [{"number": 1, "accepted": True, "summary": "old result" * 1000}]
-    baseline = {"number": 0, "accepted": True, "attempt": 0, "evaluation_stale": False}
+    history = [{"number": 1, "status": "accepted", "summary": "old result" * 1000}]
+    baseline = {"number": 0, "status": "accepted", "attempt": 0, "evaluation_stale": False}
     act(
         runner,
         workspace,

@@ -95,6 +95,50 @@ def test_planner_receives_results_and_active_numbers():
     )
 
 
+def test_scored_candidate_is_reported_before_review():
+    result = {"number": 2, "kind": "candidate", "status": "scored", "evaluation_path": PATH}
+    request = {
+        "completed_experiments": [result], "history": [{**result, "evaluation": EVALUATION}],
+    }
+    assert role_message("planner", request, {}, initial=False) == (
+        "Experiment 2 finished. Score 0.9617 (valid, goal met). It has not been reviewed yet.\n"
+        f"Evaluation file: {PATH}\n"
+        "Decide what to try next or select a candidate."
+    )
+
+
+def test_deferred_review_outcome_and_blocked_child():
+    request = {
+        "review_updates": [
+            {"number": 1, "status": "accepted", "score_changed": True, "selection": False},
+            {
+                "number": 2, "status": "not_accepted", "selection": False,
+                "feedback": "Check failed.",
+            },
+            {"number": 4, "status": "not_accepted", "selection": True},
+        ],
+        "completed_experiments": [{"number": 3, "blocked_by": 2}],
+        "history": [{"number": 1, "evaluation": EVALUATION}],
+    }
+    assert role_message("planner", request, {}, initial=False) == (
+        "Experiment 1 was accepted after review. Updated score 0.9617 (valid, goal met).\n"
+        "Experiment 2 could not be accepted after review.\nCheck failed.\n"
+        "Experiment 4 could not be accepted after review.\nChoose another candidate for delivery.\n"
+        "Experiment 3 did not start because its parent, experiment 2, could not be accepted.\n"
+        "Decide what to try next or select a candidate."
+    )
+
+
+def test_deferred_review_first_message():
+    request = {"number": 2, "deferred": True, "evaluation": EVALUATION, "evaluation_path": PATH}
+    assert role_message("experiment_reviewer", request, {}, initial=True) == (
+        "Experiment 2 was scored earlier and is now ready for review. "
+        "The files are unchanged since scoring.\n"
+        f"Score 0.9617 (valid, goal met). Evaluation file: {PATH}\n\n"
+        "Review the implementation and saved evidence."
+    )
+
+
 def test_study_messages():
     study = {
         "number": 5, "kind": "study", "question": "Does it work?",
