@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 import pytest
-from harness_role_helpers import ScriptedRole
+from harness_role_helpers import ScriptedRole, feed_scripted_requests
 
 from researchrelay.harness import agents as agent_module
 from researchrelay.harness import pi_launch
@@ -720,6 +720,7 @@ def native_backend(tmp_path: Path, monkeypatch):
     cli = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
     cli.parent.mkdir(parents=True)
     shutil.copyfile(FIXTURE, cli)
+    feed_scripted_requests(monkeypatch, modules)
     released = []
 
     @contextmanager

@@ -248,6 +248,19 @@ def test_live_refresh_preserves_facts_summary_and_timeline(tmp_path, monkeypatch
     ]
 
 
+def test_dashboard_reads_host_only_role_journal(tmp_path):
+    run = live_dashboard_run(tmp_path, 1, 6)
+    host = run.role_root / "worker_reviewer1-worker/host"
+    mount = {"target": "/work", "source": str(run.path / "work"), "mode": "ro", "kind": "bind"}
+    (host / "paths.json").write_text(json.dumps({"paths": [mount]}))
+    with (host / "request.jsonl").open("a") as log:
+        log.write('{"instruction": "Compare the baselines."}\n')
+    roles = run.facts()["roles"]
+    (worker,) = [role for role in roles if role["id"] == "worker_reviewer1-worker"]
+    assert worker["request"]["instruction"] == "Compare the baselines."
+    assert views.path_profile(run, worker, {}) == {"paths": [mount], "path_source": "recorded"}
+
+
 def test_live_refresh_groups_events_once(tmp_path, monkeypatch):
     run = live_dashboard_run(tmp_path, 8, 160)
     run.facts()

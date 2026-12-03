@@ -115,6 +115,14 @@ def test_first_worker_message():
                 "instructions": "Fit a curve.",
                 "role_instruction": "# Worker guidance\n\nKeep the row order.\n",
                 "outputs": ["predict.py"],
+                "execution_contract": {
+                    "request": {
+                        "candidate": "/inputs/candidate",
+                        "phase": "development or delivery",
+                        "parameters": {"threshold": 0.95, "center": True},
+                    },
+                    "delivery_inputs": {"query": "/inputs/data/query"},
+                },
             },
             "run_limits": LIMITS,
             "number": 2,
@@ -138,6 +146,10 @@ Keep the row order.
 
 Required outputs: predict.py
 
+Generator request: candidate at /inputs/candidate; phase is development or delivery.
+Generator parameters: {"threshold": 0.95, "center": true}
+Inputs added or replaced at delivery only: query at /inputs/data/query
+
 CPUs assigned to this experiment: 2.
 
 Experiment 2.
@@ -158,7 +170,7 @@ def test_worker_repair_message():
         {
             "number": 2,
             "instruction": "Fit a polynomial.",
-            "evaluation": EVALUATION,
+            "evaluation": {**EVALUATION, "feedback": "The score used the public split."},
             "evaluation_path": PATH,
             "repair": {"feedback": "Fix the CSV header.\nKeep the row order."},
         },
@@ -171,6 +183,7 @@ def test_worker_repair_message():
 Review findings: Fix the CSV header.
 Keep the row order.
 Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Previous evaluation feedback: The score used the public split.
 Repair the implementation in place without changing the hypothesis."""
     )
 

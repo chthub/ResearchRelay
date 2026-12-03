@@ -16,6 +16,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
+from harness_role_helpers import feed_scripted_requests
 
 from researchrelay.common import write_json
 from researchrelay.harness import agents, pi_launch, worker_resources
@@ -59,6 +60,7 @@ def setup(tmp_path, monkeypatch):
     cli = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
     cli.parent.mkdir(parents=True)
     shutil.copyfile(FIXTURES / "fake_pi.cjs", cli)
+    feed_scripted_requests(monkeypatch, modules)
     released = []
 
     @contextmanager
@@ -194,7 +196,10 @@ def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs distinct worker and GPU masks")
-def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch):
+def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch, tmp_path):
+    public = tmp_path / "public.txt"
+    public.write_text("public data")
+
     class Backend(LocalBackend):
         ticks = 0
         jobs: dict[str, JobSpec] = {}
@@ -203,7 +208,7 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
         def submit(self, spec):
             launch = json.loads((spec.directory / "launch.json").read_text())
             assert launch["command"][-3:] == ["/work/worker_reviewer1/gpu-check.py", "x y", ";"]
-            assert all(not target.startswith("/materials/host") for _, target in launch["mounts"])
+            assert launch["mounts"] == [[str(public), "/inputs/data/public"]]
             self.jobs[spec.directory.name] = spec
             return spec.directory.name
 
@@ -244,8 +249,13 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
         workspace = runner.root.parent / "work/worker_reviewer1"
         os.sched_setaffinity(0, pool[:1])
         try:
-            assert act(runner, workspace, number=1, fake="gpu", tools=gpu.tools(1),
-                       resource_note=gpu.resource_message())["gpu_output"] == "42\n"
+            response = run_role(
+                runner, "worker", request(workspace=workspace, number=1, fake="gpu"),
+                inputs={"public": public}, materials={}, workspace=workspace,
+                deadline=time.monotonic() + 15, experiment=1, tools=gpu.tools(1),
+                resource_note=gpu.resource_message(),
+            )
+            assert response["gpu_output"] == "42\n"
             gpu.cancel_experiment(1, "worker submitted result")
         finally:
             gpu.close()
@@ -310,13 +320,9 @@ def test_prompt_response_and_readonly_mounts(setup, tmp_path):
     assert by_target["/inputs/data/train"]["source"] == str(train)
     assert by_target["/inputs/data/train"]["mode"] == "ro"
     assert by_target["/pi/auth.json"]["mode"] == "ro"
-    control = by_target["/materials/host/request.jsonl"]
-    assert control["mode"] == "ro"
-    assert control["source"] == str(saved.parent / "request.jsonl")
-    assert result["controls_hidden"] and result["host_files"] == ["request.jsonl"]
-    assert {p for p in by_target if p.startswith("/materials/host/")} == {
-        "/materials/host/request.jsonl"
-    }
+    assert result["controls_hidden"]
+    assert not any(p.startswith("/materials/host") for p in by_target)
+    assert read_request(saved.parent / "request.jsonl")["workspace"] == "/work/work"
     assert by_target["/opt/harness/harness-bridge"]["mode"] == "ro"
     assert by_target["/opt/harness/boot.py"]["mode"] == "ro"
     assert "/evidence" not in by_target
@@ -1790,9 +1796,7 @@ def test_relocated_boot_and_forwarder_with_model_socket(setup, tmp_path, monkeyp
     snapshot = json.loads(next(runner.root.glob("*-worker/host/paths.json")).read_text())
     targets = {p["target"] for p in snapshot["paths"]}
     assert "/opt/harness/netfwd.py" in targets
-    assert {p for p in targets if p.startswith("/materials/host/")} == {
-        "/materials/host/request.jsonl"
-    }
+    assert not any(p.startswith("/materials/host") for p in targets)
     assert runner.model_calls == 1  # fake provider event, no model IO
 
 

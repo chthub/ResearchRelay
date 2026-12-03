@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from harness_role_helpers import feed_scripted_requests
 
 from researchrelay import memguard
 from researchrelay.harness import agents, cli
@@ -43,6 +44,7 @@ def prepare(
     fake = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
     fake.parent.mkdir(parents=True)
     shutil.copyfile(FIXTURES / "fake_pi.cjs", fake)
+    feed_scripted_requests(monkeypatch, modules)
     task = tmp_path / "task"
     shutil.copytree(PROJECT / "tests/fixtures/sum", task)
     value = json.loads((task / "task.json").read_text())
@@ -134,9 +136,7 @@ def prepare(
         if not context.rpc:
             continue
         targets = {mount.target for mount in context.mounts}
-        assert {p for p in targets if p.startswith("/materials/host/")} == {
-            "/materials/host/request.jsonl"
-        }
+        assert not any(p.startswith("/materials/host") for p in targets)
         assert "/opt/harness/harness-bridge" in {target for _, target in context.extra_ro}
     events = [json.loads(line) for line in (out / "events.jsonl").read_text().splitlines()]
     assert all(e["timestamp"].endswith("+00:00") for e in events)

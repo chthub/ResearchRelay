@@ -232,13 +232,12 @@ for the worker.
 The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
 
-The engine composes plain-text messages in `harness/role_messages.py`. The structured journal
-stays read-only at `/materials/host/request.jsonl` (`harness/requests.py`). A fresh role gets
+The engine composes plain-text messages in `harness/role_messages.py`. A fresh role gets
 its assignment and task guidance; only the planner gets run-wide limits. Updates reuse the
 session context. A planning update includes new scores, review verdicts and findings with
-links to full evaluations, plus only the experiment numbers for active
-and queued work. Roles can look up earlier details in the request log. Host bookkeeping
-stays in `agents/<role>/host/` and is never mounted.
+links to full evaluations, plus only the experiment numbers for active and queued work.
+The structured request journal and bookkeeping stay in `agents/<role>/host/` for the
+dashboard, audit and resume. Roles receive their messages without a journal mount.
 
 Session reuse keeps context without idle processes. The planner keeps one logical session.
 In batch mode its process closes while workers run. In rolling mode it can stay open

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 
 def _label(label: str, value) -> str:
     return f"{label}: {value}" if value else ""
@@ -33,13 +35,30 @@ def _lines(*parts: str) -> str:
     return "\n".join(filter(None, parts))
 
 
+def _input_locations(inputs: dict[str, str]) -> str:
+    return ", ".join(f"{key} at {path}" for key, path in inputs.items())
+
+
+def _generator_context(contract: dict) -> str:
+    if not contract:
+        return ""
+    request = contract["request"]
+    return _lines(
+        f"Generator request: candidate at {request['candidate']}; phase is {request['phase']}.",
+        _label("Generator parameters", json.dumps(request["parameters"], ensure_ascii=False))
+        if request["parameters"] else "",
+        _label("Inputs added or replaced at delivery only",
+               _input_locations(contract.get("delivery_inputs", {}))),
+    )
+
+
 def _task_blocks(role: str, request: dict) -> list[str]:
     task = request.get("task", {})
     outputs = task.get("outputs", [])
     delivery = task.get("delivery_outputs", outputs)
     baseline = request.get("baseline") or {}
     limits = request.get("run_limits", {}) if role == "planner" else {}
-    inputs = ", ".join(f"{key} at {path}" for key, path in task.get("inputs", {}).items())
+    inputs = _input_locations(task.get("inputs", {}))
     return [
         _label("Task", task.get("instructions")),
         (task.get("role_instruction") or "").strip(),
@@ -49,6 +68,7 @@ def _task_blocks(role: str, request: dict) -> list[str]:
             _label("Delivery outputs", ", ".join(delivery)) if delivery != outputs else "",
             _label("Documentation", ", ".join(task.get("documentation_files", []))),
         ),
+        _generator_context(task.get("execution_contract", {})),
         _lines(
             _label(
                 "Baseline", _evaluation(baseline.get("evaluation"), baseline.get("evaluation_path"))
@@ -153,13 +173,16 @@ def _worker(request: dict, previous: dict, initial: bool) -> list[str]:
 def _repair(request: dict, previous: dict, initial: bool) -> list[str]:
     feedback = request["repair"].get("feedback")
     already_sent = (previous.get("repair") or {}).get("feedback")
+    evaluation = request.get("evaluation") or {}
     return [
         f"Experiment {request.get('number', 0)} needs an implementation repair.",
         *(_assignment(request) if initial else []),
         _label("Review findings", feedback)
         if feedback != already_sent
         else "The review findings still apply.",
-        _evaluation(request.get("evaluation"), request.get("evaluation_path")),
+        _evaluation(evaluation, request.get("evaluation_path")),
+        _label("Previous evaluation feedback", evaluation.get("feedback"))
+        if evaluation.get("feedback") != feedback else "",
         "Repair the implementation in place without changing the hypothesis.",
     ]
 

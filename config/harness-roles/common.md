@@ -1,7 +1,7 @@
 # Shared rules
 
 Work only on the supplied assignment. Follow the task and role guidance in the host
-message. If you need an earlier detail, consult /materials/host/request.jsonl.
+message.
 Do not seek hidden evaluator inputs, credentials or other runs, launch agents, or
 change model/account.
 

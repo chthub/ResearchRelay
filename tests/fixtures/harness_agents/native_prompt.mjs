@@ -89,7 +89,7 @@ assert.deepEqual(after.toolsAdded, before.toolsAdded);
 assert(after.sections.tools.includes('prompt_probe: Native extension summary'));
 assert(after.sections.rules.includes('Use prompt_probe only'));
 assert(after.sections.skills.includes('offline-skill'));
-assert(after.sections.addendum.includes('/materials/host/request.jsonl'));
+assert(!after.sections.addendum.includes('/materials/host/request.jsonl'));
 assert(!after.sections.addendum.includes('request.response_path'));
 writeFileSync(join(output,'before.txt'), ai.getSystemMessageText(before)+'\n');
 writeFileSync(join(output,'after.txt'), ai.getSystemMessageText(after)+'\n');

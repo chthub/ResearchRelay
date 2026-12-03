@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from harness_role_helpers import feed_scripted_requests
 
 from researchrelay.harness import agents, cli
 from researchrelay.harness.task import RESPONSE_FIELDS
@@ -53,6 +54,7 @@ def test_toy_task_full_run_with_fake_model(tmp_path, monkeypatch):
     fake = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
     fake.parent.mkdir(parents=True)
     shutil.copyfile(PROJECT / "tests/fixtures/harness_flow/fake_pi.cjs", fake)
+    feed_scripted_requests(monkeypatch, modules)
     snapshot = tmp_path / "models.json"
     snapshot.write_text(json.dumps({"providers": {"openai-codex": {"models": [{"id": "fake"}]}}}))
     runtime = tmp_path / "runtime.json"

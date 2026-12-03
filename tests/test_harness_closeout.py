@@ -159,8 +159,9 @@ def test_polling_scoped_by_launch_and_experiment_sleep_and_paths(tmp_path):
     assert report["waiting"]["sleep_seconds"] == 3
     assert report["totals"]["tool_calls"] == 26
     row = report["role_boundaries"]["roles"]["worker"]
-    assert row["outside_write_calls"] == 2
+    assert row["outside_write_calls"] == 4
     assert row["outside_writes"][0]["paths"] == ["/work/worker_reviewer2/file"]
+    assert row["outside_writes"][1]["paths"] == ["/materials/host/request.jsonl"]
     assert row["tool_calls"] == 26
     assert "harness_access_calls" not in row and "unresolved_writes" not in row
     assert report["model_latency"]["status"] == "unavailable"

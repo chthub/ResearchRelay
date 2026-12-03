@@ -31,7 +31,7 @@ if (session) {
 }
 const candidateProgram = offset => `import json,sys\nfrom pathlib import Path\nrequest=json.loads(Path(sys.argv[1]).read_text())\nname='final_numbers' if request['phase']=='delivery' else 'numbers'\nvalues=Path(request['inputs'][name]).read_text().split()\noutput=Path(sys.argv[2])\n(output/'prediction.txt').write_text(str(sum(map(int,values))+${offset})+'\\n')\n`;
 readline.createInterface({input: process.stdin}).on('line', async line => {
-  const command = JSON.parse(line);
+  const { fixture_requests: requests, ...command } = JSON.parse(line);
   const reply = data => emit({type: 'response', id: command.id, command: command.type, success: true, data});
   if (command.type === 'get_state') {
     reply({model: {provider: config.provider, id: config.model}, thinkingLevel: 'high'}); return;
@@ -71,7 +71,6 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   reply({disposition: 'started'}); emit({type: 'agent_start'});
   let call_id = 'flow_call_' + (++used);
   entry('research_model_call', {phase: 'start', call_id});
-  const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(JSON.parse);
   const request = Object.assign({}, ...requests);
   const scratch = role === 'experiment_reviewer' ? '/pi' : request.workspace;
   const save = (name, value) => fs.writeFileSync(path.join(scratch, name), JSON.stringify(value));

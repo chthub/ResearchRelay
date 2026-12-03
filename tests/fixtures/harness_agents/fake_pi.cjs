@@ -34,7 +34,7 @@ const pendingCalls = new Map();
 let callSequence = 0;
 fs.writeFileSync(path.join(sessionId === 'reviewer' ? '/pi' : process.cwd(), 'fake.pid'), String(process.pid));
 readline.createInterface({input:process.stdin}).on('line', async line => {
-  const command = JSON.parse(line);
+  const { fixture_requests, ...command } = JSON.parse(line);
   const reply = data => out({type:'response', id:command.id, command:command.type, success:true, data});
   if (command.type === 'get_state') {
     reply({model:{provider:config.provider,id:config.model}, thinkingLevel:'high'});
@@ -71,9 +71,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   }
   if (command.type !== 'prompt') { reply({}); return; }
   ++prompts;
-  const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  // Use the journal as fixture input; wording is asserted separately in Python.
-  const request = Object.assign({}, ...requests);
+  const request = Object.assign({}, ...fixture_requests);
   const workspace = request.workspace || process.cwd();
   const outputDirectory = request.output_directory || path.join(workspace, 'output');
   const reviewer = config.role === 'experiment_reviewer';
@@ -226,14 +224,12 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
       response.system_prompt = fs.readFileSync('/task.md','utf8');
       response.data = fs.readFileSync('/inputs/data/train','utf8');
       response.candidate = fs.readFileSync('/materials/reference/value','utf8');
-      for (const target of ['/inputs/data/train','/materials/reference/value','/materials/host/request.jsonl']) {
+      for (const target of ['/inputs/data/train','/materials/reference/value']) {
         try { fs.appendFileSync(target,'bad'); response.readonly = false; }
         catch { if (response.readonly !== false) response.readonly = true; }
       }
       response.host_hidden = !fs.existsSync(request.host_only);
-      response.host_files = fs.readdirSync('/materials/host');
-      response.controls_hidden = !fs.existsSync('/materials/host/role.json') &&
-        !fs.existsSync('/materials/host/budget.json');
+      response.controls_hidden = !fs.existsSync('/materials/host');
       response.output_exists = fs.existsSync(outputDirectory);
     }
     if (request.shared_probe) {

@@ -547,7 +547,7 @@ class PiAgents:
         with ExitStack() as after_reply:
             context = ToolContext(
                 session.role, workspace, self.root.parent, session.private.name,
-                session.handle.context.mounts[:-1],  # Exclude the role's request log.
+                session.handle.context.mounts,
                 session.experiment, deadline, after_reply,
             )
             previous = getattr(self._local, "reservation", None)
@@ -719,7 +719,6 @@ class PiAgents:
                 "tools": tool_names,
             },
         )
-        # Only the task request is mounted; role/budget records remain host-private.
         (host / "request.jsonl").touch(exist_ok=True)
         _json(host / "budget.json", {"max_calls": 0, "deadline_ms": 0})
         prompts = resource_path("config/harness-roles")
@@ -782,10 +781,7 @@ class PiAgents:
                 self.runtime_env,
                 command,
                 self.deadline if role == "planner" else deadline,
-                mounts=(
-                    *mounts,
-                    RestrictedMount(host / "request.jsonl", "/materials/host/request.jsonl"),
-                ),
+                mounts=mounts,
                 pi_home=home,
                 append_logs=True,
                 output_limit=128 * 1024 * 1024,

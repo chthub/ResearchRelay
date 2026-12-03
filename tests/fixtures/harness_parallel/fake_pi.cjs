@@ -9,7 +9,7 @@ const entry = (customType, data) => out({type:'entry_appended',entry:{customType
   data:{instance_id:config.instance_id,...data}}});
 let used = 0;
 readline.createInterface({input:process.stdin}).on('line', line => {
-  const command = JSON.parse(line);
+  const { fixture_requests, ...command } = JSON.parse(line);
   const reply = data => out({type:'response',id:command.id,command:command.type,success:true,data});
   if (command.type === 'get_state') {
     reply({model:{provider:config.provider,id:config.model},thinkingLevel:'high'}); return;
@@ -34,7 +34,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   if (command.type !== 'prompt') { reply({}); return; }
   reply({disposition:'started'});
   out({type:'agent_start'});
-  const request = JSON.parse(fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').at(-1));
+  const request = fixture_requests.at(-1);
   fs.writeFileSync(request.workspace + '/parallel-started',request.instruction);
   if (request.parallel_mode === 'hang') return;
   const finish = () => {

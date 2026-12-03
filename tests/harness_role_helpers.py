@@ -1,8 +1,28 @@
 """Adapter for engine tests that script replies without starting Pi."""
 
 from contextlib import ExitStack
+from pathlib import Path
 
 from researchrelay.harness.agents import ToolContext
+from researchrelay.harness.requests import request_records
+from researchrelay.harness.role_runtime import ManagedHandle
+
+
+def feed_scripted_requests(monkeypatch, modules: Path) -> None:
+    """Feed structured fixture inputs to the fake CLI without sandboxing the journal."""
+    send = ManagedHandle.send
+
+    def send_scripted(handle: ManagedHandle, command: dict):
+        if (
+            handle.context.node_modules == modules
+            and command.get("type") == "prompt"
+            and not command.get("message", "").startswith("/__harness_")
+        ):
+            journal = handle.context.logs.parent / "host/request.jsonl"
+            command = {**command, "fixture_requests": request_records(journal)}
+        return send(handle, command)
+
+    monkeypatch.setattr(ManagedHandle, "send", send_scripted)
 
 
 class ScriptedRole:
