@@ -117,6 +117,25 @@ def _sandbox_auth(entry: dict) -> dict:
     }}
 
 
+def _route_web_search(path: Path) -> None:
+    """Let pi-web-access reuse the local Codex Responses endpoint."""
+    if not path.is_file():
+        return
+    web = load_json(path)
+    providers = web.get("openaiSearchProviders", [NAME])
+    # Leave explicit endpoints, provider choices and the separate alpha endpoint alone.
+    if (
+        "openaiResponsesUrl" in web
+        or web.get("openaiUseAlphaSearch")
+        or web.get("openaiUseProviderBaseUrl", True) is not True
+        or not isinstance(providers, list)
+        or providers[:1] != [NAME]
+    ):
+        return
+    web["openaiUseProviderBaseUrl"] = True
+    write_json(path, web, exclusive=False)
+
+
 _PI_RESOLVE_OAUTH = """
 import { pathToFileURL } from "node:url";
 const [modules, authFile, minimum] = process.argv.slice(1);
@@ -617,7 +636,9 @@ class CodexProvider(Provider):
         # Register cleanup before writing: partial write failures also clear auth.
         stack.callback(write_json, auth, {}, exclusive=False)
         write_json(auth, _sandbox_auth(entry[NAME]), exclusive=False)
-        route_model(run, NAME, BASE_PATH)
+        # Both Pi and pi-web-access accept the full Responses path as a base URL.
+        route_model(run, NAME, RESPONSES_PATH)
+        _route_web_search(auth.with_name("web-search.json"))
         resources.model_socket = private / "m.sock"
         # A quota switch relaunches the role with a new auth_file and a new relay.
         # Within a launch, read the selected file for every request (including after refresh).
