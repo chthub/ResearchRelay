@@ -230,6 +230,8 @@ document.addEventListener("click", async e => {
     draw();
     return;
   }
+  // A click on empty space unpins the Graph view's row; its detail panel and controls do not.
+  if (A.route.tab === "graph" && A.gr.sel != null && !t.closest(".eg-detail, a, button, input, select, summary")) { A.gr.sel = null; draw(); return; }
   const filter = t.closest("[data-filter]");
   if (filter) { A.filter = filter.dataset.filter; draw(); return; }
   const scope = t.closest("[data-scope]");

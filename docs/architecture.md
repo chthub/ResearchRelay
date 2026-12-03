@@ -484,9 +484,9 @@ experiment from dispatch to end on an axis shared by all rows, with a later revi
 as a separate mark. These times come from the run's own records (the whole-experiment and review
 spans the Timeline view reads, `graph_times`), not from the file; without usable times the column is
 left out. Other relations are chips on the target row, explained in the legend below the table.
-Hovering a row or chip highlights the related rows, draws a line at the row's dispatch time and fades
-rows whose results were not in by then; clicking a row pins this and opens its full text and relation
-notes. Text fields are shown as written.
+Hovering a row highlights its related rows and draws a line at its dispatch time. Clicking a row (or
+Enter) pins it, fades rows whose results were not in by that time and opens its full text and
+relation notes; a second click, a click elsewhere or Esc unpins it. Text fields are shown as written.
 
 | Field | Required | Meaning |
 |---|---|---|
