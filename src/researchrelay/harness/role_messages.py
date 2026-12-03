@@ -228,8 +228,9 @@ def _question(request: dict, previous: dict, initial: bool) -> list[str]:
 
 
 def _assignment(request: dict) -> list[str]:
+    label = "How" if request.get("kind") == "study" else "Assignment"
     return [
-        _label("Assignment", request.get("instruction")),
+        _label(label, request.get("instruction")),
         _source(request.get("parent"), request.get("parent_output_directory")),
         _label("Your output directory", request.get("output_directory")),
     ]
@@ -252,6 +253,7 @@ def _study_worker(request: dict, previous: dict, initial: bool) -> list[str]:
         *_assignment(request),
         "Save evidence others can read. Save any files meant for a follow-up in your output "
         "directory. This study does not need the task's required outputs and will not be scored.",
+        "Answer the question and submit your conclusion.",
     ]
 
 
@@ -328,7 +330,7 @@ def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
         *(
             [
                 _label("Question", request["question"]),
-                _label("Assignment", request.get("instruction")),
+                _label("How", request.get("instruction")),
                 _source(request.get("parent"), request.get("parent_output_directory")),
                 _label("Earlier findings", (request.get("prior_findings") or {}).get("feedback")),
             ]

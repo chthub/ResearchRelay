@@ -11,7 +11,8 @@ const experiment = Type.Union([
   Type.Object({
     ...assignment,
     kind: Type.Literal("study", { description: "Answer a research question with evidence." }),
-    question: Type.String({ description: "What should the study answer, and what evidence would answer it?" }),
+    question: Type.String({ description: "What to find out and what evidence would settle it." }),
+    instruction: Type.String({ description: "How to carry out the study and any constraints; may be short." }),
   }),
 ]);
 const verdict = Type.Union([Type.Literal("approve"), Type.Literal("revise")]);

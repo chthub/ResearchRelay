@@ -155,10 +155,11 @@ def test_study_messages():
         "Decide what to try next or select a candidate."
     )
     assert role_message("worker", study, {}, initial=True) == (
-        "Study 5.\nQuestion: Does it work?\nAssignment: Run the small check.\n"
-        "Your output directory: /work/worker_reviewer5/output\n\n"
+        "Study 5.\nQuestion: Does it work?\nHow: Run the small check.\n"
+        "Your output directory: /work/worker_reviewer5/output\n"
         "Save evidence others can read. Save any files meant for a follow-up in your output "
         "directory. This study does not need the task's required outputs and will not be scored."
+        "\n\nAnswer the question and submit your conclusion."
     )
     assert role_message("worker", {**study, "repair": {"feedback": "Add the control."}},
                         study, initial=False) == (
@@ -167,7 +168,7 @@ def test_study_messages():
     )
     assert role_message("experiment_reviewer", study, {}, initial=True) == (
         "Study 5 is ready for review.\nQuestion: Does it work?\n"
-        "Assignment: Run the small check.\nConclusion: refuted. The check failed.\n"
+        "How: Run the small check.\nConclusion: refuted. The check failed.\n"
         "Worker summary and evidence paths: /work/worker_reviewer5/worker-response.json\n\n"
         "Check whether the saved evidence supports the stated conclusion."
     )
