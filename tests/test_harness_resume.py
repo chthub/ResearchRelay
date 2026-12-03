@@ -706,9 +706,9 @@ def test_cli_resume_delivers_previously_evaluated_selection_without_rescoring(
             else "Candidate files changed since the recorded evaluation"
         )
         assert not rejected["accepted"] and rejected["delivery_error"] == reason
-        assert len(corrections) == 1
-        assert reason in corrections[0]["issue"]
-        assert "not deliverable" in corrections[0]["issue"]
+        assert len(corrections) == 2  # The scripted planner submits the same selection again.
+        assert all(reason in event["issue"] for event in corrections)
+        assert all("not deliverable" in event["issue"] for event in corrections)
     else:
         assert result["status"] == "completed" and result["delivered"]
         assert result["selection"]["number"] == selection and result["admitted"] == 2

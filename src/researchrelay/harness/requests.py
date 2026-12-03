@@ -40,8 +40,6 @@ HOST_FIELDS = {
     "attempt",
     "repair_round",
     "evaluation_stale",
-    "question_path",
-    "reply_path",
     "retries_exhausted",
     "budget",
     "model_calls",

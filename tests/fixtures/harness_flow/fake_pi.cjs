@@ -94,8 +94,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     return;
   }
   if (role === 'planner' && request.mode === 'answer_question') {
-    if (fs.readFileSync(`/work/worker_reviewer${request.experiment}/question.md`, 'utf8').trim() !== request.question)
-      throw Error('Shared question does not match notification');
+    if (!command.message.includes(request.question)) throw Error('Question missing from message');
     trace('planner_answer_start', {experiment: request.experiment, question: request.question, affinity});
     response = {answer: plannerAnswer(request.experiment, request.instruction, request.question)};
   } else if (role === 'planner' && request.fake_planner_response) {
@@ -123,8 +122,6 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
         entry('harness_tool_request', {call_id: toolCallId, name:'ask_planner', args:{question}});
       });
       if (answer !== plannerAnswer(request.number, request.instruction, question)) throw Error('Incomplete answer');
-      const shared = fs.readFileSync(`/work/planner/worker${request.number}_reply.md`, 'utf8').trim();
-      if (shared !== answer.trim()) throw Error('Shared answer missing');
       trace('worker_continued', {call_id: toolCallId, answer}); await pause(700);
       const refreshed = budget;
       if (used >= refreshed.max_calls) throw Error('Continuation exceeded allowance');

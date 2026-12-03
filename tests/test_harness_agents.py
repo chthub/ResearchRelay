@@ -402,7 +402,7 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
                 "question": "Which input?",
                 "response": {"answer": "Use the public input."},
             },
-            "Answer the worker's question",
+            "Answer with the respond tool",
         ),
     ],
 )
@@ -425,7 +425,7 @@ def test_copied_role_context_continues_with_current_notification(
     ) / "fake.prompts.jsonl"
     previous_prompts = prompt_log.read_text().splitlines()
     result = act(runner, workspace, role, fake=None, **extra)
-    assert result["session_prompts"] == 2
+    assert result["session_prompts"] == 3
     if role == "experiment_reviewer":
         prompt_log = target.parents[1] / "pi-home/fake.prompts.jsonl"
         prompts = [json.loads(line) for line in prompt_log.read_text().splitlines()]
@@ -1042,7 +1042,7 @@ def test_invalid_parent_stops_after_one_correction(setup, tmp_path):
             "planner",
             response={"stop": False, "experiments": [{"instruction": "Sum", "parent": 1}]},
         )
-    assert runner.model_calls == 2
+    assert runner.model_calls == 4
 
 
 def test_missing_structured_goal_gets_one_same_session_correction(setup, tmp_path):
@@ -1101,7 +1101,7 @@ def test_invalid_implementation_stops_after_one_correction(setup, tmp_path):
             role="experiment_reviewer",
             response={"verdict": "approve", "feedback": "fine", "implementation": "unknown"},
         )
-    assert runner.model_calls == 2
+    assert runner.model_calls == 4
 
 
 def test_missing_worker_output_is_corrected_before_closing_the_session(setup, tmp_path):
@@ -1137,10 +1137,41 @@ def test_stale_response_is_never_accepted_and_correction_is_bounded(setup, tmp_p
     assert json.loads((work / "worker-response.json").read_text())["summary"] == "stale"
     with pytest.raises(AgentError, match="No accepted response"):
         act(runner, work, fake=fake)
-    assert runner.model_calls == (2 if fake == "missing" else 3)
-    assert len(prompt_rows(work)) == 2 and prompt_rows(work)[1]["response_before"] is None
+    assert runner.model_calls == (3 if fake == "missing" else 5)
+    assert len(prompt_rows(work)) == 3 and prompt_rows(work)[1]["response_before"] is None
     assert not (work / "worker-response.json").exists()
     assert not runner._sessions
+
+
+@pytest.mark.parametrize("recovers", [True, False], ids=["accepted", "still-missing"])
+def test_text_only_planner_answer_gets_one_follow_up_in_same_session(setup, tmp_path, recovers):
+    make, released = setup
+    runner = make()
+    workspace = tmp_path / "shared/planner"
+    request = {
+        "mode": "answer_question",
+        "experiment": 1,
+        "question": "Which input?",
+        "response": {"answer": "Use the public input."},
+        "fake": "missing_once" if recovers else "missing",
+    }
+    with runner.assumption():
+        if recovers:
+            result = act(runner, workspace, "planner", **request)
+            assert result["answer"] == "Use the public input."
+            assert result["session_prompts"] == 2
+            assert tool_replies(workspace)[0]["result"] == {"accepted": True}
+        else:
+            with pytest.raises(AgentError, match="No accepted response"):
+                act(runner, workspace, "planner", **request)
+            assert not (workspace / "response.json").exists()
+    first, reminder = prompt_rows(workspace)
+    assert "Which input?" in first["message"]
+    assert reminder["message"] == (
+        "Your turn ended without an accepted response. Submit it with the respond tool."
+    )
+    assert len(request_records(runner.root / "planner/host/request.jsonl")) == 1
+    assert runner.model_calls == 2 and len(released) == 1
 
 
 def test_waits_for_settled_not_agent_end(setup, tmp_path):
@@ -1211,8 +1242,6 @@ def test_planner_jsonl_keeps_questions_and_only_new_scientific_content(setup, tm
         experiment=1,
         instruction="Compute sum",
         question="Which input?",
-        question_path="/work/worker_reviewer1/question.md",
-        reply_path="/work/planner/worker1_reply.md",
         response={"answer": "Use public data"},
     )
     assert answer["answer"] == "Use public data"

@@ -71,6 +71,7 @@ class Agents(Protocol):
         deadline: float,
         experiment: int | None,
         message: Callable[[bool, bool, dict, str], str],
+        follow_up: Callable[[], str | None],
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
     ) -> str | None: ...
@@ -160,9 +161,14 @@ def run_role(
         accepted = value
         return {"accepted": True}
 
+    def follow_up() -> str | None:
+        if accepted is None:
+            return "Your turn ended without an accepted response. Submit it with the respond tool."
+        return None
+
     provider_error = agents.act(
         role, request, inputs=inputs, materials=materials, workspace=workspace,
-        deadline=deadline, experiment=experiment, message=message,
+        deadline=deadline, experiment=experiment, message=message, follow_up=follow_up,
         tools={"respond": respond, **(tools or {})}, extra_mounts=extra_mounts,
     )
     if accepted is None:
@@ -551,8 +557,6 @@ class Harness:
                 else None,
                 "evaluation_stale": previous is not None,
                 "current_candidate": self._shared_path(output),
-                "question_path": self._shared_path(workspace / "question.md"),
-                "reply_path": f"/work/planner/worker{number}_reply.md",
             },
             workspace=workspace,
         )
@@ -619,8 +623,6 @@ class Harness:
             ):
                 raise RelayError("Timed out waiting for the planner")
         question = args["question"]
-        write_text(job.workspace / "question.md", question + "\n")
-        reply = self.directory / "work" / "planner" / f"worker{job.number}_reply.md"
         self._record("worker_question", experiment=job.number, question=question)
         if not self.planner_lock.acquire(timeout=max(0, context.deadline - time.monotonic())):
             raise RelayError("Timed out waiting for the planner")
@@ -634,8 +636,6 @@ class Harness:
                     "parent": job.request["parent"],
                     "parent_output_directory": job.request["parent_output_directory"],
                     "question": question,
-                    "question_path": self._shared_path(job.workspace / "question.md"),
-                    "reply_path": self._shared_path(reply),
                 },
                 materials=self._materials(),
                 experiment=job.number,
@@ -643,7 +643,6 @@ class Harness:
         finally:
             self.planner_lock.release()
         answer = response["answer"]
-        write_text(reply, answer + "\n")
         self._record("worker_answer", experiment=job.number, answer=answer)
         return {"answer": answer}
 

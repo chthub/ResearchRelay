@@ -251,8 +251,9 @@ into the new run except for experiments restarting with empty workspaces (`resum
 The engine supplies the message, response validator and host tool handlers for each turn.
 The `respond` tool registers a schema for the role and the host validates and saves each response. Rejection returns the validation
 error to the same model turn for correction; formal review repairs are separate. An accepted
-standalone `respond` ends the turn using Pi's native tool termination flag. A turn without
-an accepted submission produces no response. The evaluator receives the experiment number
+standalone `respond` ends the turn using Pi's native tool termination flag. If the turn
+ends without an accepted submission or provider error, the host prompts once more in the
+same session, within the existing budgets. The evaluator receives the experiment number
 explicitly; the supplied baseline is experiment 0.
 
 The `harness-bridge` Pi extension sends host-backed tools over one channel: a native

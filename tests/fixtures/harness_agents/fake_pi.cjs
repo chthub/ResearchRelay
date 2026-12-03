@@ -256,7 +256,10 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     }
     return response;
   }
-  if (request.fake !== 'missing') {
+  if (request.fake === 'missing' || (request.fake === 'missing_once' && prompts === 1)) {
+    out({type:'message_end',message:{role:'assistant',stopReason:'stop',
+      content:[{type:'text',text:'Here is my answer in plain text.'}]}});
+  } else {
     for (let attempt = 0; attempt < 2; ++attempt) {
       if (attempt && !await modelCall()) return;
       const response = payload(attempt);

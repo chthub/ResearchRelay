@@ -6,15 +6,17 @@ import shutil
 import sys
 import time
 from collections import defaultdict, deque
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from harness_role_helpers import ScriptedRole
 
-from researchrelay.harness.engine import Harness
+from researchrelay.harness.agents import AgentError, PiAgents, ToolContext
+from researchrelay.harness.engine import Harness, run_role
 from researchrelay.harness.evaluator import _ExecutionFailure
 from researchrelay.harness.task import Evaluation, Limits, Task
 
@@ -73,8 +75,6 @@ class ScriptedAgents(ScriptedRole):
             return response
         if role == "worker":
             assert request["current_candidate"] == request["output_directory"]
-            assert request["question_path"] == request["workspace"] + "/question.md"
-            assert request["reply_path"] == f"/work/planner/worker{request['number']}_reply.md"
             output = workspace / "output"
             output.mkdir(exist_ok=True)
             (output / "answer.txt").write_text(str(next(self.answers)))
@@ -291,7 +291,7 @@ def test_complete_workflow_keeps_candidate_in_shared_workspace(tmp_path):
 
 
 @pytest.mark.parametrize("suffix", ["", "\ud83d"])
-def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_path, suffix):
+def test_worker_question_is_recorded_and_returns_through_tool(tmp_path, suffix):
     question = "Should every public number be included?"
     answer = "Include every public number."
     written = "?" if suffix else ""
@@ -306,19 +306,11 @@ def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_
                 assert request["parent"] == 0
                 assert request["parent_output_directory"] == "/materials/baseline"
                 assert request["question"] == question + suffix
-                assert request["question_path"] == "/work/worker_reviewer1/question.md"
-                assert request["reply_path"] == "/work/planner/worker1_reply.md"
-                assert (
-                    kwargs["workspace"].parent / "worker_reviewer1/question.md"
-                ).read_text().strip() == question + written
                 return {"answer": answer + suffix}
             if role == "worker" and not self.calls["worker"]:
                 assert kwargs["call_tool"]("ask_planner", {"question": question + suffix}) == {
                     "answer": answer + suffix
                 }
-                assert (
-                    kwargs["workspace"].parent / "planner/worker1_reply.md"
-                ).read_text().strip() == answer + written
             return super().reply(role, request, **kwargs)
 
     result, agents, evaluator, root = run(
@@ -356,6 +348,51 @@ def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_
         for item in events(root)
         if item["phase"] == "worker_answer"
     ] == [{"phase": "worker_answer", "experiment": 1, "answer": answer + written}]
+
+
+@pytest.mark.parametrize("responds_after_reminder", [True, False])
+def test_text_only_turn_gets_one_reminder(tmp_path, monkeypatch, responds_after_reminder):
+    deadline = time.monotonic() + 30
+    runner = PiAgents(
+        tmp_path / "agents", config={}, runtime_env=tmp_path, node_modules=tmp_path,
+        cpus=1, deadline=deadline, max_model_calls=2,
+    )
+    workspace = tmp_path / "work/worker_reviewer1"
+    private = runner.root / "worker_reviewer1-worker"
+    host = private / "host"
+    host.mkdir(parents=True)
+    (host / "prompt.md").write_text("Worker guidance")
+    session = SimpleNamespace(
+        host=host, private=private, fresh=True, interrupted=False, worker_resources="",
+        handle=SimpleNamespace(context=SimpleNamespace(instance_id="worker_1")),
+        provider=None,
+        provider_run=SimpleNamespace(restart_note=lambda _: None, after_prompt=lambda *_: None),
+    )
+    messages = []
+
+    def command(current, prompt, _deadline, *, settle):
+        assert current is session and settle
+        messages.append(prompt["message"])
+        # The first turn settles without calling any tool.
+        if len(messages) == 2 and responds_after_reminder:
+            with ExitStack() as after_reply:
+                context = ToolContext("worker", workspace, tmp_path, private.name, (), 1,
+                                      deadline, after_reply)
+                session.tools["respond"](context, {"response": {"summary": "Done"}})
+
+    monkeypatch.setattr(runner, "_launch", lambda *_args, **_kwargs: session)
+    monkeypatch.setattr(runner, "_prepare_session", lambda *_: None)
+    monkeypatch.setattr(runner, "_shutdown", lambda _: None)
+    monkeypatch.setattr(runner, "_command", command)
+    with (nullcontext() if responds_after_reminder else pytest.raises(AgentError)):
+        assert run_role(
+            runner, "worker", {"number": 1, "instruction": "Sum the numbers"}, inputs={},
+            materials={}, workspace=workspace, deadline=deadline, experiment=1,
+        ) == {"summary": "Done"}
+    first, reminder = messages
+    assert "Sum the numbers" in first
+    assert "Submit it with the respond tool." in reminder
+    assert (workspace / "worker-response.json").exists() == responds_after_reminder
 
 
 def test_planner_explicitly_selects_lower_scoring_candidate_after_zero_remaining_turn(tmp_path):

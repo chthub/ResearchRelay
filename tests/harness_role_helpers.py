@@ -6,7 +6,7 @@ from researchrelay.harness.agents import ToolContext
 
 
 class ScriptedRole:
-    def act(self, role, request, *, tools, workspace, deadline, experiment, **kwargs):
+    def act(self, role, request, *, tools, workspace, deadline, experiment, follow_up, **kwargs):
         with ExitStack() as after_reply:
             context = ToolContext(
                 role, workspace, workspace.parent.parent, workspace.name, (), experiment,

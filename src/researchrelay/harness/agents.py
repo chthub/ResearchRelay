@@ -972,6 +972,7 @@ class PiAgents:
         deadline: float,
         experiment: int | None,
         message: Callable[[bool, bool, dict, str], str],
+        follow_up: Callable[[], str | None],
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
     ) -> str | None:
@@ -1054,6 +1055,7 @@ class PiAgents:
                     session.fresh, session.interrupted, previous, session.worker_resources,
                 )
                 retries: set[str] = set()
+                reminded = False
                 while True:
                     if note := session.provider_run.restart_note(session.provider):
                         session = self._restart(session, workspace, mounts, effective)
@@ -1077,6 +1079,12 @@ class PiAgents:
                     except RecoveryError as error:
                         raise AgentError(str(error)) from error.__cause__
                     if restart is None:
+                        # Reuse the file protocol's one correction slot before closing the turn.
+                        if not reminded and session.last_provider_error is None:
+                            if retry_prompt := follow_up():
+                                prompt, restart_note = retry_prompt, None
+                                reminded = True
+                                continue
                         break
                     try:
                         session = self._restart(session, workspace, mounts, effective)

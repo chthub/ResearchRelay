@@ -251,8 +251,11 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
         == latest["review"]["implementation"]
         == ("incomplete" if exhausted else "as_planned")
     )
-    planner_message = [e["message"] for e in events
-                       if e["type"] == "host_message" and e["role"] == "planner"][-1]
+    planner_message = next(
+        e["message"] for e in events
+        if e["type"] == "host_message" and e["role"] == "planner"
+        and e["request"].get("completed_experiments")
+    )
     assert f"Review: {completed['review']['verdict']}." in planner_message
     assert completed["evaluation_path"] in planner_message
     assert (
@@ -390,12 +393,8 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
         assert sequence["tool_execution_end"]["at"] >= sequence["answer_handled"]["at"] + 300
         assert sequence["worker_continued"]["answer"] == sequence["tool_execution_end"]["answer"]
         number = start["experiment"]
-        assert (out / f"work/worker_reviewer{number}/question.md").read_text().strip() == q[
-            "question"
-        ]
-        assert (out / f"work/planner/worker{number}_reply.md").read_text().strip() == sequence[
-            "worker_continued"
-        ]["answer"].strip()
+        assert not (out / f"work/worker_reviewer{number}/question.md").exists()
+        assert not (out / f"work/planner/worker{number}_reply.md").exists()
     first_q = next(
         t for t in traces if t["stage"] == "question" and t["question"] == starts[0]["question"]
     )
