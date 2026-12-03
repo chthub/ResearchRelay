@@ -72,7 +72,7 @@ class Agents(Protocol):
         deadline: float,
         experiment: int | None,
         message: Callable[[bool, bool, dict, str], str],
-        follow_up: Callable[[], str | None],
+        follow_up: Callable[[str], str | None],
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
         background_work: Callable[[], bool] | None = None,
@@ -150,13 +150,18 @@ def run_role(
     if role != "experiment_reviewer":
         path.unlink(missing_ok=True)
     accepted = None
+    wait_text = ""
+    can_wait = role == "planner" and not answering and not correcting and bool(
+        request.get("running_experiments") or request.get("queued_experiments")
+    )
 
     def acknowledgement(value: dict) -> dict:
         note = planner_stop_ack(request, value) if role == "planner" else ""
         return {"accepted": True, **({"message": note} if note else {})}
 
     def respond(context: ToolContext, args: dict) -> dict:
-        nonlocal accepted
+        nonlocal accepted, can_wait
+        can_wait = False
         if accepted is not None:
             return acknowledgement(accepted)
         value = args.get("response")
@@ -174,8 +179,12 @@ def run_role(
         accepted = value
         return acknowledgement(value)
 
-    def follow_up() -> str | None:
+    def follow_up(text: str) -> str | None:
+        nonlocal wait_text
         if accepted is None and not correcting:
+            if can_wait and text:
+                wait_text = text
+                return None
             return "Your turn ended without an accepted response. Submit it with the respond tool."
         return None
 
@@ -185,6 +194,8 @@ def run_role(
         tools={"respond": respond, **(tools or {})}, extra_mounts=extra_mounts,
         background_work=background_work,
     )
+    if wait_text:
+        return {"stop": False, "experiments": [], "wait_text": wait_text}
     if accepted is None:
         from .agents import AgentError
 
@@ -367,6 +378,9 @@ class Harness:
             selection=self.selection, delivery_round=restored.get("delivery_round"),
         )
 
+    def _parent_kind(self, parent: int | None) -> str | None:
+        return next((item["kind"] for item in self.history if item["number"] == parent), None)
+
     def _role_evaluation(self, evaluation: dict, parent: int | None = None) -> dict:
         reference = self.baseline if parent == 0 else next(
             (item for item in self.history if item["number"] == parent), None
@@ -376,6 +390,7 @@ class Harness:
             "reported_metrics": self.task.reported_metrics(evaluation["metrics"]),
             "parent": parent,
             "parent_metrics": (reference or {}).get("reported_metrics", {}),
+            "parent_kind": (reference or {}).get("kind"),
         }
 
     def _shared_path(self, path: Path) -> str:
@@ -411,6 +426,8 @@ class Harness:
             )
             if key in result
         }
+        if "parent" in result:
+            view["parent_kind"] = self._parent_kind(result["parent"])
         if "evaluation" in result:
             view["evaluation"] = self._role_evaluation(result["evaluation"], result.get("parent"))
         if "candidate" in result:
@@ -584,6 +601,7 @@ class Harness:
                 "question": question,
                 "instruction": instruction,
                 "parent": parent,
+                "parent_kind": self._parent_kind(parent),
                 "parent_output_directory": (
                     None
                     if parent is None  # The baseline itself has no parent.
@@ -675,6 +693,7 @@ class Harness:
                 {
                     "mode": "answer_question",
                     "experiment": job.number,
+                    "kind": job.request["kind"],
                     "instruction": job.instruction,
                     "parent": job.request["parent"],
                     "parent_output_directory": job.request["parent_output_directory"],
@@ -968,6 +987,10 @@ class Harness:
                 end["experiments"] = list(
                     range(self.admitted + 1, self.admitted + len(experiments) + 1)
                 )
+                if not proposal["stop"] and not experiments:
+                    end["wait"] = True
+                    if text := proposal.get("wait_text"):
+                        end["text"] = text
             with self.lock:
                 self.notified = len(history)
                 del self.review_updates[:len(updates)]
@@ -1102,6 +1125,19 @@ class Harness:
                     self._wait_for_work(futures)
         self.agents.begin_worker_batch(1)
 
+    def _assess_contributions(self, claims: list[dict], *, round_number: int = 0) -> dict:
+        assert self.selection is not None
+        return contributions.assess(
+            self.directory,
+            claims,
+            history=lambda: self.history,
+            baseline=self.baseline,
+            selection=self.selection,
+            execute=self.evaluator.assess_contributions,
+            review=partial(self._deferred_review, trigger="contribution"),
+            round_number=round_number,
+        )
+
     def _finish(self) -> bool:
         assert self.selection is not None
         prior_findings = None
@@ -1154,31 +1190,30 @@ class Harness:
                 }
                 if generation_materials:
                     delivery_execution["request"] = "/materials/generation_request/request.json"
-                review = self._review(
+                request = {
+                    "selection": self.selection,
+                    "history": self.history,
+                    "evaluation_path": self.selection["evaluation_path"],
+                    **(
+                        {"baseline_evaluation_path": self.baseline["evaluation_path"]}
+                        if self.baseline is not None
+                        else {}
+                    ),
+                    "current_candidate": self._shared_path(candidate),
+                    "repair_round": round_number,
+                    "prior_findings": prior_findings,
+                    "delivery_execution": delivery_execution,
+                    **contributions.finish_fields(self.state),
+                }
+                finish_review = partial(
+                    self._review,
                     "finish",
-                    {
-                        "selection": self.selection,
-                        "history": self.history,
-                        "evaluation_path": self.selection["evaluation_path"],
-                        **(
-                            {"baseline_evaluation_path": self.baseline["evaluation_path"]}
-                            if self.baseline is not None
-                            else {}
-                        ),
-                        "current_candidate": self._shared_path(candidate),
-                        "repair_round": round_number,
-                        "prior_findings": prior_findings,
-                        "delivery_execution": delivery_execution,
-                        **contributions.finish_fields(self.state),
-                    },
-                    {
-                        **self._materials(),
-                        "delivery": staged,
-                        **generation_materials,
-                    },
+                    materials={**self._materials(), "delivery": staged, **generation_materials},
                     experiment=self.selection["number"],
                 )
-                contributions.apply_finish(self.state, review)
+                review = finish_review(request)
+                if "contributions" in request:
+                    self._finish_contributions(request, review, finish_review)
             if review["verdict"] == "approve":
                 self.state["goal_met"] = review.get(
                     "goal_met", self.selection["evaluation"]["passed"]
@@ -1205,6 +1240,48 @@ class Harness:
                 self._record("finish_repair_failed")
                 return False
         return False
+
+    def _finish_contributions(
+        self,
+        request: dict,
+        review: dict,
+        finish_review: Callable[[dict], dict],
+    ) -> None:
+        declaration = self.task.contributions
+        assert declaration is not None
+        records = contributions.apply_finish(request["contributions"], review)
+        self._record("contributions_reviewed", contributions=records, contributions_reviewed=True)
+        if self.agents.available_model_calls < 2:
+            return
+        corrected = contributions.correct(
+            records,
+            kinds=declaration.kinds,
+            history=self.history,
+            baseline=self.baseline,
+            ask=partial(self._act, materials=self._materials()),
+            assess=partial(self._assess_contributions, round_number=1),
+        )
+        if not corrected:
+            return
+        self._record("contributions_corrected", **corrected)
+        records = corrected["contributions"]
+        if contributions.pending_indices(records):
+            try:
+                wording_review = finish_review(
+                    {
+                        **request,
+                        "history": self.history,
+                        "prior_findings": review,
+                        "contributions": records,
+                        "contribution_correction": True,
+                    }
+                )
+            except (RelayError, TimeoutError):
+                return  # The delivery verdict stands even if the optional re-check does not finish.
+            self._record(
+                "contributions_reviewed",
+                contributions=contributions.apply_finish(records, wording_review),
+            )
 
     def run(self, *, resume: Resume | None = None) -> dict:
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -1244,15 +1321,10 @@ class Harness:
                 self._research()
             if self.selection is not None:
                 if self.task.contributions is not None and "contributions" not in self.state:
-                    self._record("contributions_assessed", **contributions.assess(
-                        self.directory, self.task.contributions, self.state["contribution_claims"],
-                        history=lambda: self.history, baseline=self.baseline,
-                        selection=self.selection,
-                        execute=self.evaluator.assess_contributions,
-                        review=partial(self._deferred_review, trigger="contribution"),
-                        correct=partial(self._act, materials=self._materials()),
-                        can_correct=lambda: self.agents.available_model_calls >= 2,
-                    ))
+                    self._record(
+                        "contributions_assessed",
+                        **self._assess_contributions(self.state["contribution_claims"]),
+                    )
                     del self.state["contribution_claims"]
                 delivered = self._finish()
             self.state.update(

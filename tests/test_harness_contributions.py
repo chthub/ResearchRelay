@@ -204,17 +204,25 @@ class ClaimAgents(ScriptedAgents):
     def reply(self, role, request, **kwargs):
         response = super().reply(role, request, **kwargs)
         if role == "finish_reviewer":
+            if request.get("contribution_correction"):
+                response["verdict"] = "revise"  # Claim re-check cannot reopen delivery.
             pending = [
                 item
                 for item in request.get("contributions", [])
-                if item["status"] == "needs_review"
+                if item["status"] in {"checked", "needs_review"}
             ]
             if pending:
                 response["contribution_verdicts"] = [
                     {
                         "index": row["index"],
-                        "verdict": "rejected",
-                        "feedback": "Claim exceeds evidence.",
+                        "verdict": "rejected"
+                        if row["status"] == "needs_review"
+                        or row["statement"] == "Every cohort improved"
+                        else "accepted",
+                        "feedback": {
+                            "Every cohort improved": "Cut the claim about unseen cohorts.",
+                            "A study finding": "Study evidence is insufficient.",
+                        }.get(row["statement"], "The statement stays within the checked fact."),
                     }
                     for row in pending
                 ]
@@ -224,18 +232,27 @@ class ClaimAgents(ScriptedAgents):
 @pytest.mark.parametrize("repeat_standing_claims", [False, True])
 def test_stop_review_assessment_correction_and_finish(tmp_path, task_path, repeat_standing_claims):
     enable(task_path, declaration())
-    claims = [claim(statement=s) for s in ("pass", "fail", "check")]
-    replacement = claim(statement="new")
-    corrected = [claims[0], replacement, claims[2]] if repeat_standing_claims else [replacement]
+    claims = [
+        claim(statement=s)
+        for s in (
+            "Highest development score",
+            "Every cohort improved",
+            "Bad comparator",
+            "A study finding",
+        )
+    ]
+    replacement = claim(statement="The development score improved")
+    corrected = [*claims[:1], replacement, claims[-1]] if repeat_standing_claims else [replacement]
     agents = ClaimAgents(claims, corrected)
     evaluator = AssessingEvaluator(
         lambda rows: verdicts(
             *(
                 {
-                    "pass": "accepted",
-                    "fail": "rejected",
-                    "check": "needs_review",
-                    "new": "rejected",
+                    "Highest development score": "accepted",
+                    "Every cohort improved": "accepted",
+                    "Bad comparator": "rejected",
+                    "A study finding": "needs_review",
+                    "The development score improved": "accepted",
                 }[row["statement"]]
                 for row in rows
             )
@@ -251,26 +268,40 @@ def test_stop_review_assessment_correction_and_finish(tmp_path, task_path, repea
     assert len(agents.calls["planner"]) == 3
     correction = agents.calls["planner"][-1]["request"]
     assert correction["mode"] == "correct_contributions"
-    assert role_messages.role_message("planner", correction, {}, initial=False) == (
-        "The selection is settled. Claims not listed below stand as they are. "
-        "This is the only correction round. Submit only the rejected claims you want to keep, "
-        "with any revisions. Omit any rejected claim you want to withdraw.\n\n"
-        "- [1] finding, experiment 1: fail\n  command: rejected — Command: rejected"
+    correction_text = role_messages.role_message("planner", correction, {}, initial=False)
+    assert [r["index"] for r in correction["rejected_contributions"]] == [1, 2]
+    assert "Statement: Every cohort improved" in correction_text
+    assert "Checked: Command: accepted" in correction_text
+    assert "Reviewer feedback: Cut the claim about unseen cohorts." in correction_text
+    first, second = [call["request"] for call in agents.calls["finish_reviewer"]]
+    finish_text = role_messages.role_message("finish_reviewer", first, {}, initial=True)
+    assert "judge only whether the statement goes beyond the checked fact" in finish_text
+    assert "Judge each needs_review claim from the saved evidence." in finish_text
+    assert "Evidence: Experiment 1 at /work/worker_reviewer1." in finish_text
+    assert finish_text.endswith(
+        "Give verdicts for claims [0], [1], [3]; the others are already decided."
     )
-    finish = agents.calls["finish_reviewer"][0]["request"]
-    finish_text = role_messages.role_message("finish_reviewer", finish, {}, initial=True)
-    assert "needs_review — Command: needs_review" in finish_text
-    assert "Evidence: experiment 1 at /work/worker_reviewer1." in finish_text
-    assert finish_text.endswith("Give a verdict for claim [1]; the others are already decided.")
-    assert [r["status"] for r in finish["contributions"]] == [
-        "accepted",
-        "needs_review",
+    assert [r["status"] for r in first["contributions"]] == [
+        "checked",
+        "checked",
         "rejected",
+        "needs_review",
     ]
-    assert [r["status"] for r in result["contributions"]] == ["accepted", "rejected", "rejected"]
-    assert result["contributions"][1]["decided_by"] == "reviewer"
-    assert result["contributions"][1]["reason"] == "Claim exceeds evidence."
+    assert [r["status"] for r in second["contributions"]] == ["accepted", "rejected", "checked"]
+    assert second["contribution_correction"] is True
+    assert [r["status"] for r in result["contributions"]] == ["accepted", "rejected", "accepted"]
+    assert result["contributions"][1]["checked"] == "Study evidence is insufficient."
+    assert result["contributions"][2]["checked"] == "Command: accepted"
+    assert result["contributions"][2]["statement"] == replacement["statement"]
+    assert all(r["decided_by"] == "reviewer" for r in result["contributions"])
     events = [event for _, event in read_jsonl(root / "events.jsonl")]
+    assert (
+        next(e for e in events if e.get("phase") == "contributions_assessed")["contributions"]
+        == (first["contributions"])
+    )
+    assert [e for e in events if e.get("phase") == "contributions_reviewed"][-1][
+        "contributions"
+    ] == (result["contributions"])
     assert [
         (event["trigger"], event["experiment"])
         for event in events
@@ -296,8 +327,8 @@ def test_nonaccepted_candidate_cannot_carry_a_claim(tmp_path, task_path):
     )
     assert result["status"] == "completed", result
     (record,) = result["contributions"]
-    assert record["status"] == "rejected" and record["decided_by"] == "reviewer"
-    assert "Correct the implementation" in record["reason"]
+    assert record["status"] == "rejected" and record["decided_by"] == "experiment_reviewer"
+    assert "Correct the implementation" in record["checked"]
     assert len(evaluator.requests) == 1  # Unchanged claim reuses its verdict.
 
 
@@ -305,15 +336,17 @@ def test_finish_checks_only_pending_claim_indices():
     request = {
         "contributions": [
             {"index": 2, "status": "needs_review"},
+            {"index": 3, "status": "checked"},
             {"index": 1, "status": "accepted"},
         ]
     }
     vote = {"index": 2, "verdict": "accepted", "feedback": "Matched the evidence"}
-    plugin.validate_finish({"contribution_verdicts": [vote]}, request)
+    plugin.validate_finish({"contribution_verdicts": [vote, vote | {"index": 3}]}, request)
     with pytest.raises(RelayError, match="Missing verdicts"):
         plugin.validate_finish({"contribution_verdicts": []}, request)
     with pytest.raises(
-        RelayError, match=r"Give verdicts only for the claims marked needs_review: \[2\]"
+        RelayError,
+        match=r"Give verdicts only for the claims marked checked or needs_review: \[2, 3\]",
     ):
         plugin.validate_finish({"contribution_verdicts": [vote | {"index": 1}]}, request)
     with pytest.raises(RelayError, match="Omit contribution_verdicts"):
@@ -322,21 +355,24 @@ def test_finish_checks_only_pending_claim_indices():
 
 def test_finish_message_links_both_experiment_workspaces_and_says_if_no_vote_is_needed():
     request = {
-        "history": [{"number": n, "candidate": f"/work/worker_reviewer{n}/output"} for n in (1, 2)],
+        "history": [
+            {"number": 1, "kind": "candidate", "candidate": "/work/worker_reviewer1/output"},
+            {"number": 2, "kind": "study", "candidate": "/work/worker_reviewer2/output"},
+        ],
         "contributions": [
             {
                 **claim(2, versus=1),
                 "index": 0,
                 "status": "accepted",
                 "decided_by": "command",
-                "reason": "Measured",
+                "checked": "Measured",
             },
         ],
     }
     message = role_messages.role_message("finish_reviewer", request, {}, initial=True)
     assert message.endswith(
-        "Evidence: experiment 2 at /work/worker_reviewer2; "
-        "experiment 1 at /work/worker_reviewer1.\n"
+        "Evidence: Study 2 at /work/worker_reviewer2; "
+        "Experiment 1 at /work/worker_reviewer1.\n"
         "No claim needs your verdict."
     )
     assert plugin.finish_text({"contributions": []}) == "No claim needs your verdict."

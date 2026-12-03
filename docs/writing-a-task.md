@@ -203,14 +203,19 @@ evidence available at stop, before any delivery repair.
 Write `{"verdicts": [{"index": 0, "verdict": "accepted", "reason": "..."}]}` with exactly
 one verdict per request claim. Use `accepted`, `rejected`, or `needs_review` when the
 command cannot decide from its inputs. Reasons are shown to research roles; include
-no private inputs or truth. If any claims are rejected, the planner may keep, revise,
-or withdraw those claims in one correction round. Other claims stand as they are.
-Edited claims are sent in one new batch and indexed within that batch; unchanged
-claims retain their verdicts. The finish reviewer decides `needs_review`
-claims from the run's evidence, independently of the delivery verdict. Command errors
-and invalid output are recorded for the operator and leave affected claims `not_assessed`.
-The run keeps its selection. Final `result.json` records the claims, status, deciding
-role or command, and reasons. Tasks that omit the declaration do not get contribution fields.
+no private inputs or truth. Describe the measured fact and its scope (data, metric and
+comparator) in the reason for an `accepted` verdict. The host records that verdict as
+`checked` until the finish reviewer confirms the planner's wording stays within the fact.
+The finish reviewer decides `needs_review` claims from the run's evidence. Both checks
+are independent of the delivery verdict.
+
+The planner may keep, revise or withdraw claims rejected at assessment or for
+overbroad wording in one correction round. Edited claims are sent in one new batch,
+indexed within that batch, then reviewed if needed. Unchanged claims retain their verdicts.
+Command errors and invalid output leave affected claims `not_assessed` without changing
+the selection. Final `result.json` records the planner's `statement`, `checked` fact,
+status and deciding role or command, with separate `feedback` for wording reviews.
+Tasks that omit the declaration do not get contribution fields.
 
 For the single-kind declaration above, an example `assess.py` is:
 

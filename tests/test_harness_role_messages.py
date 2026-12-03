@@ -53,13 +53,14 @@ Baseline: Score 0.5796 (valid, does not pass the evaluator's goal). \
 Evaluation file: /work/baseline-evaluation.json
 Run limits: 45 min, 2 experiments, 200 model calls.
 
+While work is running or queued, you can end your turn with a plain message to wait.
 Free worker slots: 2.
 
 Decide what to try next or select a candidate."""
     )
 
 
-@pytest.mark.parametrize(("parent", "label"), [(0, "baseline"), (1, "experiment 1")])
+@pytest.mark.parametrize(("parent", "label"), [(0, "baseline"), (1, "Experiment 1")])
 def test_planner_receives_results_and_active_numbers(parent, label):
     message = role_message(
         "planner",
@@ -92,7 +93,7 @@ def test_planner_receives_results_and_active_numbers(parent, label):
         f"r2: 0.9617 ({label}: 0.58)\n"
         f"rmse: 0.1235 ({label}: 0.42)\n"
         "Evaluation file: /work/worker_reviewer2/evaluation.json\n"
-        "Still running: experiment 1. Free worker slots: 1. Experiments left: 0. "
+        "Still running: Experiment 1. Free worker slots: 1. Experiments left: 0. "
         "Time left: 40 min. Model calls left: 158.\n"
         "No experiment slots remain. Decide whether to wait for the remaining results "
         "or record a provisional selection."
@@ -107,20 +108,20 @@ def test_scored_candidate_is_reported_before_review():
     assert role_message("planner", request, {}, initial=False) == (
         "Experiment 2 finished. Score 0.9617 (valid, passes the evaluator's goal). "
         "Not reviewed yet: choosing it as a parent or as the selection starts its review.\n"
-        f"Evaluation file: {PATH}\n"
-        "Decide what to try next or select a candidate."
+        f"Evaluation file: {PATH}"
     )
+    assert "Decide what to try next" not in role_message("planner", request, {}, initial=True)
 
 
 def test_deferred_stop_ack_names_running_and_queued_experiments():
     response = {"stop": True, "selection": 3}
     request = {
-        "running_experiments": [{"number": 2}, {"number": 4}],
-        "queued_experiments": [{"number": 5}],
+        "running_experiments": [{"number": 2}, {"number": 4, "kind": "study"}],
+        "queued_experiments": [{"number": 5, "kind": "study"}],
     }
     assert planner_stop_ack(request, response) == (
-        "Recorded experiment 3 as your provisional selection. Still running: experiment 2, "
-        "experiment 4. Queued: experiment 5. "
+        "Recorded Experiment 3 as your provisional selection. Still running: Experiment 2, "
+        "Study 4. Queued: Study 5. "
         "Make your final decision when these experiments finish."
     )
     assert planner_stop_ack({}, response) == ""
@@ -165,8 +166,7 @@ def test_deferred_review_outcome_and_blocked_child():
         "Updated score 0.9617 (valid, passes the evaluator's goal).\n"
         "Experiment 2 could not be accepted after review.\nCheck failed.\n"
         "Experiment 4 could not be accepted after review.\nChoose another candidate for delivery.\n"
-        "Experiment 3 did not start because its parent, experiment 2, could not be accepted.\n"
-        "Decide what to try next or select a candidate."
+        "Experiment 3 did not start because its parent, Experiment 2, could not be accepted."
     )
 
 
@@ -192,8 +192,20 @@ def test_study_messages():
         "Study 5 finished. Question: Does it work?\n"
         "Conclusion: refuted. The check failed.\n"
         "Review: approve. Agreed.\n"
-        "Worker summary and evidence paths: /work/worker_reviewer5/worker-response.json\n"
-        "Decide what to try next or select a candidate."
+        "Worker summary and evidence paths: /work/worker_reviewer5/worker-response.json"
+    )
+    planner = {"completed_experiments": [study]}
+    assert role_message("planner", planner, planner, initial=False) == (
+        "Study 5 finished; see the earlier result."
+    )
+    child = {
+        "number": 6,
+        "parent": 5,
+        "parent_kind": "study",
+        "parent_output_directory": study["output_directory"],
+    }
+    assert "Starting source: Study 5 at /work/worker_reviewer5/output" in role_message(
+        "worker", child, {}, initial=True
     )
     assert role_message("worker", study, {}, initial=True) == (
         "Study 5.\nQuestion: Does it work?\nHow: Run the small check.\n"
@@ -221,6 +233,7 @@ def test_planner_question():
         {
             "mode": "answer_question",
             "experiment": 2,
+            "kind": "study",
             "question": "Can I use ridge?\nWhat about the intercept?",
             "instruction": "Already known",
         },
@@ -229,7 +242,7 @@ def test_planner_question():
     )
     assert (
         message
-        == """The worker on experiment 2 asks:
+        == """The worker on Study 2 asks:
 Can I use ridge?
 What about the intercept?
 Answer with the respond tool; your answer is returned to that worker. \

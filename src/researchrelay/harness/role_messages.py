@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from .plugins import contributions
+from .requests import experiment_label
 
 
 def _label(label: str, value) -> str:
@@ -31,7 +32,7 @@ def _metrics(evaluation: dict) -> str:
         return "unavailable" if value is None else str(value)
 
     parent = evaluation.get("parent")
-    source = "baseline" if parent == 0 else f"experiment {parent}"
+    source = experiment_label(parent, evaluation.get("parent_kind")) if parent else "baseline"
     parent_metrics = evaluation.get("parent_metrics", {})
     return _lines(*(
         f"{key}: {readable(value)}"
@@ -48,10 +49,12 @@ def _evaluation(evaluation: dict | None, path: str | None) -> str:
     )
 
 
-def _source(number: int | None, path: str | None) -> str:
-    if not path:
+def _source(request: dict) -> str:
+    number, path = request.get("parent"), request.get("parent_output_directory")
+    if number is None or not path:
         return ""
-    return f"Starting source: {'baseline' if number == 0 else f'experiment {number}'} at {path}"
+    label = "baseline" if number == 0 else experiment_label(number, request.get("parent_kind"))
+    return f"Starting source: {label} at {path}"
 
 
 def _lines(*parts: str) -> str:
@@ -128,15 +131,18 @@ def _task_blocks(role: str, request: dict) -> list[str]:
 def _pending_experiments(request: dict) -> list[str]:
     labels = (("running_experiments", "Still running"), ("queued_experiments", "Queued"))
     return [
-        f"{label}: " + ", ".join(f"experiment {item['number']}" for item in request[key]) + "."
-        for key, label in labels if request.get(key)
+        f"{label}: "
+        + ", ".join(experiment_label(item["number"], item.get("kind")) for item in request[key])
+        + "."
+        for key, label in labels
+        if request.get(key)
     ]
 
 
 def planner_stop_ack(request: dict, response: dict) -> str:
     if response.get("stop") is True and (pending := _pending_experiments(request)):
         number = response["selection"]
-        choice = f"experiment {number}" if number else "baseline"
+        choice = experiment_label(number) if number else "baseline"
         return " ".join((
             f"Recorded {choice} as your provisional selection.",
             *pending,
@@ -146,9 +152,9 @@ def planner_stop_ack(request: dict, response: dict) -> str:
 
 
 def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
-    scored = {item["number"]: item.get("evaluation") for item in request.get("history", [])}
+    history = {item["number"]: item for item in request.get("history", [])}
     lines = [
-        _review_update(item, scored.get(item["number"]))
+        _review_update(item, history.get(item["number"], {}))
         for item in request.get("review_updates", [])
         if item not in previous.get("review_updates", [])
     ]
@@ -156,14 +162,15 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
     for result in request.get("completed_experiments", []):
         number = result["number"]
         if result == reported.get(number):
-            lines.append(f"Experiment {number} finished; see the earlier result.")
+            label = experiment_label(number, result.get("kind"))
+            lines.append(f"{label} finished; see the earlier result.")
             continue
-        if result.get("blocked_by") is not None:
-            lines.append(_blocked(result))
+        if (parent := result.get("blocked_by")) is not None:
+            lines.append(_blocked(result, history.get(parent, {}).get("kind")))
         elif result.get("kind") == "study":
             lines.append(_finding(result))
         else:
-            lines.append(_candidate_result(result, scored.get(number)))
+            lines.append(_candidate_result(result, history.get(number, {}).get("evaluation")))
     pending = _pending_experiments(request)
     status = list(pending)
     limits = request.get("run_limits", {}) if initial else {}
@@ -197,8 +204,14 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
             if pending else
             f"No experiment slots remain. Make your final decision: submit your selection{claims}."
         )
-    else:
+    elif initial and not history:
         ask = "Decide what to try next or select a candidate."
+    else:
+        ask = ""
+    if initial:
+        lines.append(
+            "While work is running or queued, you can end your turn with a plain message to wait."
+        )
     return [*lines, contributions.planner_text(request, initial=initial), " ".join(status), ask]
 
 
@@ -210,47 +223,57 @@ def _candidate_result(result: dict, evaluation: dict | None) -> str:
     verdict = f"Review: {review['verdict']}." if review.get("verdict") else ""
     implementation = result.get("implementation")
     return _lines(
-        " ".join(filter(None, (
-            f"Experiment {result['number']} finished.", score,
-            (
-                "Not reviewed yet: choosing it as a parent or as the selection starts its review."
-                if result.get("status") == "scored" else ""
-            ),
-            verdict, f"Implementation: {implementation}." if implementation else "",
-            review.get("feedback"),
-        ))),
+        " ".join(
+            filter(
+                None,
+                (
+                    f"{experiment_label(result['number'], result.get('kind'))} finished.",
+                    score,
+                    (
+                        "Not reviewed yet: choosing it as a parent or as the selection "
+                        "starts its review."
+                        if result.get("status") == "scored"
+                        else ""
+                    ),
+                    verdict,
+                    f"Implementation: {implementation}." if implementation else "",
+                    review.get("feedback"),
+                ),
+            )
+        ),
         _metrics(evaluation or {}),
         _label("Evaluation file", result.get("evaluation_path")),
     )
 
 
-def _review_update(update: dict, evaluation: dict | None) -> str:
-    number = update["number"]
+def _review_update(update: dict, result: dict) -> str:
+    evaluation = result.get("evaluation")
+    label = experiment_label(update["number"], result.get("kind"))
     if update["status"] == "accepted":
         return _lines(
-            f"Experiment {number} was accepted after review."
+            f"{label} was accepted after review."
             + (f" Updated {_score(evaluation or {}).lower()}" if update["score_changed"] else ""),
             _metrics(evaluation or {}) if update["score_changed"] else "",
             update.get("feedback") or "",
         )
     return _lines(
-        f"Experiment {number} could not be accepted after review.",
+        f"{label} could not be accepted after review.",
         update.get("feedback") or "",
         "Choose another candidate for delivery." if update["selection"] else "",
     )
 
 
-def _blocked(result: dict) -> str:
-    return (
-        f"Experiment {result['number']} did not start because its parent, experiment "
-        f"{result['blocked_by']}, could not be accepted."
-    )
+def _blocked(result: dict, parent_kind: str | None) -> str:
+    label = experiment_label(result["number"], result.get("kind"))
+    parent = experiment_label(result["blocked_by"], parent_kind)
+    return f"{label} did not start because its parent, {parent}, could not be accepted."
 
 
 def _finding(result: dict) -> str:
     review = result["review"]
     return _lines(
-        f"Study {result['number']} finished. Question: {result['question']}",
+        f"{experiment_label(result['number'], result.get('kind'))} finished. "
+        f"Question: {result['question']}",
         f"Conclusion: {result['conclusion']}. {result['statement']}",
         f"Review: {review['verdict']}. {review['feedback']}".rstrip(),
         _label("Worker summary and evidence paths", result.get("summary_path")),
@@ -259,7 +282,7 @@ def _finding(result: dict) -> str:
 
 def _question(request: dict, previous: dict, initial: bool) -> list[str]:
     return [
-        f"The worker on experiment {request['experiment']} asks:",
+        f"The worker on {experiment_label(request['experiment'], request.get('kind'))} asks:",
         request["question"],
         "Answer with the respond tool; your answer is returned to that worker. "
         "The assignment stays unchanged.",
@@ -270,7 +293,7 @@ def _assignment(request: dict) -> list[str]:
     label = "How" if request.get("kind") == "study" else "Assignment"
     return [
         _label(label, request.get("instruction")),
-        _source(request.get("parent"), request.get("parent_output_directory")),
+        _source(request),
         _label("Your output directory", request.get("output_directory")),
     ]
 
@@ -279,7 +302,7 @@ def _worker(request: dict, previous: dict, initial: bool) -> list[str]:
     number = request.get("number")
     new_assignment = initial or request.get("instruction") != previous.get("instruction")
     return [
-        f"Experiment {number}." if number is not None else "",
+        f"{experiment_label(number, request.get('kind'))}." if number is not None else "",
         *(_assignment(request) if new_assignment else []),
         "Implement the assignment and save the required files.",
     ]
@@ -287,7 +310,7 @@ def _worker(request: dict, previous: dict, initial: bool) -> list[str]:
 
 def _study_worker(request: dict, previous: dict, initial: bool) -> list[str]:
     return [
-        f"Study {request['number']}.",
+        f"{experiment_label(request['number'], request.get('kind'))}.",
         _label("Question", request["question"]),
         *_assignment(request),
         "Save evidence others can read. Save any files meant for a follow-up in your output "
@@ -299,7 +322,7 @@ def _study_worker(request: dict, previous: dict, initial: bool) -> list[str]:
 def _study_repair(request: dict, previous: dict, initial: bool) -> list[str]:
     feedback = request["repair"].get("feedback")
     return [
-        f"Study {request['number']} needs a revision.",
+        f"{experiment_label(request['number'], request.get('kind'))} needs a revision.",
         *([_label("Question", request["question"]), *_assignment(request)] if initial else []),
         _label("Review findings", feedback)
         if feedback != (previous.get("repair") or {}).get("feedback")
@@ -313,28 +336,34 @@ def _repair(request: dict, previous: dict, initial: bool) -> list[str]:
     already_sent = (previous.get("repair") or {}).get("feedback")
     evaluation = request.get("evaluation") or {}
     return [
-        f"Experiment {request.get('number', 0)} needs an implementation repair.",
+        f"{experiment_label(request.get('number', 0), request.get('kind'))} "
+        "needs an implementation repair.",
         *(_assignment(request) if initial else []),
         _label("Review findings", feedback)
         if feedback != already_sent
         else "The review findings still apply.",
         _evaluation(evaluation, request.get("evaluation_path")),
         _label("Previous evaluation feedback", evaluation.get("feedback"))
-        if evaluation.get("feedback") != feedback else "",
+        if evaluation.get("feedback") != feedback
+        else "",
         "Repair the implementation in place without changing the hypothesis.",
     ]
 
 
 def _review(request: dict, previous: dict, initial: bool) -> list[str]:
     incremental = request.get("incremental")
-    subject = f"Experiment {request['number']}" if "number" in request else "The experiment"
+    subject = (
+        experiment_label(request["number"], request.get("kind"))
+        if "number" in request
+        else "The experiment"
+    )
     stage = "has been repaired" if incremental else "is ready for review"
     return [
         f"{subject} {stage}.",
         *(
             [
                 _label("Assignment", request.get("instruction")),
-                _source(request.get("parent"), request.get("parent_output_directory")),
+                _source(request),
                 _label("Candidate", request.get("current_candidate")),
                 _label("Earlier findings", (request.get("prior_findings") or {}).get("feedback")),
             ]
@@ -355,7 +384,8 @@ def _deferred_review(request: dict, previous: dict, initial: bool) -> list[str]:
     lines = _review(request, previous, initial)
     if not request.get("incremental"):
         lines[0] = (
-            f"Experiment {request['number']} was scored earlier and is now ready for review. "
+            f"{experiment_label(request['number'], request.get('kind'))} "
+            "was scored earlier and is now ready for review. "
             "The files are unchanged since scoring."
         )
     return lines
@@ -364,13 +394,13 @@ def _deferred_review(request: dict, previous: dict, initial: bool) -> list[str]:
 def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
     incremental = request.get("incremental")
     return [
-        f"Study {request['number']} "
+        f"{experiment_label(request['number'], request.get('kind'))} "
         + ("has been revised." if incremental else "is ready for review."),
         *(
             [
                 _label("Question", request["question"]),
                 _label("How", request.get("instruction")),
-                _source(request.get("parent"), request.get("parent_output_directory")),
+                _source(request),
                 _label("Earlier findings", (request.get("prior_findings") or {}).get("feedback")),
             ]
             if initial
@@ -385,11 +415,20 @@ def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
 
 
 def _finish(request: dict, previous: dict, initial: bool) -> list[str]:
+    if request.get("contribution_correction"):
+        review = request["prior_findings"]
+        return [
+            "The delivery verdict is settled. Review only the corrected contribution claims. "
+            f"Keep the delivery verdict ({review['verdict']}) and goal_met "
+            f"({str(review['goal_met']).lower()}) unchanged.",
+            contributions.finish_text(request),
+        ]
     selected = request.get("selection") or {}
     before = previous.get("selection") or {}
     updated = bool(request.get("repair_round"))
     execution = request.get("delivery_execution") or {}
-    label = "Baseline" if selected.get("number") == 0 else f"Experiment {selected.get('number')}"
+    number = selected.get("number")
+    label = experiment_label(number, selected.get("kind")) if number else "Baseline"
     return [
         "The repaired delivery is ready." if updated else "The selected delivery is ready.",
         f"Selection: {label} at {selected['candidate']}"
@@ -399,7 +438,7 @@ def _finish(request: dict, previous: dict, initial: bool) -> list[str]:
         _label("Assignment", selected.get("instruction"))
         if initial and selected.get("number")
         else "",
-        _source(selected.get("parent"), selected.get("parent_output_directory")) if initial else "",
+        _source(selected) if initial else "",
         _evaluation(selected.get("evaluation"), request.get("evaluation_path")),
         _label("Experiment review", (selected.get("review") or {}).get("feedback"))
         if selected.get("review") != before.get("review")

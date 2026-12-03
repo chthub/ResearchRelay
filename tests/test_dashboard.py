@@ -169,6 +169,35 @@ def write_run(
     return run
 
 
+def test_summary_displays_checked_and_legacy_contributions(tmp_path):
+    path = write_run(tmp_path, status="completed")
+    claims = [
+        {
+            "kind": "improvement",
+            "experiment": 1,
+            "versus": 0,
+            "status": "checked",
+            "statement": "The score improved on development.",
+            "checked": "Gain: 0.05",
+            "decided_by": "command",
+        },
+        {
+            "kind": "finding",
+            "experiment": 2,
+            "status": "accepted",
+            "statement": "A legacy claim.",
+            "decided_by": "command",
+            "reason": "Legacy reason",
+        },
+    ]
+    state = json.loads((path / "state.json").read_text())
+    state["contributions"] = claims
+    for name in ("state.json", "result.json"):
+        (path / name).write_text(json.dumps(state))
+    run = Registry([tmp_path], []).scan()[0]
+    assert views.summary(run, Profiles())["result"]["contributions"] == claims
+
+
 def live_dashboard_run(root: Path, size: int, event_count: int):
     path = write_run(root, "live", status="running")
     state = json.loads((path / "state.json").read_text())
@@ -286,6 +315,26 @@ def test_live_refresh_groups_events_once(tmp_path, monkeypatch):
     monkeypatch.setattr(facts, "experiment_number", count)
     run.facts()
     assert calls <= 161
+
+
+def test_event_list_shows_planner_wait_and_text(tmp_path):
+    write_run(tmp_path)
+    run = Registry([tmp_path], []).scan()[0]
+    append_dashboard_event(run, {"type": "planning_end", "experiments": [1]})
+    append_dashboard_event(run, {"type": "planning_end", "experiments": [], "wait": True})
+    append_dashboard_event(
+        run,
+        {
+            "type": "planning_end",
+            "experiments": [],
+            "wait": True,
+            "text": "Waiting for Study 1.",
+        },
+    )
+    admitted, empty, text = run.events.page()["events"][-3:]
+    assert "wait" not in admitted
+    assert empty["wait"] is True and empty["text"] is None
+    assert text["wait"] is True and text["text"] == "Waiting for Study 1."
 
 
 def test_event_list_shows_review_trigger_when_recorded(tmp_path):
@@ -1401,6 +1450,9 @@ def test_session_entries_name_host_messages_and_hide_bridge_bookkeeping():
     reminder = visible(user("Your turn ended without an accepted response. Submit it."))
     old_question = visible(user("Experiment 1's worker has asked one question. Read the log."))
     assert (question["src"], question["hint"]) == ("question", "Which seed?")
+    for label in ("Experiment 2", "Study 2"):
+        question = visible(user(f"The worker on {label} asks:\nWhich seed?"))
+        assert (question["src"], question["hint"]) == ("question", "Which seed?")
     assert (reminder["src"], old_question["src"]) == ("reminder", "question")
     assert visible(user("Experiment 1 finished."))["src"] == "request"
     reply = visible(call("respond", response={"verdict": "revise", "feedback": "x"}))

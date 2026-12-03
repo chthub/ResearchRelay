@@ -139,6 +139,11 @@ class EventLog:
                         "number": number,
                         "status": event.get("status"),
                         **({"trigger": event["trigger"]} if "trigger" in event else {}),
+                        **(
+                            {"wait": True, "text": event.get("text")}
+                            if kind == "planning_end" and event.get("wait")
+                            else {}
+                        ),
                         "error_type": event.get("error_type"),
                         "error": str(error)[:240] if error else None,
                     }

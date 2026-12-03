@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from ...common import RelayError
 from ..events import seconds, span
+from ..requests import experiment_label
 from ..runfiles import UsageCollector, lineage_runs, read_json, read_jsonl
 
 
@@ -88,6 +89,8 @@ def planner_text(request: dict, *, initial: bool) -> str:
             "Contribution kinds for this task (claims can be about any experiment in the run, "
             "regardless of the selection):\n"
             + "\n".join(f"- {name}: {description}" for name, description in kinds.items())
+            + "\nKeep each statement within the scope the evaluator reported: "
+            "which data, which metric, and against which comparator."
         )
     return ""
 
@@ -137,51 +140,51 @@ def correction_text(request: dict) -> str:
         "The selection is settled. Claims not listed below stand as they are. "
         "This is the only correction round. Submit only the rejected claims you want to keep, "
         "with any revisions. Omit any rejected claim you want to withdraw.\n\n"
-        + _claim_text(request["rejected_contributions"])
+        + _claim_text(request["rejected_contributions"], request.get("history", []))
     )
 
 
-def _claim_text(records: list[dict], directories: dict[int, str] | None = None) -> str:
-    directories = directories or {}
+def _claim_text(records: list[dict], history: list[dict], *, evidence: bool = False) -> str:
+    by_number = {item["number"]: item for item in history}
+
+    def label(number: int) -> str:
+        return experiment_label(number, by_number.get(number, {}).get("kind"))
+
     lines = []
     for claim in records:
         versus = claim.get("versus")
         comparison = (
-            ""
-            if versus is None
-            else " vs. baseline"
-            if versus == 0
-            else f" vs. experiment {versus}"
+            "" if versus is None else " vs. baseline" if versus == 0 else f" vs. {label(versus)}"
         )
         lines.append(
-            f"- [{claim['index']}] {claim['kind']}, experiment {claim['experiment']}{comparison}: "
-            f"{claim['statement']}\n  {claim['decided_by'] or 'Host'}: "
-            f"{claim['status']} — {claim['reason']}"
+            f"- [{claim['index']}] {claim['kind']}, {label(claim['experiment'])}{comparison} "
+            f"({claim['status']})\n  Statement: {claim['statement']}\n"
+            f"  Checked: {claim['checked'] or 'No verdict from the assessment command.'}"
         )
-        locations = [
-            f"experiment {number} at {directories[number]}"
-            for number in (claim["experiment"], claim.get("versus"))
-            if number is not None and number in directories
-        ]
-        if locations:
-            lines.append("  Evidence: " + "; ".join(locations) + ".")
+        if feedback := claim.get("feedback"):
+            lines.append(f"  Reviewer feedback: {feedback}")
+        if evidence:
+            locations = [
+                f"{label(number)} at {PurePosixPath(candidate).parent}"
+                for number in (claim["experiment"], versus)
+                if number is not None and (candidate := by_number.get(number, {}).get("candidate"))
+            ]
+            if locations:
+                lines.append("  Evidence: " + "; ".join(locations) + ".")
     return "\n".join(lines)
 
 
-def _pending_indices(records: list[dict]) -> set[int]:
-    return {record["index"] for record in records if record["status"] == "needs_review"}
+def pending_indices(records: list[dict]) -> set[int]:
+    return {
+        record["index"] for record in records if record["status"] in {"checked", "needs_review"}
+    }
 
 
 def finish_text(request: dict) -> str:
     if "contributions" not in request:
         return ""
     records = request["contributions"]
-    directories = {
-        item["number"]: str(PurePosixPath(item["candidate"]).parent)
-        for item in request.get("history", [])
-        if item.get("candidate")
-    }
-    indices = sorted(_pending_indices(records))
+    indices = sorted(pending_indices(records))
     if indices:
         ask = (
             f"Give a verdict for claim [{indices[0]}]"
@@ -191,11 +194,22 @@ def finish_text(request: dict) -> str:
         ask += "; the others are already decided." if len(indices) < len(records) else "."
     else:
         ask = "No claim needs your verdict."
-    return (
-        "Contribution claims and assessment:\n" + _claim_text(records, directories) + "\n" + ask
-        if records
-        else ask
-    )
+    if not records:
+        return ask
+    lines = [
+        "Contribution claims and assessment:",
+        _claim_text(records, request.get("history", []), evidence=True),
+    ]
+    statuses = {claim["status"] for claim in records}
+    if "checked" in statuses:
+        lines.append(
+            "For each checked claim, judge only whether the statement goes beyond the "
+            "checked fact in scope, data, metric, or comparator. Accept it if it stays within "
+            "scope; otherwise reject it and say what to cut."
+        )
+    if "needs_review" in statuses:
+        lines.append("Judge each needs_review claim from the saved evidence.")
+    return "\n".join([*lines, ask])
 
 
 def _verdicts(
@@ -225,7 +239,7 @@ def _verdicts(
 
 
 def validate_finish(response: dict, request: dict) -> None:
-    indices = _pending_indices(request.get("contributions", []))
+    indices = pending_indices(request.get("contributions", []))
     if not indices and "contribution_verdicts" in response:
         raise RelayError("No claim needs your verdict. Omit contribution_verdicts.")
     if indices:
@@ -238,39 +252,34 @@ def validate_finish(response: dict, request: dict) -> None:
             )
         except RelayError as error:
             raise RelayError(
-                f"Give verdicts only for the claims marked needs_review: {sorted(indices)}. {error}"
+                f"Give verdicts only for the claims marked checked or needs_review: "
+                f"{sorted(indices)}. {error}"
             ) from error
 
 
 def finish_fields(state: dict) -> dict:
     if "contributions" in state and not state.get("contributions_reviewed"):
-        return {
-            "contributions": [
-                {**claim, "reason": "The assessment command returned no verdict."}
-                if claim["status"] == "not_assessed"
-                else claim
-                for claim in state["contributions"]
-            ]
-        }
+        return {"contributions": state["contributions"]}
     return {}
 
 
-def apply_finish(state: dict, response: dict) -> None:
-    if verdicts := response.get("contribution_verdicts"):
-        by_index = {verdict["index"]: verdict for verdict in verdicts}
-        state["contributions"] = [
-            {
-                **claim,
-                "status": verdict["verdict"],
-                "decided_by": "reviewer",
-                "reason": verdict["feedback"],
-            }
-            if (verdict := by_index.get(claim["index"]))
-            else claim
-            for claim in state["contributions"]
-        ]
-    if "contributions" in state:
-        state["contributions_reviewed"] = True
+def apply_finish(records: list[dict], response: dict) -> list[dict]:
+    verdicts = {vote["index"]: vote for vote in response.get("contribution_verdicts", [])}
+    return [
+        {
+            **claim,
+            "status": vote["verdict"],
+            "decided_by": "reviewer",
+            **(
+                {"feedback": vote["feedback"]}
+                if claim["status"] == "checked"
+                else {"checked": vote["feedback"]}
+            ),
+        }
+        if (vote := verdicts.get(claim["index"]))
+        else claim
+        for claim in records
+    ]
 
 
 def restore_fields(state: dict) -> dict:
@@ -297,8 +306,7 @@ def result_fields(state: dict) -> dict:
                     **claim,
                     "status": "not_assessed",
                     "decided_by": None,
-                    "reason": "Finish review did not decide this claim. "
-                    f"Command: {claim['reason']}",
+                    "feedback": "Finish review did not decide this claim.",
                 }
                 if claim["status"] == "needs_review"
                 else claim
@@ -387,7 +395,6 @@ def assessment_request(
 
 def assess(
     run: Path,
-    declaration: Contributions,
     claims: list[dict],
     *,
     history: Callable[[], list[dict]],
@@ -395,106 +402,118 @@ def assess(
     selection: dict,
     execute: Callable[[dict, dict], dict],
     review: Callable[[dict], dict],
-    correct: Callable[..., dict],
-    can_correct: Callable[[], bool],
+    round_number: int = 0,
 ) -> dict:
-    """Settle evidence first, then ask task policy; at most one planner correction."""
+    """Settle review-on-use, then run one batch of task policy."""
     error = None
-
-    def batch(submitted: list[dict], round_number: int) -> list[dict]:
-        nonlocal error
-        by_number = {item["number"]: item for item in history()}
-        blocked = {}
-        with span(run, "contribution_assessment", round=round_number, claims=len(submitted)) as end:
-            for index, claim in enumerate(submitted):
-                number = claim["experiment"]
-                record = by_number[number]
-                if record["kind"] == "candidate" and record["status"] in {"scored", "under_review"}:
-                    record = by_number[number] = review(record)
-                if record["status"] != "accepted":
-                    evidence = record.get("review") or {}
-                    reason = (
-                        record.get("delivery_error") or evidence.get("feedback") or record["status"]
-                    )
-                    blocked[index] = dict(
-                        status="rejected",
-                        decided_by="reviewer" if evidence else None,
-                        reason=f"Experiment {number} was not accepted: {reason}",
-                    )
-            outcomes = {}
-            try:
-                raw = execute(
-                    assessment_request(run, submitted, history(), baseline, selection), selection
+    by_number = {item["number"]: item for item in history()}
+    blocked = {}
+    records = []
+    with span(run, "contribution_assessment", round=round_number, claims=len(claims)) as end:
+        for index, claim in enumerate(claims):
+            number = claim["experiment"]
+            record = by_number[number]
+            if record["kind"] == "candidate" and record["status"] in {"scored", "under_review"}:
+                record = by_number[number] = review(record)
+            if record["status"] != "accepted":
+                evidence = record.get("review") or {}
+                reason = (
+                    record.get("delivery_error") or evidence.get("feedback") or record["status"]
                 )
-                outcomes = _verdicts(
-                    raw.get("verdicts"),
-                    set(range(len(submitted))),
-                    allowed=("accepted", "rejected", "needs_review"),
-                    text_key="reason",
+                label = experiment_label(number, record["kind"])
+                blocked[index] = dict(
+                    status="rejected",
+                    decided_by="experiment_reviewer" if evidence else None,
+                    checked=f"{label} was not accepted: {reason}",
                 )
-            except (OSError, ValueError) as failure:
-                error = str(failure)
-                end.update(status="error", error=error, error_type=type(failure).__name__)
-            records = []
-            for index, claim in enumerate(submitted):
-                if index in blocked:
-                    decision = blocked[index]
-                elif index in outcomes:
-                    verdict = outcomes[index]
-                    decision = dict(
-                        status=verdict["verdict"], decided_by="command", reason=verdict["reason"]
-                    )
-                else:
-                    decision = dict(status="not_assessed", decided_by=None, reason=error)
-                records.append({**claim, "index": index, **decision})
-            return records
-
-    records = batch(claims, 0)
-    if (
-        rejected := [record for record in records if record["status"] == "rejected"]
-    ) and can_correct():
-
-        def validate(response: dict) -> None:
-            if set(response) != {"contributions"}:
-                raise RelayError(
-                    "Submit only the corrected contributions list; selection is settled"
-                )
-            validate_claims(response["contributions"], declaration.kinds, history(), baseline)
-
+        outcomes = {}
         try:
-            response = correct(
-                "planner",
-                {"mode": "correct_contributions", "rejected_contributions": rejected},
-                validate_plan=validate,
+            raw = execute(
+                assessment_request(run, claims, history(), baseline, selection), selection
             )
-        except (RelayError, TimeoutError):
-            pass  # No replacement accepted; keep the already assessed list.
-        else:
-
-            def key(claim: dict) -> tuple:
-                return tuple(
-                    claim.get(field) for field in ("experiment", "kind", "statement", "versus")
-                )
-
-            decided = defaultdict(deque)
-            for record in records:
-                decided[key(record)].append(record)
-            standing = [record for record in records if record["status"] != "rejected"]
-            corrected = []
-            for claim in response["contributions"]:
-                matches = decided[key(claim)]
-                verdict = matches.popleft() if matches else None
-                if verdict is None or verdict["status"] == "rejected":
-                    corrected.append((claim, verdict))
-            new = [claim for claim, verdict in corrected if verdict is None]
-            assessed = iter(batch(new, 1) if new else [])
-            standing.extend(
-                verdict if verdict is not None else next(assessed) for _, verdict in corrected
+            outcomes = _verdicts(
+                raw.get("verdicts"),
+                set(range(len(claims))),
+                allowed=("accepted", "rejected", "needs_review"),
+                text_key="reason",
             )
-            records = [{**record, "index": index} for index, record in enumerate(standing)]
+        except (OSError, ValueError) as failure:
+            error = str(failure)
+            end.update(status="error", error=error, error_type=type(failure).__name__)
+        for index, claim in enumerate(claims):
+            if index in blocked:
+                decision = blocked[index]
+            elif index in outcomes:
+                verdict = outcomes[index]
+                status = "checked" if verdict["verdict"] == "accepted" else verdict["verdict"]
+                decision = dict(status=status, decided_by="command", checked=verdict["reason"])
+            else:
+                decision = dict(status="not_assessed", decided_by=None, checked=None)
+            records.append({**claim, "index": index, **decision})
     return {
         "contributions": records,
         **({"contributions_error": error} if error is not None else {}),
+    }
+
+
+def correct(
+    records: list[dict],
+    *,
+    kinds: dict[str, str],
+    history: list[dict],
+    baseline: dict | None,
+    ask: Callable[..., dict],
+    assess: Callable[[list[dict]], dict],
+) -> dict:
+    # A rejected needs_review claim is a judgment on the evidence, as before.
+    rejected = [
+        record
+        for record in records
+        if record["status"] == "rejected"
+        and (record["decided_by"] != "reviewer" or "feedback" in record)
+    ]
+    if not rejected:
+        return {}
+
+    def validate(response: dict) -> None:
+        if set(response) != {"contributions"}:
+            raise RelayError("Submit only the corrected contributions list; selection is settled")
+        validate_claims(response["contributions"], kinds, history, baseline)
+
+    try:
+        response = ask(
+            "planner",
+            {
+                "mode": "correct_contributions",
+                "rejected_contributions": rejected,
+                "history": history,
+            },
+            validate_plan=validate,
+        )
+    except (RelayError, TimeoutError):
+        return {}  # No replacement accepted; keep the assessed list.
+
+    def key(claim: dict) -> tuple:
+        return tuple(claim.get(field) for field in ("experiment", "kind", "statement", "versus"))
+
+    decided = defaultdict(deque)
+    for record in records:
+        decided[key(record)].append(record)
+    rejected_indices = {record["index"] for record in rejected}
+    standing = [record for record in records if record["index"] not in rejected_indices]
+    corrected = []
+    for claim in response["contributions"]:
+        matches = decided[key(claim)]
+        verdict = matches.popleft() if matches else None
+        if verdict is None or verdict["index"] in rejected_indices:
+            corrected.append((claim, verdict))
+    new = [claim for claim, verdict in corrected if verdict is None]
+    assessment = assess(new) if new else {}
+    assessed = iter(assessment.get("contributions", []))
+    standing.extend(verdict if verdict is not None else next(assessed) for _, verdict in corrected)
+    return {
+        **assessment,
+        "contributions": [{**record, "index": index} for index, record in enumerate(standing)],
     }
 
 

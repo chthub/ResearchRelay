@@ -51,8 +51,10 @@ flowchart LR
 
 1. **Plan.** Each assignment has a `kind`, an `instruction`, and a `parent` (`0` for the fixed
    baseline). A study also has a `question`. A follow-up starts from its parent's `output/`, so
-   an accepted study can lead to a candidate. Proposal validation is in `task.parse_experiments`;
-   reply schemas are in `pi-extensions/harness-bridge/respond.ts`.
+   an accepted study can lead to a candidate. When work is running or queued, the planner can
+   end a planning turn with plain text or an empty proposal and wait for the next result.
+   The `planning_end` event records `wait: true` and the text, if any. Proposal validation is in
+   `task.parse_experiments`; reply schemas are in `pi-extensions/harness-bridge/respond.ts`.
 2. **Execute.** Candidates produce task outputs. A successful evaluation finishes the experiment
    as `scored` and frees its slot; the planner receives the score and declared sub-metrics.
    Studies use the same workspace, tools, and budgets, including configured GPU jobs. They save
@@ -80,9 +82,8 @@ flowchart LR
    is accepted, the plugin settles review-on-use for claimed candidates and sends a snapshot of
    the claims, experiments, full evaluations and measured costs to the command. The command
    decides task-specific merit; a claim cannot stand if its experiment was not accepted.
-   The planner can correct or withdraw rejected claims in one follow-up turn; the other
-   claims stand. A batch of revised claims runs the command once, and unchanged claims
-   retain their verdicts.
+   A command pass records `checked` rather than `accepted`. A claim keeps its `statement`
+   separately from `checked`, the command's reason or the finish reviewer's finding.
    Command failures and malformed output leave affected claims unassessed without changing
    the selection. Assessment runs are recorded by `contribution_assessment_start` and
    `contribution_assessment_end`.
@@ -90,9 +91,13 @@ flowchart LR
    when configured; otherwise, it copies the declared outputs. The finish reviewer sees the
    candidate, delivery, execution facts and, for generated output, the generation request.
    It returns `verdict`, `feedback` and `goal_met` and may request an implementation repair.
-   It also sees the assessed claims and decides only those the command marked `needs_review`.
-   These decisions do not open a repair loop for claims. They describe the evidence available
-   at assessment; a delivery repair does not reopen that assessment.
+   It judges `needs_review` claims from saved evidence. For `checked` claims it only checks
+   whether the wording stays within the fact's scope, data, metric and comparator. A claim
+   becomes `accepted` when its wording passes. The command's fact stays in `checked` and
+   the review of its wording goes in `feedback`. The planner can correct or withdraw claims
+   rejected at assessment or for overbroad wording in one follow-up turn. Edited claims run
+   through the command and, if needed, return to finish review without reopening delivery.
+   Unchanged claims retain their verdicts. A delivery repair does not reopen claim assessment.
    Only an approved delivery is published, with an atomic directory rename to `delivery/`.
 
 The budgets are run-wide: wall-clock seconds, experiment count (`candidates` counts both
@@ -108,8 +113,9 @@ not occupy a worker slot. Copy-only delivery checks the deadline between file ch
 an individual filesystem operation can still block.
 
 When a role settles without an accepted `respond`, the host gives it one reminder.
-A worker with background work stays open without a reminder: the host checks its
-active GPU jobs and completion notices still in transit, and reads Pi's RPC
+A planner's plain-text wait with pending work ends the turn without a reminder; answers to
+worker questions still require a submission. A worker with background work stays open without
+a reminder: the host checks its active GPU jobs and completion notices still in transit, and reads Pi's RPC
 `extension_ui_request` / `setStatus` for `async-bash` (running jobs or results
 awaiting delivery). The next completion notice can wake the worker. The role deadline
 still applies. Once the worker settles with no background work, the ordinary reminder

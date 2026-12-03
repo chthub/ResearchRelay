@@ -387,10 +387,30 @@ def summary(run, profiles) -> dict:
             "target": profile.get("target"),
             "goal_met": state.get("goal_met"),
             "delivered": state.get("delivered"),
-            **({"contributions": [
-                {key: claim[key] for key in ("kind", "experiment", "status", "statement")}
-                for claim in state["contributions"]
-            ]} if "contributions" in state else {}),
+            **(
+                {
+                    "contributions": [
+                        {
+                            key: claim[key]
+                            for key in (
+                                "kind",
+                                "experiment",
+                                "status",
+                                "statement",
+                                "versus",
+                                "checked",
+                                "feedback",
+                                "decided_by",
+                                "reason",
+                            )
+                            if key in claim
+                        }
+                        for claim in state["contributions"]
+                    ]
+                }
+                if "contributions" in state
+                else {}
+            ),
         },
         "budget": {
             "experiments": {

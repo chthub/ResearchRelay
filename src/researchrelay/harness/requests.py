@@ -8,6 +8,10 @@ from pathlib import Path
 from .contracts import decode
 
 
+def experiment_label(number: int, kind: str | None = None) -> str:
+    return f"{'Study' if kind == 'study' else 'Experiment'} {number}"
+
+
 def read_response(path: Path) -> dict:
     if path.is_symlink() or not path.is_file():
         raise ValueError("Response must be a regular JSON file")

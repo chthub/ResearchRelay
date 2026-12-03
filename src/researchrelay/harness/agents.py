@@ -141,6 +141,7 @@ class _Session:
     ready: bool = False
     exhausted: bool = False
     last_provider_error: str | None = None
+    reply_text: str = ""
     tools: ToolHandlers = field(default_factory=dict)
     mode: str = ""
     request_delta: dict = field(default_factory=dict)
@@ -474,6 +475,16 @@ class PiAgents:
                     job_id = (message.get("details") or {}).get("job_id")
                     session.gpu_notices_pending.discard(job_id)
                 if message.get("role") == "assistant":
+                    if session.role == "planner":
+                        session.reply_text = (
+                            "\n".join(
+                                block["text"]
+                                for block in message.get("content", [])
+                                if block.get("type") == "text"
+                            ).strip()
+                            if message.get("stopReason") == "stop"
+                            else ""
+                        )
                     # Native completion entries include compaction too. Retain a
                     # message_end fallback for providers without usage on that entry.
                     if (
@@ -1018,7 +1029,7 @@ class PiAgents:
         deadline: float,
         experiment: int | None,
         message: Callable[[bool, bool, dict, str], str],
-        follow_up: Callable[[], str | None],
+        follow_up: Callable[[str], str | None],
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
         background_work: Callable[[], bool] | None = None,
@@ -1114,6 +1125,7 @@ class PiAgents:
                         session = self._restart(session, workspace, mounts, effective)
                         restart_note, waiting = note, False
                     session.last_provider_error = None
+                    session.reply_text = ""
                     if waiting:
                         self._wait_for_wake(session, effective)
                     else:
@@ -1135,7 +1147,9 @@ class PiAgents:
                     except RecoveryError as error:
                         raise AgentError(str(error)) from error.__cause__
                     if restart is None:
-                        if session.last_provider_error is None and (retry_prompt := follow_up()):
+                        if session.last_provider_error is None and (
+                            retry_prompt := follow_up(session.reply_text)
+                        ):
                             if role == "worker" and (
                                 session.handle.state.async_bash_pending
                                 or session.gpu_notices_pending

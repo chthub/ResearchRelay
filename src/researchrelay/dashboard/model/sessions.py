@@ -108,7 +108,9 @@ def _tool_output(text: str) -> str:
 HINT_KEYS = ("command", "path", "file_path", "filePath", "question", "job_id", "script", "code")
 # Host messages that are not a new request; the reminder text comes from harness/engine.py.
 REMINDER = "Your turn ended without an accepted response."
-QUESTION = re.compile(r"The worker on experiment \d+ asks:|Experiment \d+'s worker has asked")
+QUESTION = re.compile(
+    r"The worker on (?:[Ee]xperiment|Study) \d+ asks:|Experiment \d+'s worker has asked"
+)
 
 
 def _line(text: str, size: int = 80) -> str:

@@ -21,6 +21,7 @@ from researchrelay.harness.agents import PiAgents
 from researchrelay.harness.engine import Harness, run_role
 from researchrelay.harness.resume import load_resume
 from researchrelay.harness.role_runtime import RuntimeRegistry, live_namespace_members
+from researchrelay.harness.runfiles import read_jsonl
 from researchrelay.harness.task import (
     RESPONSE_FIELDS,
     Evaluation,
@@ -443,7 +444,8 @@ def test_candidate_budget_rejects_whole_batch_without_truncating(
     assert_closed(result, agents, evaluator)
 
 
-def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path):
+@pytest.mark.parametrize("plain_text", [False, True])
+def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path, plain_text):
     calls = [threading.Event() for _ in range(5)]
     return_empty = threading.Event()
     recorded = {label: threading.Event() for label in "ABCDEF"}
@@ -452,6 +454,9 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
     class RollingAgents(GatedAgents):
         def act(self, role, request, *, tools, **kwargs):
             def respond(context, arguments):
+                if plain_text and role == "planner" and len(self.planner_requests) == 3:
+                    assert kwargs["follow_up"]("Waiting for the remaining results.") is None
+                    return None
                 receipt = tools["respond"](context, arguments)
                 if role == "planner":
                     receipts.append(receipt)
@@ -541,13 +546,20 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
     assert requests[1]["completed_experiments"][0]["status"] == "not_accepted"
     assert requests[-1]["free_worker_slots"] == 3
     assert [r["planner_deferred_stop"] for r in requests] == [False] * 4 + [True]
-    assert receipts[3] == {
+    assert receipts[-2] == {
         "accepted": True,
-        "message": "Recorded experiment 6 as your provisional selection. "
-        "Still running: experiment 5, experiment 6. "
+        "message": "Recorded Experiment 6 as your provisional selection. "
+        "Still running: Experiment 5, Experiment 6. "
         "Make your final decision when these experiments finish.",
     }
-    assert receipts[4] == {"accepted": True}
+    assert receipts[-1] == {"accepted": True}
+    (waited,) = [
+        event
+        for _, event in read_jsonl(instance.directory / "events.jsonl")
+        if event["type"] == "planning_end" and event.get("wait")
+    ]
+    assert waited["experiments"] == []
+    assert waited.get("text") == ("Waiting for the remaining results." if plain_text else None)
     assert agents.peak == 3
 
 

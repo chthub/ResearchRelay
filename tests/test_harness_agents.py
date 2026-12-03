@@ -170,6 +170,31 @@ def tool_replies(directory):
     ]
 
 
+def test_respond_receipt_text_keeps_protocol_acceptance():
+    subprocess.run(
+        [
+            "node",
+            "--experimental-strip-types",
+            "--input-type=module",
+            "-e",
+            """
+            import assert from 'node:assert/strict';
+            import {installRespond} from './pi-extensions/harness-bridge/respond.ts';
+            let tool;
+            const pi = {registerTool(spec) { tool = spec; }};
+            for (const message of [undefined, 'Selection recorded.']) {
+              installRespond(pi, async () => ({accepted: true, message}), 'planner');
+              const reply = await tool.execute('1', {response: {}}, new AbortController().signal);
+              assert.equal(reply.content[0].text, message ?? 'Received.');
+              assert.equal(reply.terminate, true);
+            }
+            """,
+        ],
+        cwd=PROJECT,
+        check=True,
+    )
+
+
 def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
     build = tomllib.loads((PROJECT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
     includes = build["targets"]["wheel"].get("force-include", {})
@@ -1212,6 +1237,40 @@ def test_text_only_planner_answer_gets_one_follow_up_in_same_session(setup, tmp_
     assert runner.model_calls == 2 and len(released) == 1
 
 
+@pytest.mark.parametrize("pending", ["running_experiments", "queued_experiments", None])
+def test_text_only_planning_turn_waits_only_with_pending_work(setup, tmp_path, pending):
+    make, _ = setup
+    runner = make()
+    workspace = tmp_path / "shared/planner"
+    study = [{"number": 1, "kind": "study"}]
+    result = act(
+        runner,
+        workspace,
+        "planner",
+        fake="missing_once",
+        response={
+            "stop": False,
+            "experiments": [
+                {"instruction": "Try another method", "kind": "candidate", "parent": 0}
+            ],
+        },
+        running_experiments=study if pending == "running_experiments" else [],
+        queued_experiments=study if pending == "queued_experiments" else [],
+    )
+    if pending:
+        assert result == {
+            "stop": False,
+            "experiments": [],
+            "wait_text": "Here is my answer in plain text.",
+        }
+        assert len(prompt_rows(workspace)) == runner.model_calls == 1
+        assert not (workspace / "response.json").exists()
+    else:
+        assert len(prompt_rows(workspace)) == runner.model_calls == 2
+        assert "respond tool" in prompt_rows(workspace)[1]["message"]
+        assert result["experiments"]
+
+
 def test_waits_for_settled_not_agent_end(setup, tmp_path):
     make, _ = setup
     runner = make()
@@ -1329,7 +1388,7 @@ def test_planner_jsonl_keeps_questions_and_only_new_scientific_content(setup, tm
         question = json.loads(line)["message"]
         assert "Which input?" in question and "Compute sum" not in question
     inline = json.loads(prompts[-1])["message"]
-    assert "Score 42." in inline and "Still running: experiment 2. Queued: experiment 3." in inline
+    assert "Score 42." in inline and "Still running: Experiment 2. Queued: Experiment 3." in inline
     running = rows[-1]["running_experiments"][0]
     assert running["instruction"] == "Already assigned running work"
     assert rows[0]["experiment_limit"] == 3 and rows[0]["remaining_candidates"] == 3
