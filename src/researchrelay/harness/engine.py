@@ -454,6 +454,7 @@ class Harness:
         workspace: Path | None = None,
         experiment: int | None = None,
         validate_plan: Callable[[dict], None] | None = None,
+        trigger: str | None = None,
     ) -> dict:
         request, workspace = self._prepare(role, request, workspace=workspace)
 
@@ -473,6 +474,7 @@ class Harness:
             experiment=experiment,
             attempt=request.get("attempt", request.get("repair_round", 0)),
             role=role,
+            **({"trigger": trigger} if trigger is not None else {}),
         ) as end:
             result = call()
             end["verdict"] = result.get("verdict")
@@ -488,11 +490,12 @@ class Harness:
         *,
         experiment: int,
         workspace: Path | None = None,
+        trigger: str | None = None,
     ) -> dict:
         role = "finish_reviewer" if scope == "finish" else "experiment_reviewer"
         return self._act(
             role, {"scope": scope, **request}, materials=materials, workspace=workspace,
-            experiment=experiment,
+            experiment=experiment, trigger=trigger,
         )
 
     def _materials(self) -> dict[str, Path]:
@@ -736,7 +739,7 @@ class Harness:
         }
 
     def _review_result(
-        self, result: dict, prior_findings: dict | None, *, deferred: bool = False
+        self, result: dict, prior_findings: dict | None, *, trigger: str | None
     ) -> dict:
         candidate = Path(result["candidate"])
         return self._review(
@@ -750,23 +753,24 @@ class Harness:
                     else {}
                 ),
                 "incremental": prior_findings is not None,
-                "deferred": deferred,
+                "deferred": trigger in ("parent", "selection"),
                 "prior_findings": prior_findings,
                 "current_candidate": self._shared_path(candidate),
             },
             self._materials(),
             experiment=result["number"],
             workspace=candidate.parent,
+            trigger=trigger,
         )
 
     def _review_and_repair(
         self, result: dict, max_retries: int, *, prior_findings: dict | None = None,
-        deferred: bool = False,
+        trigger: str | None = None,
     ) -> dict:
         while True:
             result = {**result, "status": "under_review"}
             self._remember(result)
-            review = self._review_result(result, prior_findings, deferred=deferred)
+            review = self._review_result(result, prior_findings, trigger=trigger)
             if time.monotonic() >= self.deadline:
                 raise TimeoutError("Run time budget exhausted")
             result = {**result, "review": review}
@@ -788,13 +792,13 @@ class Harness:
             )
             prior_findings = review
             submission = self._submission(job, self._work(job), repair_round + 1)
-            if deferred:
+            if trigger in ("parent", "selection"):
                 submission.update(
                     review=review, score_before_review=result["score_before_review"]
                 )
             result = submission
 
-    def _deferred_review(self, result: dict) -> dict:
+    def _deferred_review(self, result: dict, *, trigger: str) -> dict:
         number = result["number"]
         score = result.get("score_before_review", result["evaluation"]["score"])
         with self.lock:
@@ -809,7 +813,7 @@ class Harness:
             else:
                 result = self._review_and_repair(
                     {**result, "score_before_review": score}, self.limits.max_worker_retries,
-                    prior_findings=result.get("review"), deferred=True,
+                    prior_findings=result.get("review"), trigger=trigger,
                 )
         with self.lock:
             self.running.discard(number)
@@ -841,9 +845,13 @@ class Harness:
         )
         with self.agents.assumption(), span(self.directory, "assumption", experiment=job.number):
             result = self._submission(job, self._work(job), 0)
-            if review or result["kind"] == "study" or not result["evaluation"]["valid"]:
+            trigger = (
+                "study" if result["kind"] == "study"
+                else "invalid_evaluation" if not result["evaluation"]["valid"] else None
+            )
+            if review or trigger is not None:
                 result = self._review_and_repair(
-                    result, max_retries, prior_findings=job.request.get("repair")
+                    result, max_retries, prior_findings=job.request.get("repair"), trigger=trigger,
                 )
             else:
                 result["status"] = "scored"
@@ -989,7 +997,7 @@ class Harness:
             )
             assert result is not None
             if result["status"] in {"scored", "under_review"}:
-                result = self._deferred_review(result)
+                result = self._deferred_review(result, trigger="selection")
             if time.monotonic() >= self.deadline:
                 raise TimeoutError("Run time budget exhausted")
             self.requested_selection = None
@@ -1028,7 +1036,9 @@ class Harness:
                 elif parent is None or parent["status"] == "accepted":
                     futures[number] = pool.submit(self._run_experiment, item)
                 elif parent["number"] not in futures:
-                    futures[parent["number"]] = pool.submit(self._deferred_review, parent)
+                    futures[parent["number"]] = pool.submit(
+                        self._deferred_review, parent, trigger="parent"
+                    )
 
     def _wait_for_work(self, futures: dict[int, Future[dict]]) -> None:
         if not wait(

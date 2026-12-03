@@ -64,7 +64,9 @@ flowchart LR
    work can use the other slots. The host verifies the scoring fingerprint before review. State
    records `scored`, `under_review`, `accepted`, or `not_accepted`. Children start after acceptance;
    if the parent cannot be accepted, the host drops them and tells the planner. Invalid evaluations
-   still go to review immediately. A `revise` reopens the same worker and reviewer sessions, up to
+   still go to review immediately. The `review_start` and `review_end` events record the
+   `trigger`: `parent`, `selection`, `study`, or `invalid_evaluation`. The dashboard shows
+   it in the Events list. A `revise` reopens the same worker and reviewer sessions, up to
    `max_worker_retries`. Candidate repairs only rescore if the fingerprint changed or the previous
    evaluation was invalid. Fingerprints cover relative paths, SHA-256 file digests and symlink
    target text, with the same documentation and cache exclusions as before.

@@ -465,6 +465,10 @@ def test_study_runs_without_task_outputs_and_can_start_a_candidate(tmp_path, mon
     assert study["kind"] == "study" and study["status"] == "accepted"
     assert study["conclusion"] == "refuted" and study["statement"] == "The sum is positive."
     assert "evaluation" not in study
+    assert [
+        e["trigger"] for e in events
+        if e["type"] in {"review_start", "review_end"} and e["experiment"] == 1
+    ] == ["study", "study"]
     assert candidate["parent"] == 1 and result["selection"]["number"] == 2
     assert not (out / "work/worker_reviewer1/output/answer.txt").exists()
     assert not any(e["type"] == "scoring_start" and e["experiment"] == 1 for e in events)

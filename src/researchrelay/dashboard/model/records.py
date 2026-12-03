@@ -138,6 +138,7 @@ class EventLog:
                         "instance": event.get("instance"),
                         "number": number,
                         "status": event.get("status"),
+                        **({"trigger": event["trigger"]} if "trigger" in event else {}),
                         "error_type": event.get("error_type"),
                         "error": str(error)[:240] if error else None,
                     }

@@ -230,8 +230,11 @@ def test_implementation_recorded_on_deferred_review(tmp_path, implementation):
         json.loads((root / "work/worker_reviewer1/review.json").read_text())["implementation"]
         == implementation
     )
-    review_event = next(event for event in events(root) if event["type"] == "review_end")
-    assert review_event["implementation"] == implementation
+    review_start, review_end = (
+        event for event in events(root) if event["type"] in {"review_start", "review_end"}
+    )
+    assert review_start["trigger"] == review_end["trigger"] == "parent"
+    assert review_end["implementation"] == implementation
     notice = agents.calls["planner"][-1]["request"]["review_updates"][0]
     assert notice["number"] == 1 and notice["status"] == "accepted"
     assert (
@@ -301,7 +304,11 @@ def test_complete_workflow_keeps_candidate_in_shared_workspace(tmp_path):
         "assumption_end",
     } <= kinds
     assert next(e for e in trail if e["type"] == "planning_end")["experiments"] == [1]
-    assert next(e for e in trail if e["type"] == "review_end")["verdict"] == "approve"
+    review_start, review_end = (
+        event for event in trail if event["type"] in {"review_start", "review_end"}
+    )
+    assert review_start["trigger"] == review_end["trigger"] == "selection"
+    assert review_end["verdict"] == "approve"
     phases = [item["phase"] for item in trail]
     assert phases.index("finish_reviewer") < phases.index("delivered")
     assert phases[-1] == "closed"
@@ -710,7 +717,11 @@ def test_repair_does_not_reuse_invalid_evaluation(tmp_path):
     )
     assert result["status"] == "completed"
     assert len(evaluator.evaluated) == 2
-    assert not any(event["phase"] == "evaluation_reused" for event in events(root))
+    trail = events(root)
+    assert not any(event["phase"] == "evaluation_reused" for event in trail)
+    assert [
+        event["trigger"] for event in trail if event["type"] in {"review_start", "review_end"}
+    ] == ["invalid_evaluation"] * 4
 
 
 def test_previous_score_invalidated_before_repair_worker_starts(tmp_path):

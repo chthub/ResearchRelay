@@ -288,6 +288,15 @@ def test_live_refresh_groups_events_once(tmp_path, monkeypatch):
     assert calls <= 161
 
 
+def test_event_list_shows_review_trigger_when_recorded(tmp_path):
+    run = live_dashboard_run(tmp_path, 1, 1)
+    append_dashboard_event(run, {"type": "review_start", "experiment": 1})
+    append_dashboard_event(run, {"type": "review_end", "experiment": 1, "trigger": "parent"})
+    start, end = run.events.page()["events"][-2:]
+    assert "trigger" not in start
+    assert end["trigger"] == "parent"
+
+
 @pytest.fixture
 def continuation_chain(tmp_path):
     old, new = tmp_path / "old", tmp_path / "new"
