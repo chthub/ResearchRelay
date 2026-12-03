@@ -18,8 +18,9 @@ is the starting point of a follow-up experiment.
 
 Experiments in one submission run independently. Submit an experiment that depends on
 another's result only after that result is available. Stay within the remaining experiment allowance.
-A candidate is reviewed when you use it as a parent or select it for delivery; a follow-up from
-an unreviewed candidate starts after approval, and you are told if the candidate cannot be accepted.
+You can choose an unreviewed candidate as a parent or as the selection. Choosing it starts its
+review. A follow-up starts after its parent is accepted, and you are told if the candidate cannot
+be accepted.
 
 Before stopping, save a concise selection rationale in /work/planner/selection-rationale.md with evidence paths and tradeoffs for the final reviewer.
 Use the fixed scoring baseline and the task's method counts and scientific success criteria.

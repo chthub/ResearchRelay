@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from researchrelay.harness.role_messages import role_message
+from researchrelay.harness.role_messages import planner_stop_ack, role_message
 from researchrelay.harness.task import Evaluator, Task
 
 EVALUATION = {"valid": True, "passed": True, "score": 0.9616802575, "metrics": {"private": []}}
@@ -94,7 +94,8 @@ def test_planner_receives_results_and_active_numbers(parent, label):
         "Evaluation file: /work/worker_reviewer2/evaluation.json\n"
         "Still running: experiment 1. Free worker slots: 1. Experiments left: 0. "
         "Time left: 40 min. Model calls left: 158.\n"
-        "Decide what to try next or select a candidate."
+        "No experiment slots remain. Decide whether to wait for the remaining results "
+        "or record a provisional selection."
     )
 
 
@@ -105,9 +106,44 @@ def test_scored_candidate_is_reported_before_review():
     }
     assert role_message("planner", request, {}, initial=False) == (
         "Experiment 2 finished. Score 0.9617 (valid, passes the evaluator's goal). "
-        "Not reviewed yet; it is reviewed when used as a parent or selected.\n"
+        "Not reviewed yet: choosing it as a parent or as the selection starts its review.\n"
         f"Evaluation file: {PATH}\n"
         "Decide what to try next or select a candidate."
+    )
+
+
+def test_deferred_stop_ack_names_running_and_queued_experiments():
+    response = {"stop": True, "selection": 3}
+    request = {
+        "running_experiments": [{"number": 2}, {"number": 4}],
+        "queued_experiments": [{"number": 5}],
+    }
+    assert planner_stop_ack(request, response) == (
+        "Recorded experiment 3 as your provisional selection. Still running: experiment 2, "
+        "experiment 4. Queued: experiment 5. "
+        "Make your final decision when these experiments finish."
+    )
+    assert planner_stop_ack({}, response) == ""
+    assert planner_stop_ack(request, {"stop": False}) == ""
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_drained_stop_asks_for_final_decision_even_with_slots_left(enabled):
+    task = {"contribution_kinds": {"finding": "Evidence"}} if enabled else {}
+    request = {
+        "task": task, "remaining_candidates": 1, "planner_deferred_stop": True,
+        "running_experiments": [], "queued_experiments": [],
+    }
+    suffix = " and contribution claims" if enabled else ""
+    assert role_message("planner", request, {}, initial=False).endswith(
+        "All admitted experiments have finished. Make your final decision: "
+        f"confirm or change your selection{suffix}."
+    )
+
+
+def test_no_slots_left_asks_for_selection():
+    assert role_message("planner", {"remaining_candidates": 0}, {}, initial=False).endswith(
+        "No experiment slots remain. Make your final decision: submit your selection."
     )
 
 

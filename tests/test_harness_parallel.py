@@ -173,6 +173,9 @@ class OrderedEvaluator:
         shutil.copyfile(candidate / "answer.txt", destination / "answer.txt")
         return {}
 
+    def assess_contributions(self, request: dict, selection: dict) -> dict:
+        raise AssertionError("This task does not declare contributions")
+
     def close(self) -> None:
         self.trace.add("evaluator_close", "all")
         self.closed = True
@@ -444,8 +447,18 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
     calls = [threading.Event() for _ in range(5)]
     return_empty = threading.Event()
     recorded = {label: threading.Event() for label in "ABCDEF"}
+    receipts = []
 
     class RollingAgents(GatedAgents):
+        def act(self, role, request, *, tools, **kwargs):
+            def respond(context, arguments):
+                receipt = tools["respond"](context, arguments)
+                if role == "planner":
+                    receipts.append(receipt)
+                return receipt
+
+            return super().act(role, request, tools={**tools, "respond": respond}, **kwargs)
+
         def reply(self, role, request, **kwargs):
             response = super().reply(role, request, **kwargs)
             if role == "planner":
@@ -527,6 +540,14 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
     assert requests[1]["remaining_model_calls"] == 195  # 1 planner, 3 workers, 1 review.
     assert requests[1]["completed_experiments"][0]["status"] == "not_accepted"
     assert requests[-1]["free_worker_slots"] == 3
+    assert [r["planner_deferred_stop"] for r in requests] == [False] * 4 + [True]
+    assert receipts[3] == {
+        "accepted": True,
+        "message": "Recorded experiment 6 as your provisional selection. "
+        "Still running: experiment 5, experiment 6. "
+        "Make your final decision when these experiments finish.",
+    }
+    assert receipts[4] == {"accepted": True}
     assert agents.peak == 3
 
 

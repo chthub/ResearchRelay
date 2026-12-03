@@ -203,9 +203,10 @@ evidence available at stop, before any delivery repair.
 Write `{"verdicts": [{"index": 0, "verdict": "accepted", "reason": "..."}]}` with exactly
 one verdict per request claim. Use `accepted`, `rejected`, or `needs_review` when the
 command cannot decide from its inputs. Reasons are shown to research roles; include
-no private inputs or truth. If any claims are rejected, the planner may replace the
-list once. New or edited claims are sent in one new batch and indexed within that batch;
-unchanged claims retain their verdicts. The finish reviewer decides `needs_review`
+no private inputs or truth. If any claims are rejected, the planner may keep, revise,
+or withdraw those claims in one correction round. Other claims stand as they are.
+Edited claims are sent in one new batch and indexed within that batch; unchanged
+claims retain their verdicts. The finish reviewer decides `needs_review`
 claims from the run's evidence, independently of the delivery verdict. Command errors
 and invalid output are recorded for the operator and leave affected claims `not_assessed`.
 The run keeps its selection. Final `result.json` records the claims, status, deciding

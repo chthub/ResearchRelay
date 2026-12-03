@@ -80,8 +80,9 @@ flowchart LR
    is accepted, the plugin settles review-on-use for claimed candidates and sends a snapshot of
    the claims, experiments, full evaluations and measured costs to the command. The command
    decides task-specific merit; a claim cannot stand if its experiment was not accepted.
-   The planner can replace the list in one follow-up turn if any claims were rejected. Each
-   submitted batch of new claims runs the command once; unchanged claims retain their verdicts.
+   The planner can correct or withdraw rejected claims in one follow-up turn; the other
+   claims stand. A batch of revised claims runs the command once, and unchanged claims
+   retain their verdicts.
    Command failures and malformed output leave affected claims unassessed without changing
    the selection. Assessment runs are recorded by `contribution_assessment_start` and
    `contribution_assessment_end`.

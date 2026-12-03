@@ -125,6 +125,26 @@ def _task_blocks(role: str, request: dict) -> list[str]:
     ]
 
 
+def _pending_experiments(request: dict) -> list[str]:
+    labels = (("running_experiments", "Still running"), ("queued_experiments", "Queued"))
+    return [
+        f"{label}: " + ", ".join(f"experiment {item['number']}" for item in request[key]) + "."
+        for key, label in labels if request.get(key)
+    ]
+
+
+def planner_stop_ack(request: dict, response: dict) -> str:
+    if response.get("stop") is True and (pending := _pending_experiments(request)):
+        number = response["selection"]
+        choice = f"experiment {number}" if number else "baseline"
+        return " ".join((
+            f"Recorded {choice} as your provisional selection.",
+            *pending,
+            "Make your final decision when these experiments finish.",
+        ))
+    return ""
+
+
 def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
     scored = {item["number"]: item.get("evaluation") for item in request.get("history", [])}
     lines = [
@@ -144,12 +164,8 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
             lines.append(_finding(result))
         else:
             lines.append(_candidate_result(result, scored.get(number)))
-    status = []
-    for key, label in (("running_experiments", "Still running"), ("queued_experiments", "Queued")):
-        if items := request.get(key):
-            status.append(
-                f"{label}: " + ", ".join(f"experiment {item['number']}" for item in items) + "."
-            )
+    pending = _pending_experiments(request)
+    status = list(pending)
     limits = request.get("run_limits", {}) if initial else {}
     if "free_worker_slots" in request:
         status.append(f"Free worker slots: {request['free_worker_slots']}.")
@@ -168,8 +184,22 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
         available = request.get("available_model_calls", request["remaining_model_calls"])
         if available != request["remaining_model_calls"]:
             status.append(f"Calls available now: {available}.")
-    return [*lines, contributions.planner_text(request, initial=initial),
-            " ".join(status), "Decide what to try next or select a candidate."]
+    claims = " and contribution claims" if request.get("task", {}).get("contribution_kinds") else ""
+    if request.get("planner_deferred_stop") and not pending:
+        ask = (
+            "All admitted experiments have finished. Make your final decision: "
+            f"confirm or change your selection{claims}."
+        )
+    elif request.get("remaining_candidates") == 0:
+        ask = (
+            "No experiment slots remain. Decide whether to wait for the remaining results "
+            "or record a provisional selection."
+            if pending else
+            f"No experiment slots remain. Make your final decision: submit your selection{claims}."
+        )
+    else:
+        ask = "Decide what to try next or select a candidate."
+    return [*lines, contributions.planner_text(request, initial=initial), " ".join(status), ask]
 
 
 def _candidate_result(result: dict, evaluation: dict | None) -> str:
@@ -183,7 +213,7 @@ def _candidate_result(result: dict, evaluation: dict | None) -> str:
         " ".join(filter(None, (
             f"Experiment {result['number']} finished.", score,
             (
-                "Not reviewed yet; it is reviewed when used as a parent or selected."
+                "Not reviewed yet: choosing it as a parent or as the selection starts its review."
                 if result.get("status") == "scored" else ""
             ),
             verdict, f"Implementation: {implementation}." if implementation else "",
@@ -389,10 +419,12 @@ def _finish(request: dict, previous: dict, initial: bool) -> list[str]:
         if initial
         or execution.get("request") != (previous.get("delivery_execution") or {}).get("request")
         else "",
-        contributions.finish_text(request),
-        "Re-check your earlier findings against the repaired delivery."
-        if updated and not initial
-        else "Review the delivery and assess whether it meets the task goal.",
+        _lines(
+            "Re-check your earlier findings against the repaired delivery."
+            if updated and not initial
+            else "Review the delivery and assess whether it meets the task goal.",
+            contributions.finish_text(request),
+        ),
     ]
 
 

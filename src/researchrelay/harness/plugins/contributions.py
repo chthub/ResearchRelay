@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ...common import RelayError
 from ..events import seconds, span
@@ -84,8 +84,10 @@ def sandbox_command(command: tuple[str, ...], directory: Path) -> tuple[str, ...
 
 def planner_text(request: dict, *, initial: bool) -> str:
     if initial and (kinds := request.get("task", {}).get("contribution_kinds")):
-        return "Contribution kinds for this task:\n" + "\n".join(
-            f"- {name}: {description}" for name, description in kinds.items()
+        return (
+            "Contribution kinds for this task (claims can be about any experiment in the run, "
+            "regardless of the selection):\n"
+            + "\n".join(f"- {name}: {description}" for name, description in kinds.items())
         )
     return ""
 
@@ -132,13 +134,15 @@ def validate_claims(
 
 def correction_text(request: dict) -> str:
     return (
-        "The selection is settled. The following contribution claims were rejected; "
-        "submit the full corrected list of claims you want to keep.\n\n"
+        "The selection is settled. Claims not listed below stand as they are. "
+        "This is the only correction round. Submit only the rejected claims you want to keep, "
+        "with any revisions. Omit any rejected claim you want to withdraw.\n\n"
         + _claim_text(request["rejected_contributions"])
     )
 
 
-def _claim_text(records: list[dict]) -> str:
+def _claim_text(records: list[dict], directories: dict[int, str] | None = None) -> str:
+    directories = directories or {}
     lines = []
     for claim in records:
         comparison = f" vs. experiment {claim['versus']}" if "versus" in claim else ""
@@ -147,13 +151,44 @@ def _claim_text(records: list[dict]) -> str:
             f"{claim['statement']}\n  {claim['decided_by'] or 'Host'}: "
             f"{claim['status']} — {claim['reason']}"
         )
+        locations = [
+            f"experiment {number} at {directories[number]}"
+            for number in (claim["experiment"], claim.get("versus"))
+            if number is not None and number in directories
+        ]
+        if locations:
+            lines.append("  Evidence: " + "; ".join(locations) + ".")
     return "\n".join(lines)
 
 
+def _pending_indices(records: list[dict]) -> set[int]:
+    return {record["index"] for record in records if record["status"] == "needs_review"}
+
+
 def finish_text(request: dict) -> str:
-    if records := request.get("contributions"):
-        return "Contribution claims and assessment:\n" + _claim_text(records)
-    return ""
+    if "contributions" not in request:
+        return ""
+    records = request["contributions"]
+    directories = {
+        item["number"]: str(PurePosixPath(item["candidate"]).parent)
+        for item in request.get("history", [])
+        if item.get("candidate")
+    }
+    indices = sorted(_pending_indices(records))
+    if indices:
+        ask = (
+            f"Give a verdict for claim [{indices[0]}]"
+            if len(indices) == 1
+            else ("Give verdicts for claims " + ", ".join(f"[{index}]" for index in indices))
+        )
+        ask += "; the others are already decided." if len(indices) < len(records) else "."
+    else:
+        ask = "No claim needs your verdict."
+    return (
+        "Contribution claims and assessment:\n" + _claim_text(records, directories) + "\n" + ask
+        if records
+        else ask
+    )
 
 
 def _verdicts(
@@ -183,20 +218,21 @@ def _verdicts(
 
 
 def validate_finish(response: dict, request: dict) -> None:
-    indices = {
-        r["index"] for r in request.get("contributions", []) if r["status"] == "needs_review"
-    }
+    indices = _pending_indices(request.get("contributions", []))
     if not indices and "contribution_verdicts" in response:
-        raise RelayError(
-            "There are no contribution claims awaiting finish review; omit contribution_verdicts"
-        )
+        raise RelayError("No claim needs your verdict. Omit contribution_verdicts.")
     if indices:
-        _verdicts(
-            response.get("contribution_verdicts"),
-            indices,
-            allowed=("accepted", "rejected"),
-            text_key="feedback",
-        )
+        try:
+            _verdicts(
+                response.get("contribution_verdicts"),
+                indices,
+                allowed=("accepted", "rejected"),
+                text_key="feedback",
+            )
+        except RelayError as error:
+            raise RelayError(
+                f"Give verdicts only for the claims marked needs_review: {sorted(indices)}. {error}"
+            ) from error
 
 
 def finish_fields(state: dict) -> dict:
@@ -436,19 +472,19 @@ def assess(
             decided = defaultdict(deque)
             for record in records:
                 decided[key(record)].append(record)
-            corrected = response["contributions"]
-            reused = [
-                matches.popleft() if (matches := decided[key(claim)]) else None
-                for claim in corrected
-            ]
-            new = [
-                claim for claim, verdict in zip(corrected, reused, strict=True) if verdict is None
-            ]
+            standing = [record for record in records if record["status"] != "rejected"]
+            corrected = []
+            for claim in response["contributions"]:
+                matches = decided[key(claim)]
+                verdict = matches.popleft() if matches else None
+                if verdict is None or verdict["status"] == "rejected":
+                    corrected.append((claim, verdict))
+            new = [claim for claim, verdict in corrected if verdict is None]
             assessed = iter(batch(new, 1) if new else [])
-            records = [
-                {**(verdict if verdict is not None else next(assessed)), "index": index}
-                for index, verdict in enumerate(reused)
-            ]
+            standing.extend(
+                verdict if verdict is not None else next(assessed) for _, verdict in corrected
+            )
+            records = [{**record, "index": index} for index, record in enumerate(standing)]
     return {
         "contributions": records,
         **({"contributions_error": error} if error is not None else {}),

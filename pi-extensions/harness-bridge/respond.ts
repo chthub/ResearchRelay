@@ -67,7 +67,7 @@ export function installRespond(pi: ExtensionAPI, call: HostCall, role: keyof typ
   let { description } = formats[role];
   let schema: TSchema = formats[role].schema;
   if (contributions && role === "planner") {
-    description += " On stop, include the list of contributions (possibly empty). When asked to correct rejected claims, supply only the full corrected contributions list.";
+    description += " On stop, include the list of contributions (possibly empty). When asked to correct rejected claims, supply only the list of those claims you want to keep or revise.";
     schema = Type.Union([
       plan, Type.Object({ ...stop, contributions: contributionClaims }), answer,
       Type.Object({ contributions: contributionClaims }),
@@ -82,7 +82,8 @@ export function installRespond(pi: ExtensionAPI, call: HostCall, role: keyof typ
     parameters: Type.Object({ response: schema }),
     async execute(id, args, signal) {
       const result = await call("respond", id, args, signal);
-      return { content: [{ type: "text", text: "Accepted." }], details: undefined, terminate: result.accepted === true };
+      const text = typeof result.message === "string" ? result.message : "Accepted.";
+      return { content: [{ type: "text", text }], details: undefined, terminate: result.accepted === true };
     },
   });
 }

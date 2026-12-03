@@ -33,7 +33,7 @@ from .evaluator import (
 )
 from .events import emit, span
 from .plugins import contributions
-from .role_messages import role_message
+from .role_messages import planner_stop_ack, role_message
 from .task import (
     RESPONSE_FIELDS,
     Evaluation,
@@ -151,10 +151,14 @@ def run_role(
         path.unlink(missing_ok=True)
     accepted = None
 
+    def acknowledgement(value: dict) -> dict:
+        note = planner_stop_ack(request, value) if role == "planner" else ""
+        return {"accepted": True, **({"message": note} if note else {})}
+
     def respond(context: ToolContext, args: dict) -> dict:
         nonlocal accepted
         if accepted is not None:
-            return {"accepted": True}
+            return acknowledgement(accepted)
         value = args.get("response")
         try:
             if not isinstance(value, dict):
@@ -168,7 +172,7 @@ def run_role(
             )
             raise
         accepted = value
-        return {"accepted": True}
+        return acknowledgement(value)
 
     def follow_up() -> str | None:
         if accepted is None and not correcting:
@@ -917,6 +921,7 @@ class Harness:
                 scheduling = (
                     {
                         "planner_mode": "rolling",
+                        "planner_deferred_stop": self.deferred_stop,
                         "running_experiments": [
                             item for item in self.pending if item["number"] in self.running
                         ],
