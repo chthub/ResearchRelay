@@ -6,9 +6,10 @@ ResearchRelay runs a team of LLM agents — planner, workers, experiment reviewe
 finish reviewer — on a research task with a locked evaluator, for 18–36 hours at a time
 without a human in the loop. The operator can promote a reviewed result and carry the
 run's written findings into the next run. Development scoring happens on the host in a
-separate sandbox that keeps held-out answers from research roles. An experiment reviewer
-checks each result before acceptance. Tasks define their own scores; VEC compares candidates
-with a fixed baseline on paired seeds.
+separate sandbox that keeps held-out answers from research roles. Candidates report
+a task-defined score and sub-metrics. Candidates are reviewed when used as parents or
+selected for delivery. Studies test hypotheses, diagnose results, or try new methods on a
+smaller problem. Each study is reviewed against its evidence and can seed follow-up work.
 
 It was built by one person, on personal LLM subscriptions, for the
 [Virtual Embryo Challenge 2026](https://virtualembryo.ai) Agent Team track. All three
@@ -70,8 +71,8 @@ baseline and whether the reviewer found its claimed contribution supported</summ
 | Design choice | What it buys | Where |
 |---|---|---|
 | **Sealed evaluator** — development scoring mounts held-out answers in a host-side sandbox | Research roles cannot inspect held-out labels | `src/researchrelay/harness/evaluator.py` |
-| **Task-defined score** — VEC pairs candidate and baseline on identical seeds; on T1 a gain whose 95% interval includes zero is scored as no gain | Differences within seed-to-seed variation on T1 do not count as progress | task evaluators, e.g. `examples/vec/t1_score.py` |
-| **Separated roles with independent review** — planner, workers, per-experiment reviewer, finish reviewer | Every accepted experiment has a separate review of its source, method and claims | `src/researchrelay/harness/agents.py`, role instructions |
+| **Task-defined score and sub-metrics** — candidate results show task-chosen metrics alongside parent values | The planner can see which part of a result improved or regressed | `task.json`, task evaluators |
+| **Independent review where it matters** | Every study is checked against its evidence; every candidate used as a parent or delivered passes review | `src/researchrelay/harness/engine.py`, role instructions |
 | **Relay across runs** — the operator can promote a reviewed result to the next baseline and carry over closeout notes | Progress compounds over dozens of runs instead of restarting | baseline packages, task notes |
 | **Built to run unattended** — quota-aware account rotation, token refresh, resume from closed checkpoints | 18–36 h runs on consumer subscriptions | `src/researchrelay/harness/agents.py`, `src/researchrelay/providers/` |
 | **Task-agnostic core** — a task is inputs + evaluator + role instructions | Same engine ran three different biology tasks; a toy task is included | `examples/toy`, `examples/vec` |
@@ -98,8 +99,9 @@ What the combination adds:
   identical seeds in a sandbox the agents cannot read; on T1 a gain whose paired
   95% interval includes zero is scored as no gain, and on T2/T3 the reviewers judge the
   paired per-seed rows.
-- **A result is accepted only after an experiment reviewer checks it** against the worker's
-  source and claims, and a finish reviewer checks the delivery before it leaves the run.
+- **A first attempt can teach something before it wins.** Studies answer a question
+  without being scored. Candidate reviewers check the source and evidence before a
+  candidate is used as a parent or delivered. The finish reviewer checks the delivery.
 - **Progress carries across runs.** The planner chooses the delivery from reviewed results or
   the fixed baseline. The operator decides what to promote and adds closeout findings to the next
   run's task notes, so 18–36-hour runs build on each other. (The AI Scientist's growing idea
@@ -107,8 +109,8 @@ What the combination adds:
 - **Development and hidden-test scores are reported side by side** for every official
   submission, including the ones that transferred badly.
 - **It runs on consumer subscriptions**, rotating accounts on quota limits. You can resume
-  an interrupted run with a current-format checkpoint saved before selection or during
-  initial delivery and finish review. Ctrl-C,
+  an interrupted run with a current-format checkpoint, including scored candidates
+  that are still awaiting review. Ctrl-C,
   SIGTERM, and reaching the time budget can close a run (use `--extra-seconds` to extend
   the budget). A host killed outright by SIGKILL or a node failure leaves no closed
   checkpoint to resume. Resuming an interrupted implementation or delivery repair is

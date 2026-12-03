@@ -234,10 +234,20 @@ def test_live_refresh_preserves_facts_summary_and_timeline(tmp_path, monkeypatch
     os.utime(request, (110, 110))
     # Byte-level expectations captured before optimizing, with clock and paths pinned.
     summary = views.summary(run, Profiles())
-    # Normalize the new baseline field; the summary hash omits the retired stale flag.
+    # Compare the legacy fields; status and findings are checked separately.
     for row in summary["experiments"]:
-        del row["baseline_relation"]
-    values = (run.facts(), summary, views.timeline(run, Profiles()))
+        for key in ("baseline_relation", "kind", "review_status"):
+            del row[key]
+    timeline = views.timeline(run, Profiles())
+    for row in timeline["experiments"]:
+        del row["kind"]
+    facts = run.facts()
+    legacy_fields = {"kind", "review_status", "study_question", "conclusion", "statement",
+                     "reported_metrics"}
+    facts = {**facts, "experiments": [
+        {k: v for k, v in row.items() if k not in legacy_fields} for row in facts["experiments"]
+    ]}
+    values = (facts, summary, timeline)
     assert [
         hashlib.sha256(json.dumps(value).replace(str(tmp_path), "<run-root>").encode()).hexdigest()
         for value in values
@@ -504,6 +514,47 @@ def test_above_baseline_uses_evaluator_score_not_raw_display_metric(tmp_path):
     card = next(a for a in summary["attention"] if a["code"] == "above_baseline")
     assert (card["value"], card["of"]) == (1, 2)
     assert [e["baseline_relation"] for e in summary["experiments"]] == [1, 0, None]
+
+
+def test_study_finding_and_scored_candidate_have_distinct_dashboard_states(tmp_path):
+    path = write_run(tmp_path, status="running")
+    state_path = path / "state.json"
+    state = json.loads(state_path.read_text())
+    scored, study = state["history"]
+    scored.update(kind="candidate", status="scored", reported_metrics={"by_dataset.a": 1.25})
+    scored.pop("accepted")
+    scored.pop("review")
+    study.update(
+        kind="study", status="accepted", question="Does the control work?",
+        conclusion="inconclusive", statement="The samples disagree.",
+    )
+    study.pop("accepted")
+    study.pop("evaluation")
+    state["history"].append({
+        "number": 3, "kind": "candidate", "status": "under_review",
+        "candidate": "work/worker_reviewer3/output",
+        "evaluation": {"valid": True, "score": 15},
+    })
+    state_path.write_text(json.dumps(state))
+    run = Registry([tmp_path], []).scan()[0]
+    profiles = Profiles()
+    rows = views.summary(run, profiles)["experiments"]
+    assert [(row["kind"], row["state"], row["review_status"]) for row in rows] == [
+        ("candidate", "done", "scored"),
+        ("study", "done", "accepted"),
+        ("candidate", "active", "under_review"),
+    ]
+    candidate = views.experiment_detail(run, profiles, 1)
+    assert candidate["reported_metrics"] == {"by_dataset.a": 1.25}
+    finding = views.experiment_detail(run, profiles, 2)
+    assert finding["study_question"] == "Does the control work?"
+    assert finding["conclusion"] == "inconclusive"
+    assert finding["statement"] == "The samples disagree."
+    timeline = views.timeline(run, profiles)
+    assert timeline["experiments"][1]["kind"] == "study"
+    assert timeline["experiments"][1]["score"] is None
+    scored_members = timeline["experiments"][0]["members"]
+    assert all(not i["active"] for i in timeline["instances"] if i["id"] in scored_members)
 
 
 @pytest.fixture
@@ -1328,19 +1379,26 @@ def test_session_entries_name_host_messages_and_hide_bridge_bookkeeping():
     def view(entry):
         return view_entry(0, {"timestamp": "2026-12-01T00:00:00Z", **entry})
 
+    def visible(entry):
+        value = view(entry)
+        assert value is not None
+        return value
+
     for ctype in ("harness_ready", "harness_call_request", "harness_tool_request"):
         assert view({"type": "custom", "customType": ctype, "data": {"id": "1"}}) is None
-    question = view(user("The worker on experiment 2 asks:\nWhich seed?\n\nAnswer with respond."))
-    reminder = view(user("Your turn ended without an accepted response. Submit it."))
-    old_question = view(user("Experiment 1's worker has asked one question. Read the log."))
+    question = visible(user(
+        "The worker on experiment 2 asks:\nWhich seed?\n\nAnswer with respond."
+    ))
+    reminder = visible(user("Your turn ended without an accepted response. Submit it."))
+    old_question = visible(user("Experiment 1's worker has asked one question. Read the log."))
     assert (question["src"], question["hint"]) == ("question", "Which seed?")
     assert (reminder["src"], old_question["src"]) == ("reminder", "question")
-    assert view(user("Experiment 1 finished."))["src"] == "request"
-    reply = view(call("respond", response={"verdict": "revise", "feedback": "x"}))
+    assert visible(user("Experiment 1 finished."))["src"] == "request"
+    reply = visible(call("respond", response={"verdict": "revise", "feedback": "x"}))
     assert reply["blocks"][0]["hint"] == "revise"
-    assert view(call("bash", command="ls -la\necho done"))["blocks"][0]["hint"] == "ls -la"
+    assert visible(call("bash", command="ls -la\necho done"))["blocks"][0]["hint"] == "ls -la"
     nested = result("codemode", "Script failed")
     nested["message"]["details"] = {
         "calls": [{"name": "read", "args": '{"path":"a.py","limit":5', "status": "error"}]
     }
-    assert view(nested)["calls"] == [{"name": "read", "hint": "a.py", "err": True}]
+    assert visible(nested)["calls"] == [{"name": "read", "hint": "a.py", "err": True}]

@@ -20,10 +20,11 @@ rejected (`harness/task.py`, `Task.load`).
 | `name` | letters, digits, `_` or `-` |
 | `instructions` | objective, constraints and the candidate program's contract, shown to every role |
 | `inputs` | name → file or directory. Public: read-only for every role and every candidate program |
-| `outputs` | files a worker must leave in its output directory, usually the program |
+| `outputs` | files a candidate must leave in its output directory, usually the program |
 | `delivery_outputs` | files the final generation must produce; requires `evaluator.finalize`. Defaults to `outputs` |
 | `documentation_files` | globs for undeclared files under the output directory (e.g. `METHOD.md`) to ignore when deciding whether a repaired candidate changed |
 | `baseline` | fixed starting candidate, mounted read-only at `/materials/baseline` and scored once per run; must not overlap private evaluator inputs |
+| `report_metrics` | keys from the scorer's `metrics` object to report to roles; choose at least two sub-metrics |
 | `role_instructions` | role → text, for `planner`, `worker`, `experiment_reviewer`, `finish_reviewer`; each role sees only its own |
 | `evaluator.directory` | trusted scorer code, mounted only into the scoring sandbox at `/inputs/evaluator` |
 | `evaluator.command` | fixed scorer argv |
@@ -51,6 +52,7 @@ The toy task ([`examples/toy/task.json`](../examples/toy/task.json)):
   "delivery_outputs": ["predictions.csv"],
   "documentation_files": ["METHOD.md"],
   "baseline": "baseline",
+  "report_metrics": ["r2", "rmse"],
   "evaluator": {
     "directory": "evaluator",
     "command": ["/opt/venv/bin/python", "-I", "/inputs/evaluator/score.py"],
@@ -114,9 +116,20 @@ The scorer writes one JSON object:
   returns an invalid evaluation. An ordinary scorer crash stops the run.
 - `score`: a finite number, higher is better, shown to the planner and reviewers.
 - `passed`: the evaluator's own verdict that the goal is met; defaults to `false`.
-- `metrics`: a JSON object with finite values; defaults to `{}`. Lists longer than 16 items
-  are summarized in role requests, with a path to the full file.
+- `metrics`: a JSON object with finite values. Include at least two meaningful sub-metrics
+  so the planner can see what changed even when the total score stays the same.
 - `feedback`: diagnostic text; defaults to an empty string.
+
+Use `report_metrics` to select the sub-metrics shown next to the score. Dots address nested
+values, for example `by_dataset_mae_pp.dataset_a`. A key naming an object reports its direct
+scalar entries. Keep arrays and other detailed diagnostics in the evaluation file. The first
+planner message shows the baseline's metrics; candidate results show the exact parent's values
+when available. Reviewers and workers on repair see the same comparisons.
+
+`harness check` requires at least two reported metrics. If a baseline is configured, it runs
+development evaluation in temporary sandboxes and checks that the baseline has the declared
+keys and at least two reportable values. Without `--runtime`, it uses the current Python
+environment and one CPU. Use `prepare --runtime ...` to inspect the run plan without scoring.
 
 The repair fingerprint always includes declared outputs and symlink target text. For other
 files it excludes `*.pyc`, files under `__pycache__/`, and files matching `documentation_files`.
@@ -146,8 +159,17 @@ scorer sees the truth. One pattern, from
 
 The generic role prompts in [`config/harness-roles/`](../config/harness-roles/) define
 role boundaries and permissions. The host sends each assignment or update in plain text.
-The role's `respond` tool describes and validates the submission fields. The host records accepted responses;
-workers still create the declared task outputs in their experiment's `output/` directory.
+The role's `respond` tool describes and validates the submission fields.
+
+- A **candidate** saves the required outputs in `output/` for the evaluator. The planner
+  sees the score before review. The host reviews a scored candidate before using it as a
+  parent or delivering it. If the candidate cannot be accepted, dependent work does not
+  start and a rejected delivery selection goes back to the planner.
+- A **study** answers a question with saved evidence. It uses the same tools, slots, and
+  experiment budget, with no generation or scoring. The reviewer checks the conclusion
+  against the evidence. An accepted study's `output/` can start a follow-up experiment;
+  a study cannot be delivered.
+
 Domain knowledge belongs in
 `role_instructions`: what good experiments look like, which controls matter, what reviewers
 must verify. The toy `prepare.py` reads

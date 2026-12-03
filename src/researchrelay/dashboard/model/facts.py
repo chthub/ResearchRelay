@@ -353,6 +353,7 @@ def collect(run) -> dict:
                 "evaluation",
                 "review",
                 "accepted",
+                "status",
                 "evaluation_stale",
             )
             if key in selected
@@ -440,13 +441,19 @@ def collect(run) -> dict:
         lifecycle = [
             e
             for e in experiment_events
-            if e.get("phase") in {"evaluation_invalidated", "evaluating", "reviewed"}
+            if e.get("phase") in {
+                "evaluation_invalidated", "evaluating", "scored", "under_review", "reviewed",
+            }
         ]
         last_event = lifecycle[-1] if lifecycle else {}
         stale = last_event.get("phase") == "evaluation_invalidated" or bool(
             latest.get("evaluation_stale") and last_event.get("phase") != "evaluating"
         )
         linked = linked_roles[n]
+        spec = pending_experiments.get(n, {})
+        kind = latest.get("kind") or spec.get("kind") or "candidate"
+        review_status = latest.get("status")
+        accepted = review_status == "accepted" if review_status else bool(latest.get("accepted"))
         repair = max(
             [r.get("repair_round", 0) for r in rounds]
             + [r["request"].get("repair_round", 0) for r in linked]
@@ -471,19 +478,26 @@ def collect(run) -> dict:
             not stale
             and bool(latest)
             and (
-                latest.get("accepted") is True
-                or latest.get("retries_exhausted")
-                or review.get("verdict") in {"approve", "reject"}
-                or not latest.get("candidate")
+                review_status in {"scored", "accepted", "not_accepted"}
+                if review_status
+                else (
+                    accepted or latest.get("retries_exhausted")
+                    or review.get("verdict") in {"approve", "reject"}
+                    or not latest.get("candidate")
+                )
             )
         )
         design_roles = [r for r in linked if r["scope"] == "design"]
-        design_rejected = bool(latest) and not latest.get("candidate") and terminal
+        design_rejected = (
+            not review_status and bool(latest) and not latest.get("candidate") and terminal
+        )
         stage = (
             "design_rejected"
             if design_rejected
             else "accepted"
-            if latest.get("accepted")
+            if accepted
+            else "scored"
+            if review_status == "scored"
             else "rejected"
             if terminal
             else "waiting"
@@ -520,7 +534,7 @@ def collect(run) -> dict:
                     "eval": "todo" if node in {"worker", "design"} else "done",
                     "review": "active" if node == "review" else "todo",
                 }
-            elif not latest.get("accepted"):
+            elif not accepted:
                 stage = "waiting_repair"
         # An evaluating event names its own candidate even while other assumptions continue working.
         candidate_events = [e for e in experiment_events if e.get("candidate")]
@@ -556,6 +570,13 @@ def collect(run) -> dict:
                     evaluation = pending_eval
                     nodes.update(eval="done", review="active")
                     stage = "reviewing"
+        if review_status == "scored":
+            nodes["review"] = "todo"
+        elif review_status == "under_review" and not pending and nodes["worker"] != "active":
+            stage = "reviewing"
+            nodes["review"] = "active"
+        if kind == "study":
+            nodes["eval"] = "todo"
         if stale:
             stage = "modifying"
             nodes = {"worker": "active", "eval": "todo", "review": "todo"}
@@ -592,17 +613,24 @@ def collect(run) -> dict:
             for key, value in (evaluation.get("metrics") or {}).items()
             if not isinstance(value, (list, dict))
         }
-        issue = ""
+        issue = latest.get("delivery_error", "")
         if not stale:
-            if review.get("verdict") in {"revise", "reject"}:
+            if parent := latest.get("blocked_by"):
+                issue = f"Did not start: parent experiment {parent} could not be accepted."
+            elif review.get("verdict") in {"revise", "reject"}:
                 issue = review.get("feedback") or ""
             elif evaluation.get("valid") is False:
                 issue = evaluation.get("feedback") or ""
         rows.append(
             {
                 "n": n,
+                "kind": kind,
+                "review_status": review_status,
+                "study_question": latest.get("question") or spec.get("question"),
+                "conclusion": latest.get("conclusion"),
+                "statement": latest.get("statement"),
                 "question": latest.get("instruction")
-                or pending_experiments.get(n, {}).get("instruction")
+                or spec.get("instruction")
                 or next(
                     (
                         r["request"].get("instruction")
@@ -612,10 +640,10 @@ def collect(run) -> dict:
                     "",
                 ),
                 "stage": stage,
-                "completed": terminal and executed,
+                "completed": terminal and (executed or bool(latest.get("blocked_by"))),
                 "executed": executed,
                 "design_rejected": design_rejected,
-                "accepted": not stale and not pending and bool(latest.get("accepted")),
+                "accepted": not stale and not pending and accepted,
                 "repair_round": repair,
                 "attempts": attempt_count,
                 "retries_exhausted": bool(latest.get("retries_exhausted")),
@@ -626,6 +654,7 @@ def collect(run) -> dict:
                     k: evaluation.get(k) for k in ("valid", "score", "passed", "feedback")
                 },
                 "metrics": metrics,
+                "reported_metrics": {} if stale else latest.get("reported_metrics", {}),
                 "review": review,
                 "issue": issue,
                 "candidate": latest.get("candidate"),

@@ -14,31 +14,33 @@ and use `make test-vec` to run `tests/vec/` and the three baseline test files in
 
 ## Offline pre-run checks
 
-- `researchrelay harness check` validates the task, including declared paths, output names
-  and evaluator configuration. With `--runtime`, it also validates runtime settings and
-  provider-specific role settings, model descriptor files, the Python executable, and
-  declared skill directories.
-- `researchrelay harness prepare` requires a runtime file, validates the same configuration
-  and prints a run plan for review: models and tools by role, budgets, and which paths are
-  visible to research roles or only to the evaluator.
+- `researchrelay harness check` validates the task and its reported metrics. If there is a
+  baseline, it runs the baseline in the usual evaluator sandboxes and checks that the
+  evaluation provides the declared metrics. With `--runtime`, it also validates runtime
+  and provider settings and uses the configured Python environment for evaluation.
+- `researchrelay harness prepare` requires a runtime file, validates the task and runtime
+  configuration without running the evaluator, and prints a run plan: models and tools by
+  role, budgets, and which paths each sandbox can access. Frozen packages use `prepare` for
+  their offline startup check.
 - `researchrelay doctor` reports the local Python environment, Node, Pi and Claude CLI
   availability and versions, GPU information from `nvidia-smi`, whether PyTorch is installed,
   CPU affinity and whether a Slurm job ID is set. It does not test CUDA through PyTorch.
 
-None of these commands calls a model. The harness checks also leave the evaluator unrun
-and defer checking the requested CPU count against the current allocation until `run`.
+None of these commands calls a model.
 
 ## The run loop
 
 ```mermaid
 flowchart LR
-    P[Planner] -- "experiments: instruction + parent" --> W[Worker]
+    P[Planner] -- "candidate or study" --> W[Worker]
     W -- "candidate files" --> G[Generation sandbox<br/>runs candidate on public inputs]
     G -- "generated outputs" --> S[Scoring sandbox<br/>locked evaluator + private truth]
-    S -- "evaluation.json" --> R[Experiment reviewer]
+    S -- "score and reported metrics" --> P
+    W -- "study evidence" --> R[Experiment reviewer]
+    P -- "use a scored candidate" --> R
     R -- "revise" --> W
-    R -- "verdict + implementation status" --> P
-    P -- "stop + selection" --> D[Delivery<br/>finalize on delivery inputs]
+    R -- "finding or review outcome" --> P
+    R -- "accept selected candidate" --> D[Delivery<br/>finalize on delivery inputs]
     D --> F[Finish reviewer]
     F -- "revise once" --> W
     F -- "approve" --> O[(delivery/)]
@@ -46,49 +48,38 @@ flowchart LR
 
 `engine.Harness` (`harness/engine.py`) drives this one loop:
 
-1. **Plan.** The planner returns `{"stop": false, "experiments": [...]}`. Each experiment has an
-   `instruction` and an integer `parent`: `0` is the fixed baseline; any other value is an
-   completed experiment whose output directory the worker starts from. Parsing and validation
-   are in `task.parse_experiments`.
-2. **Execute.** Each experiment is an *assumption* that owns one resource group for its whole
-   lifecycle: worker → generation → scoring → experiment review, including repair rounds.
-   Up to `max_workers` assumptions run at once. A finished assumption frees its slot for the
-   next queued one. The runtime's `planner_mode` controls when the same planner session
-   receives results:
-   - `"batch"` (default): once the whole submitted batch finishes.
-   - `"rolling"`: after each experiment finishes, unless a stop is pending. Results that
-     arrive while the planner is busy are grouped in the next notification. The request
-     includes `completed_experiments`, `running_experiments`, `queued_experiments`,
-     `free_worker_slots`, `remaining_candidates`, `remaining_wall_seconds`,
-     `remaining_model_calls`, and `available_model_calls` (calls not yet granted, including
-     those kept for selection and finish review). The planner
-     can submit new experiments into free slots or return
-     `{"stop": false, "experiments": []}` to wait while experiments are running or queued.
-3. **Review.** The experiment reviewer must return `verdict`, `feedback` and `implementation`
-   (`as_planned | deviated | incomplete | error`; `task.RESPONSE_FIELDS`,
-   `task.IMPLEMENTATION_STATES`). The host accepts an experiment when its evaluation is valid
-   and the verdict is `approve`. A `revise` verdict reopens the worker session with the
-   review, the evaluation path and a "repair in place, keep the hypothesis" instruction.
-   `max_worker_retries` (default 1) bounds formal repairs. After a repair, the output files are
-   compared by relative path and SHA-256. The fingerprint hashes file contents and symlink
-   targets as text. Declared outputs and symlinks always count; other files matching
-   documentation or cache exclusions do not. An identical fingerprint reuses the earlier valid
-   evaluation; a changed fingerprint triggers a fresh score. The reviewer
-   resumes its own session and reviews only unresolved findings and changed code.
-4. **Stop and select.** The planner ends with `{"stop": true, "experiments": [], "selection": N}`.
-   `N` is `0` (baseline) or an accepted experiment. The harness never ranks by score or stops
-   early on its own: selection is always an explicit, reviewable decision. In rolling mode an
-   early stop leaves already admitted experiments in place. After they finish, the planner
-   receives the remaining results and makes a new decision; a selection only takes effect
-   with no experiment running or queued.
+1. **Plan.** Each assignment has a `kind`, an `instruction`, and a `parent` (`0` for the fixed
+   baseline). A study also has a `question`. A follow-up starts from its parent's `output/`, so
+   an accepted study can lead to a candidate. Proposal validation is in `task.parse_experiments`;
+   reply schemas are in `pi-extensions/harness-bridge/respond.ts`.
+2. **Execute.** Candidates produce task outputs. A successful evaluation finishes the experiment
+   as `scored` and frees its slot; the planner receives the score and declared sub-metrics.
+   Studies use the same workspace, tools, and budgets, including configured GPU jobs. They save
+   evidence and submit a conclusion without generation or scoring. The reviewer checks each study
+   immediately; an approved study is `accepted`, and its finding goes to the planner.
+   Batch mode reports once the submitted batch finishes. Rolling mode reports new results as
+   experiments finish and groups arrivals while the planner is busy.
+3. **Review on use.** Naming a scored candidate as a parent or delivery selection triggers review.
+   `_dispatch_ready` runs one review for a parent even if several children are waiting. Independent
+   work can use the other slots. The host verifies the scoring fingerprint before review. State
+   records `scored`, `under_review`, `accepted`, or `not_accepted`. Children start after acceptance;
+   if the parent cannot be accepted, the host drops them and tells the planner. Invalid evaluations
+   still go to review immediately. A `revise` reopens the same worker and reviewer sessions, up to
+   `max_worker_retries`. Candidate repairs only rescore if the fingerprint changed or the previous
+   evaluation was invalid. Fingerprints cover relative paths, SHA-256 file digests and symlink
+   target text, with the same documentation and cache exclusions as before.
+4. **Stop and select.** Delivery can use the baseline or a candidate; studies cannot be selected.
+   If a selection cannot be accepted, the planner chooses again. The host never ranks candidates
+   or stops on its own. In rolling mode a stop while work remains drains admitted experiments;
+   the planner then sees the remaining results and makes its final decision.
 5. **Deliver and finish review.** The host runs `evaluator.finalize` on the delivery inputs
    when configured; otherwise, it copies the declared outputs. The finish reviewer sees the
    candidate, delivery, execution facts and, for generated output, the generation request.
    It returns `verdict`, `feedback` and `goal_met` and may request an implementation repair.
    Only an approved delivery is published, with an atomic directory rename to `delivery/`.
 
-The budgets are run-wide: wall-clock seconds, experiment count (`candidates`; repairs and
-clarifications reuse the experiment's slot) and model calls. In batch mode, concurrent
+The budgets are run-wide: wall-clock seconds, experiment count (`candidates` counts both
+kinds; repairs and deferred reviews do not admit new experiments), and model calls. In batch mode, concurrent
 assumptions reserve non-overlapping slices and return unused calls when they finish
 (`agents.PiAgents._claim` / `_release`). In rolling mode, all roles draw from the same
 budget one call at a time (`agents.PiAgents._grant_call` and the `harness-bridge`
@@ -328,7 +319,9 @@ installation and global configuration untouched.
 - **Resume** (`harness/resume.py`, `cli.py --resume-from RUN [--extra-seconds N]`): an
   interrupted run can continue in a *new* directory without modifying the source if it wrote
   a closed, current-format `result.json` before selection or during the initial delivery
-  and finish review.
+  and finish review. Scored candidates retain their evaluations and can be reviewed on use
+  after resume. A pending parent or selection review continues before the dependent work or
+  delivery; running out of time does not accept the candidate.
   Resume requires the saved `runtime-config.json` and a matching `evaluation-contract.json`.
   The contract checks evaluator settings, input locations, whether a baseline is configured,
   and a SHA-256 of evaluator files by relative path and contents. It skips Python bytecode
@@ -342,7 +335,7 @@ installation and global configuration untouched.
   was interrupted. Sessions, request history, evaluations and budgets are carried over.
   A continuation that fails to restore its checkpoint does not write a new `result.json`.
   A candidate without a matching evaluation fingerprint cannot be selected. An unfinished
-  worker's response is reused only if the response and declared outputs are valid.
+  worker's response is reused only if valid, including the declared outputs for a candidate.
   Otherwise the worker continues from a nonempty native session file, or restarts with an empty
   workspace. Resumed roles get an interruption message before their normal pending notification. Batch mode uses the saved planner notification count; rolling mode
   keeps queued work and acknowledged experiment IDs. Time extensions are recorded

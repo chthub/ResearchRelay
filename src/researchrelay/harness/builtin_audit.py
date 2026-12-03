@@ -698,7 +698,10 @@ def _segment(run_dir: Path, out_dir: Path, private_paths: list[str]) -> dict:
             {
                 "number": c["number"],
                 "kind": c.get("kind", "candidate"),
-                **{key: c[key] for key in ("question", "conclusion", "statement") if key in c},
+                **{
+                    key: c[key] for key in ("question", "conclusion", "statement", "summary_path")
+                    if key in c
+                },
                 "score": c.get("evaluation", {}).get("score"),
                 "accepted": c.get("status") == "accepted",
                 "pending": c.get("pending", False),
@@ -779,6 +782,15 @@ def _segment(run_dir: Path, out_dir: Path, private_paths: list[str]) -> dict:
             )
             + " |"
         )
+    findings = [e for e in experiments if e.get("conclusion")]
+    if findings:
+        lines += ["", "## Study findings", ""]
+        for e in findings:
+            lines += [
+                f"- Study {e['number']}: {e['question']}",
+                f"  Conclusion: {e['conclusion']}. {e['statement']}",
+                f"  Summary and evidence paths: `{e['summary_path']}`",
+            ]
     lines += ["", "| Stage | Sum s | Union s | Peak | Source |", "|---|---:|---:|---:|---|"]
     for name, s in stages.items():
         lines.append(

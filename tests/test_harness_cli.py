@@ -1,6 +1,7 @@
 """Generic entry points keep offline preparation separate from execution."""
 
 import json
+import shutil
 import signal
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ from researchrelay import cli as public_cli
 from researchrelay.common import RelayError
 from researchrelay.harness import cli
 from researchrelay.harness.runtime import runtime_config
-from researchrelay.harness.task import RESPONSE_FIELDS
+from researchrelay.harness.task import RESPONSE_FIELDS, Evaluation
 from researchrelay.providers import claude
 
 EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
@@ -111,6 +112,40 @@ def test_check_requires_only_task_io_and_evaluator():
         "model_calls": 0,
         "scorer_calls": 0,
     }
+
+
+@pytest.mark.parametrize("reported", [[], ["absolute_error", "missing"], ["error"]])
+def test_check_requires_two_reported_baseline_values(tmp_path, monkeypatch, reported):
+    from researchrelay.harness.evaluator import EvaluatorRunner
+
+    package = tmp_path / "task"
+    shutil.copytree(EXAMPLE.parent, package)
+    baseline = package / "baseline"
+    baseline.mkdir()
+    (baseline / "answer.txt").write_text("42")
+    task = package / "task.json"
+    task.write_text(json.dumps({
+        **json.loads(task.read_text()), "baseline": "baseline", "report_metrics": reported,
+    }))
+    calls = []
+
+    def score(self, candidate, *, experiment):
+        calls.append(experiment)
+        assert candidate == baseline
+        return Evaluation(True, 0, metrics={"absolute_error": 0, "error": {"a": 0, "b": 1}})
+
+    monkeypatch.setattr(EvaluatorRunner, "evaluate", score)
+    args = cli.parser().parse_args(["check", "--task", str(task)])
+    if not reported:
+        with pytest.raises(RelayError, match="at least two reported metrics"):
+            cli.dispatch(args)
+        assert not calls
+    elif "missing" in reported:
+        with pytest.raises(RelayError, match="missing reported metric: missing"):
+            cli.dispatch(args)
+        assert calls == [0]
+    else:
+        assert cli.dispatch(args)["scorer_calls"] == 1 and calls == [0]
 
 
 @pytest.mark.parametrize("command", ["check", "prepare", "run"])

@@ -385,8 +385,8 @@ def test_freeze_shell_invocation_and_sealing_with_stub_cli(offline_package, monk
     assert all(
         item["returncode"] == 0 for item in read_json(out / "validation/checks.json")["checks"]
     )
-    assert "offline check" in (out / "validation/startup-check.log").read_text()
-    assert "offline prepare" in (out / "validation/startup-check.log").read_text()
+    startup = (out / "validation/startup-check.log").read_text()
+    assert "offline prepare" in startup and "offline check" not in startup
     assert not any(path.stat().st_mode & 0o222 for path in [out, *out.rglob("*")])
     assert read_json(out / "runtime.template.json")["skills"] == [str(root / "skill")]
     assert read_json(out / "runtime.template.json")["memory_guard"] is True

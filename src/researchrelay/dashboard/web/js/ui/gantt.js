@@ -113,9 +113,9 @@ function ganttParts(t, g) {
     });
     const color = e ? "var(--ink-3)" : roleColor(members[0].role);
     const roles = [...new Set(members.map(i => i.role))];
-    const label = e ? `Experiment ${e.n}` : T.roles[members[0].role] || members[0].role;
+    const label = e ? `${e.kind === "study" ? "Study" : "Experiment"} ${e.n}` : T.roles[members[0].role] || members[0].role;
     const finished = e && !members.some(live);
-    const gain = !e ? "" : e.gain != null
+    const gain = !e || e.kind === "study" ? "" : e.gain != null
       ? html`<div class="g-gain ${gainTone(e.gain)}" style="left:${x(end)}" title="Experiment ${e.n} vs baseline">${fmtGain(e.gain)}</div>`
       : finished ? html`<div class="g-gain pending" style="left:${x(end)}">${e.score != null ? fmtScore(e.score) : "not scored"}</div>` : "";
     const latest = members.reduce((a, b) => (a.last || 0) > (b.last || 0) ? a : b);

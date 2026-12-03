@@ -48,24 +48,23 @@ def main() -> int:
     )
     python = deployment["python"]
     if args.startup_check:
-        # Offline means no tunnel, credentials, model or evaluator execution.
-        for action in ("check", "prepare"):
-            subprocess.run(
-                [
-                    python,
-                    "-B",
-                    "-m",
-                    "researchrelay.harness",
-                    action,
-                    "--task",
-                    str(package / "task/task.json"),
-                    "--runtime",
-                    str(package / "runtime.template.json"),
-                    *(resume if action == "prepare" else []),
-                ],
-                env=environment,
-                check=True,
-            )
+        # Prepare validates the package without executing its baseline evaluator.
+        subprocess.run(
+            [
+                python,
+                "-B",
+                "-m",
+                "researchrelay.harness",
+                "prepare",
+                "--task",
+                str(package / "task/task.json"),
+                "--runtime",
+                str(package / "runtime.template.json"),
+                *resume,
+            ],
+            env=environment,
+            check=True,
+        )
         stamp("startup check complete; model_calls=0 scorer_calls=0")
         return 0
     job = (

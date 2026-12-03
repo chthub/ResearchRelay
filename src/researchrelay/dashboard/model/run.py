@@ -185,6 +185,8 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
                 "gain": gain,
                 "baseline_relation": relation,
                 "accepted": e["accepted"],
+                "kind": e["kind"],
+                "review_status": e["review_status"],
                 "selected": e["n"] == selected,
                 "attempts": e["attempts"],
                 "repairs": e["repair_round"],
@@ -433,11 +435,13 @@ def card(run, profiles) -> dict:
         if item.get("evaluation_stale"):
             continue
         review = item.get("review") or {}
-        done += bool(
-            item.get("accepted")
-            or item.get("retries_exhausted")
-            or review.get("verdict") in {"approve", "reject"}
-            or not item.get("candidate")
+        status = item.get("status")
+        done += (
+            status in {"scored", "accepted", "not_accepted"}
+            if status else bool(
+                item.get("accepted") or item.get("retries_exhausted")
+                or review.get("verdict") in {"approve", "reject"} or not item.get("candidate")
+            )
         )
         evaluation = item.get("evaluation") or {}
         metrics = evaluation.get("metrics") or {}
@@ -495,6 +499,12 @@ def experiment_detail(run, profiles, n: int) -> dict:
     return {
         "n": n,
         "question": e["question"],
+        "kind": e["kind"],
+        "review_status": e["review_status"],
+        "study_question": e["study_question"],
+        "conclusion": e["conclusion"],
+        "statement": e["statement"],
+        "reported_metrics": e["reported_metrics"],
         "evaluation": e["evaluation"],
         "review": e["review"],
         "metrics": e["metrics"],
@@ -536,9 +546,15 @@ def timeline(run, profiles) -> dict:
         return max(ends, default=None)
 
     keep = ("id", "role", "first", "last", "active", "turns", "scope", "calls", "tokens", "origin")
+    scored_members = {
+        member for e in facts["experiments"] if e["review_status"] == "scored"
+        for member in e["members"]
+    }
     instances = []
     for role in visible_roles:
         row = {k: role.get(k) for k in keep}
+        if role["id"] in scored_members:
+            row["active"] = False
         row["origin"] = bool(role.get("origin"))
         instances.append(row)
     experiments = []
@@ -546,8 +562,8 @@ def timeline(run, profiles) -> dict:
         score, gain = experiment_score(e, facts, profile)
         experiments.append(
             {
-                "n": e["n"], "members": e["members"], "score": score,
-                "gain": gain, "score_at": score_at(e),
+                "n": e["n"], "members": e["members"], "score": score, "kind": e["kind"],
+                "gain": gain, "score_at": None if e["kind"] == "study" else score_at(e),
             }
         )
     return {

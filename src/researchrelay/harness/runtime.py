@@ -155,7 +155,7 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
         f"| Planner mode | {limits.planner_mode} |",
         f"| Worker repair retries | {limits.max_worker_retries} per assumption; "
         "initial attempt excluded |",
-        "| Assumption resources | Shared by worker → evaluator → reviewer, including repairs |",
+        "| Worker slots | Shared by experiment work, scoring and review, including repairs |",
         f"| Memory guard | {config.get('memory_guard', True)}; shared job cgroup |",
         f"| Outputs | {', '.join(task.outputs)} |",
         f"| Delivery outputs | {', '.join(task.delivery_outputs or task.outputs)} |",

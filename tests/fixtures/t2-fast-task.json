@@ -77,5 +77,11 @@
         "metric_seed": 0
       }
     }
-  }
+  },
+  "report_metrics": [
+    "board_summary.T2:embryo:val_interp.raw_mean",
+    "board_summary.T2:embryo:val_interp.skill_mean",
+    "board_summary.T2:heart:val_extrap.raw_mean",
+    "board_summary.T2:heart:val_extrap.skill_mean"
+  ]
 }
