@@ -557,6 +557,30 @@ def experiment_detail(run, profiles, n: int) -> dict:
     }
 
 
+def planner_waits(trail: list[dict]) -> list[dict]:
+    """Planning turns that ended without new experiments while others were still running."""
+    return [
+        {"at": timestamp(event.get("timestamp")), "text": event.get("text")}
+        for event in trail
+        if event.get("type") == "planning_end" and event.get("wait")
+    ]
+
+
+def wait_turns(instances: list[dict], waits: list[dict]) -> None:
+    """Mark the planner turn each wait closed: the last one that started before the event."""
+    starts = [
+        (turn[0], row, k)
+        for row in instances
+        if row["role"] == "planner"
+        for k, turn in enumerate(row.get("turns") or [])
+    ]
+    for wait in waits:
+        before = [s for s in starts if wait["at"] is not None and s[0] <= wait["at"]]
+        if before:
+            _, row, k = max(before, key=lambda s: s[0])
+            row.setdefault("waits", {})[str(k)] = wait["text"]
+
+
 def timeline(run, profiles) -> dict:
     facts = run.facts()
     profile = profiles.for_run(run, str(facts["task"].get("name") or ""))
@@ -586,6 +610,7 @@ def timeline(run, profiles) -> dict:
             row["active"] = False
         row["origin"] = bool(role.get("origin"))
         instances.append(row)
+    wait_turns(instances, planner_waits(run.trail() if run.segments else facts["trail"]))
     experiments = []
     for e in facts["experiments"]:
         score, gain = experiment_score(e, facts, profile)
@@ -741,19 +766,25 @@ def paths_view(run, picks: dict[str, str]) -> dict:
 def instances_view(run, profiles) -> dict:
     facts = run.facts()
     numbers = {i: e["n"] for e in facts["experiments"] for i in e["members"]}
+    kinds = experiment_kinds(facts)
     keep = ("id", "role", "scope", "attempt", "first", "last", "active", "calls", "errors")
-    return {
-        "rev": run.rev(),
-        "ended": facts["ended"],
-        "instances": [
+    instances = []
+    for r in facts["roles"]:
+        number = numbers.get(r["id"], r.get("experiment"))
+        instances.append(
             {
                 **{k: r.get(k) for k in keep},
-                "experiment": numbers.get(r["id"], r.get("experiment")),
+                "experiment": number,
+                "kind": kinds.get(str(number)),
                 "last_tool": r.get("last_tool"),
             }
-            for r in facts["roles"]
-        ],
-    }
+        )
+    return {"rev": run.rev(), "ended": facts["ended"], "instances": instances}
+
+
+def experiment_kinds(facts: dict) -> dict[str, str]:
+    """Experiment number (as a JSON key) -> candidate or study, for pages that only see numbers."""
+    return {str(e["n"]): e["kind"] for e in facts["experiments"]}
 
 
 def usage_view(run) -> dict:
@@ -771,7 +802,17 @@ def usage_view(run) -> dict:
         "including_sources": {k: v for k, v in usage["including_sources"].items() if k != "runs"},
         "sources": len(usage["including_sources"]["runs"]) - 1,
         "instances": instances,
+        "kinds": experiment_kinds(facts),
     }
+
+
+def mark_wait(entry: dict, waits: set[str]) -> dict:
+    """A planner reply the host took as a wait: its text is what the planning_end event recorded."""
+    blocks = entry.get("blocks") or []
+    if entry.get("k") != "assistant" or any(b["t"] == "call" for b in blocks):
+        return entry
+    text = " ".join("\n".join(b["text"] for b in blocks if b["t"] == "text").split())
+    return {**entry, "wait": True} if text in waits else entry
 
 
 def session_view(run, inst: str, name: str | None, start: int) -> dict:
@@ -781,6 +822,13 @@ def session_view(run, inst: str, name: str | None, start: int) -> dict:
     path = next((p for p in files if p.name == name), files[-1])
     handle = run.session(path)
     entries = handle.entries[start:]
+    waits = {
+        " ".join(wait["text"].split())
+        for wait in planner_waits(run.trail())
+        if isinstance(wait["text"], str) and wait["text"].strip()
+    }
+    if waits:
+        entries = [mark_wait(entry, waits) for entry in entries]
     return {
         "files": [p.name for p in files],
         "file": path.name,

@@ -182,5 +182,5 @@ test("the outline lists host messages and calls, codemode's own calls, and the r
   assert.match(out, /data-go="1"[^>]*><span class="nm">codemode/);
   assert.equal(run(`ol.items[0].sel`), '[data-i="1"]');
   const verdict = run(`String(resultHtml({name: "respond", err: true, text: "Missing field"}, false))`);
-  assert.match(verdict, /Rejected<\/span>Missing field/);
+  assert.match(verdict, /Not received<\/span>Missing field/);
 });

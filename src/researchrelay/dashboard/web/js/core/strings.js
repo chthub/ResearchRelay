@@ -24,4 +24,14 @@ const T = {
   verdict: {approve: "Approved", revise: "Needs repair", reject: "Rejected"},
   // Host messages in a session: [log header, outline label].
   host: {request: ["Host request", "Request"], question: ["Question from a worker", "Question"], reminder: ["Host reminder", "Reminder"]},
+  planner_wait: "Waiting for running experiments",
+  // Contribution status: [badge, tone, explanation]. Runs from before checked facts were split from wording use `legacy`.
+  contribution: {
+    accepted: ["Wording reviewed", "ok", "The finish reviewer confirmed the wording stays within the checked fact"],
+    checked: ["Wording not reviewed", "idle", "The task's command checked the numbers; the wording has not been reviewed"],
+    needs_review: ["Needs review", "run", "Waiting for the finish reviewer to judge it from the evidence"],
+    rejected: ["Rejected", "warn", "The claim does not stand"],
+    not_assessed: ["Not assessed", "idle", "Nobody decided this claim"],
+  },
+  contribution_legacy: {accepted: ["Accepted", "ok"], rejected: ["Rejected", "warn"], needs_review: ["Needs review", "run"], not_assessed: ["Not assessed", "idle"]},
 };

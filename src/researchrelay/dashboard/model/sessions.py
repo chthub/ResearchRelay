@@ -138,7 +138,9 @@ def _hint(name: Any, args: Any) -> str:
         if "stop" in response:
             if response["stop"]:
                 return f"stop, select {response.get('selection')}"
-            return f"{len(response.get('experiments') or [])} experiments"
+            if not response.get("experiments"):
+                return "wait for running experiments"
+            return f"{len(response['experiments'])} experiments"
         return _line(next(iter(response.values()), ""))
     for key in HINT_KEYS:
         if isinstance(args.get(key), str) and args[key].strip():

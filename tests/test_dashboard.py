@@ -901,6 +901,42 @@ def test_copied_run_uses_local_planner_and_finish_review_sessions(tmp_path):
         assert views.session_view(run, role, None, 0)["entries"][-1]["text"] == "synthetic"
 
 
+def test_planner_wait_reply_and_experiment_kinds_reach_the_page(tmp_path):
+    path = write_run(tmp_path)
+    state = json.loads((path / "state.json").read_text())
+    state["history"][1]["kind"] = "study"
+    (path / "state.json").write_text(json.dumps(state))
+    session = put_native_session(path, "planner")
+
+    def reply(stamp, text):
+        message = {"role": "assistant", "stopReason": "stop", "content": [
+            {"type": "text", "text": text}]}
+        return json.dumps({"type": "message", "timestamp": stamp, "message": message}) + "\n"
+
+    def ask(stamp):
+        message = {"role": "user", "content": "Study 2 finished."}
+        return json.dumps({"type": "message", "timestamp": stamp, "message": message}) + "\n"
+
+    with session.open("a") as stream:
+        stream.write(ask("2026-11-05T00:01:00+00:00"))
+        stream.write(reply("2026-11-05T00:01:05+00:00", "Waiting for\nStudy 2. "))
+        stream.write(ask("2026-11-05T00:02:00+00:00"))
+        stream.write(reply("2026-11-05T00:02:05+00:00", "Done."))
+    run = Registry([tmp_path], []).scan()[0]
+    append_dashboard_event(run, {
+        "type": "planning_end", "experiments": [], "wait": True,
+        "text": "Waiting for\nStudy 2.", "timestamp": "2026-11-05T00:01:06+00:00",
+    })
+    replies = [
+        e for e in views.session_view(run, "planner", None, 0)["entries"]
+        if e["k"] == "assistant"
+    ]
+    assert [e.get("wait") for e in replies] == [True, None]
+    planner = next(i for i in views.timeline(run, Profiles())["instances"] if i["id"] == "planner")
+    assert planner["waits"] == {"0": "Waiting for\nStudy 2."}
+    assert views.usage_view(run)["kinds"] == {"1": "candidate", "2": "study", "3": "candidate"}
+
+
 def test_session_opens_below_a_search_only_ancestor(tmp_path):
     if os.geteuid() == 0:
         pytest.skip("root can list search-only directories")

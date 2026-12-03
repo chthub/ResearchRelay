@@ -15,7 +15,7 @@ function ExperimentDrawer(d, row) {
   const ev = d.evaluation || {}, rv = d.review || {}, study = d.kind === "study";
   const metrics = Object.entries(d.reported_metrics || {});
   return html`<div class="scrim" data-close></div><aside class="sheet" aria-label="Experiment details">
-    <div class="sheet-h"><h2>Experiment ${d.n}</h2>${row?.selected ? html`<span class="badge sm t-run">Selected</span>` : ""}<button class="btn" data-close>Close</button></div>
+    <div class="sheet-h"><h2>${expLabel(d.n, d.kind)}</h2>${row?.selected ? html`<span class="badge sm t-run">Selected</span>` : ""}<button class="btn" data-close>Close</button></div>
     <dl class="kv">
       <dt>Kind</dt><dd>${T.kind[d.kind] || d.kind}</dd>
       ${study ? "" : html`<dt>Score</dt><dd>${fmtScore(row?.score)}</dd>

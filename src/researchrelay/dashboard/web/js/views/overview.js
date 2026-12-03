@@ -32,24 +32,27 @@ function runDetail(s) {
   const text = bits.join("; ");
   return text.charAt(0).toUpperCase() + text.slice(1) + ".";
 }
+// Overview data names experiments by number; their kind comes from the run's experiment rows.
+const kindIn = s => n => s.experiments.find(e => e.n === n)?.kind;
+const expName = (s, n) => expLabel(n, kindIn(s)(n));
 function attentionItem(a, s) {
-  const list = v => v.join(", ");
+  const list = v => expList(v, kindIn(s));
   switch (a.code) {
-    case "call_share": return {tone: a.tone, glyph: a.tone === "bad" ? "stop" : "alert", title: `Experiment ${a.n} used ${fmtNum(a.value)} model calls, ${pct(a.value, a.of)} of the run`, sub: `out of ${fmtNum(a.of)} calls`};
+    case "call_share": return {tone: a.tone, glyph: a.tone === "bad" ? "stop" : "alert", title: `${expName(s, a.n)} used ${fmtNum(a.value)} model calls, ${pct(a.value, a.of)} of the run`, sub: `out of ${fmtNum(a.of)} calls`};
     case "no_activity": return {tone: a.tone, glyph: "alert", title: `No activity for ${fmtDur(s.health.last_activity_age_s)}`, sub: `the longest normal gap is about 12 minutes`};
     case "job_ended": return {tone: a.tone, glyph: "alert", title: `Job ended (${s.health.text})`, sub: "the run wrote no result file"};
-    case "unfinished": return {tone: a.tone, glyph: "alert", title: `Experiment ${list(a.items)} unfinished`, sub: "not through the pipeline when the run ended"};
+    case "unfinished": return {tone: a.tone, glyph: "alert", title: `${list(a.items)} unfinished`, sub: "not through the pipeline when the run ended"};
     case "no_selection": return {tone: a.tone, glyph: "alert", title: "No candidate selected and nothing delivered", sub: "the best score did not go through delivery"};
     case "goal_missed": return {tone: a.tone, glyph: "alert", title: "Task goal not met", sub: a.target ? `target ${a.target.score}, best ${fmtScore(s.result.best?.score)}` : "finish review verdict"};
-    case "issues": return {tone: a.tone, glyph: "alert", title: `Open issues in experiment ${list(a.items)}`, sub: "click a row to read the review"};
+    case "issues": return {tone: a.tone, glyph: "alert", title: `Open issues in ${list(a.items)}`, sub: "click a row to read the review"};
     case "above_baseline": return {tone: a.tone, title: `${a.value} / ${a.of} experiments above baseline`, sub: "out of scored experiments"};
     case "failed_requests": return {tone: a.tone, title: `${a.value} / ${fmtNum(a.of)} model requests failed`, sub: "details under Usage"};
   }
   return {tone: a.tone, title: a.code};
 }
-function recentItem(e, now) {
+function recentItem(e, now, s) {
   const name = T.events[e.kind] || e.kind;
-  return {tone: "idle", title: e.n != null && e.n !== 0 ? `Experiment ${e.n} · ${name}` : name, sub: e.at ? fmtAgo(now - e.at) : ""};
+  return {tone: "idle", title: e.n != null && e.n !== 0 ? `${expName(s, e.n)} · ${name}` : name, sub: e.at ? fmtAgo(now - e.at) : ""};
 }
 function gpuStat(u) {
   const bits = [plural(u.jobs, "job"), u.running ? `${u.running} running` : "", u.queued ? `${u.queued} waiting` : "", `${fmtSpan(u.queued_s)} queued`];
@@ -61,7 +64,7 @@ function statsOf(s) {
   const best = r.best, gap = target != null && best ? target - best.score : null;
   const goalText = r.goal_met == null ? (live ? "Pending" : "—") : r.goal_met ? "Met" : "Not met";
   return [
-    {k: live ? "Best so far" : "Best score", v: fmtScore(best?.score), s: best ? `Experiment ${best.n}${r.selected === best.n ? " · selected for delivery" : ""}` : "waiting for the first score", big: true},
+    {k: live ? "Best so far" : "Best score", v: fmtScore(best?.score), s: best ? `${expName(s, best.n)}${r.selected === best.n ? " · selected for delivery" : ""}` : "waiting for the first score", big: true},
     {k: "vs baseline", v: html`<span class="${gainTone(best?.gain)}">${fmtGain(best?.gain)}</span>`, s: `baseline ${fmtScore(r.baseline)}`},
     {k: "Task goal", v: goalText, s: [target != null ? (gap > 0 ? `target ${target}, ${fmtScore(gap)} short` : `target ${target}`) : "", r.delivered ? "delivered" : live ? "" : "not delivered"].filter(Boolean).join(" · ")},
     {k: "Experiments", v: html`${e.done}<small> done / ${e.limit ?? "—"} slots</small>`, s: e.active ? `${e.active} in progress` : e.unfinished ? `${e.unfinished} unfinished` : e.waiting ? `${e.waiting} waiting` : "", meter: e.limit ? e.done / e.limit : null},
@@ -76,24 +79,42 @@ function SegmentTable(s) {
   return html`<section><div class="sec-h"><h2>Resume segments · ${s.segments.length}</h2><span class="aside">status follows the latest segment</span></div>
     <div class="tablewrap"><table class="kvtable"><thead><tr><th>Job</th><th>Source</th><th>Account</th><th>Start</th><th>End</th><th>Outcome</th><th class="r">Model requests</th><th>Raw logs</th></tr></thead><tbody>${s.segments.map(p => html`<tr data-key="${p.name}"><td class="nowrap">${p.job || p.name}${p.latest ? " · latest" : ""}</td><td>${p.source || "original"}</td><td>${p.account || "—"}</td><td class="nowrap">${fmtDay(p.start)}</td><td class="nowrap">${p.end ? fmtDay(p.end) : "—"}</td><td>${labels[p.status] || p.status}${p.dead_branch ? " · dead branch (superseded)" : ""}${p.error ? html`<div class="dim">${p.error}</div>` : ""}</td><td class="r">${fmtNum(p.requests)}</td><td class="nowrap">${SNAP ? "see the live page" : html`<a href="#/run/${encodeURIComponent(p.name)}/events?segment=1">Events</a> · <a href="#/run/${encodeURIComponent(p.name)}/sessions?segment=1">Sessions</a>`}</td></tr>`)}</tbody></table></div></section>`;
 }
+// Each claim shows the checked fact first and the planner's own wording second, one line each until opened.
+// Runs from before the two were kept apart have only the judge's reason, and their "accepted" covers no wording review.
+function ContributionList(s) {
+  const claims = s.result.contributions;
+  if (!claims?.length) return "";
+  const legacy = claims.every(c => !("checked" in c));
+  const line = (dt, dd, cls = "") => html`<dt>${dt}</dt><dd class="${cls}">${dd}</dd>`;
+  const claim = (c, i) => {
+    const old = !("checked" in c), fact = old ? c.reason : c.checked;
+    const [label, tone, why] = (old ? T.contribution_legacy : T.contribution)[c.status] || [c.status.replaceAll("_", " "), "idle"];
+    const kind = c.kind.replaceAll("_", " ");
+    return html`<details class="contrib" data-key="c${i}"><summary>
+      <div class="hd"><span class="badge sm t-${tone}" title="${why || ""}">${label}</span><b>${kind.charAt(0).toUpperCase() + kind.slice(1)}</b><span class="dim">${expName(s, c.experiment)}${c.versus != null ? ` vs ${expName(s, c.versus)}` : ""}</span></div>
+      <dl>${old ? (fact ? line("Reason", fact) : "") : line("Checked fact", fact || "—", "fact")}${line("Planner’s wording", c.statement)}</dl></summary>
+      ${c.feedback ? html`<dl>${line("Reviewer note", c.feedback)}</dl>` : ""}</details>`;
+  };
+  return html`<section class="contrib-sec">
+      <div class="sec-h"><h2>Contributions · ${claims.length}</h2><span class="aside">${legacy ? "recorded before checked facts were kept apart from the planner’s wording; the wording was not reviewed on its own" : "checked fact first, the planner’s wording below; click a claim to read it in full"}</span></div>
+      <div class="contribs">${claims.map(claim)}</div>
+    </section>`;
+}
 function OverviewView(s, t) {
   const active = s.experiments.filter(e => e.state === "active");
   const issues = s.attention.map(a => attentionItem(a, s));
   const live = LIVE_STATES.has(s.health.state);
   const now = Date.now() / 1000;
   const side = live ? html`<div class="sec-h"><h2>In progress</h2>${s.budget.max_workers ? html`<span class="aside">${active.length} / ${s.budget.max_workers} worker slots</span>` : ""}</div>
-      <div class="list">${active.length ? active.map(e => Item({tone: "run", glyph: "live", title: `Experiment ${e.n} · ${stageLabel(e)}`, sub: `${fmtDur(e.duration_s)} so far · ${e.title}`})) : Item({tone: "idle", title: T.phase[s.phase] || "No experiment in progress"})}</div>
+      <div class="list">${active.length ? active.map(e => Item({tone: "run", glyph: "live", title: `${expLabel(e.n, e.kind)} · ${stageLabel(e)}`, sub: `${fmtDur(e.duration_s)} so far · ${e.title}`})) : Item({tone: "idle", title: T.phase[s.phase] || "No experiment in progress"})}</div>
       ${issues.length ? html`<div class="sublabel">Needs attention</div><div class="list">${issues.map(Item)}</div>` : ""}
-      ${s.recent.length ? html`<div class="sublabel">Recent activity</div><div class="list">${s.recent.slice(0, 3).map(e => Item(recentItem(e, now)))}</div>` : ""}`
+      ${s.recent.length ? html`<div class="sublabel">Recent activity</div><div class="list">${s.recent.slice(0, 3).map(e => Item(recentItem(e, now, s)))}</div>` : ""}`
     : html`<div class="sec-h"><h2>${s.health.state === "interrupted" || s.health.state === "failed" ? "Needs attention" : "Key results"}</h2></div><div class="list">${issues.length ? issues.map(Item) : Item({tone: "ok", title: "Nothing needs attention"})}</div>`;
   return html`<div class="grid">
       <section style="min-width:0">${ComboChart(s, t)}</section>
       <section>${side}</section>
     </div>
-    ${s.result.contributions?.length ? html`<section>
-      <div class="sec-h"><h2>Contributions</h2></div>
-      <ul>${s.result.contributions.map(c => html`<li><b>${c.kind}</b> · Experiment ${c.experiment} · ${c.status.replaceAll("_", " ")}: ${c.statement}</li>`)}</ul>
-    </section>` : ""}
+    ${ContributionList(s)}
     ${SegmentTable(s)}
     ${s.experiments.length ? ExperimentTable(s, sortExperiments(s.experiments)) : Empty("No experiments yet", "Each experiment is listed here once the planner submits it.")}
     <p class="foot">Order: in-progress first, then by score, highest first. The vs-baseline bar is scaled to this run’s largest difference; teal is above baseline, orange below; red is reserved for run failures. Click a row for experiment details.</p>`;

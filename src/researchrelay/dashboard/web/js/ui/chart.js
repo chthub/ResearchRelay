@@ -59,7 +59,7 @@ function renderScorePanel(el, s, t) {
     const e = pts.reduce((a, b) => Math.abs(X(a.score_at) - px) < Math.abs(X(b.score_at) - px) ? a : b);
     if (Math.abs(X(e.score_at) - px) > 16) { clear(); return; }
     tip.hidden = false; tip.style.left = X(e.score_at) + "px"; tip.style.top = Y(e.score) + "px";
-    tip.textContent = `Experiment ${e.n} · ${fmtScore(e.score)} · ${fmtGain(e.gain)} vs baseline · ${fmtClock(e.score_at)}`;
+    tip.textContent = `${expLabel(e.n, e.kind)} · ${fmtScore(e.score)} · ${fmtGain(e.gain)} vs baseline · ${fmtClock(e.score_at)}`;
     if (cross) { cross.hidden = false; cross.style.left = X(e.score_at) + "px"; }
     lit?.classList.remove("hl"); lit = body.querySelector(`[data-row="e${e.n}"]`); lit?.classList.add("hl");
   };

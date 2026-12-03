@@ -6,7 +6,15 @@ const fmtNum = v => v == null ? "—" : Number(v).toLocaleString("en-US");
 const fmtUsd = v => v == null ? "—" : "$" + Number(v).toFixed(2);
 const fmtTok = n => n == null ? "—" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+// Studies and candidates share one numbering; number 0 is the fixed baseline.
+const expLabel = (n, kind) => n === 0 ? "Baseline" : `${kind === "study" ? "Study" : "Experiment"} ${n}`;
+// Several numbers in one phrase, grouped by kind: "Experiment 2, 4 and Study 1".
+function expList(ns, kindOf) {
+  const studies = ns.filter(n => n !== 0 && kindOf(n) === "study"), rest = ns.filter(n => n !== 0 && kindOf(n) !== "study");
+  return [ns.includes(0) ? "Baseline" : "", rest.length ? `Experiment ${rest.join(", ")}` : "", studies.length ? `Study ${studies.join(", ")}` : ""].filter(Boolean).join(" and ");
+}
 const pct = (a, b) => b ? `${Math.round(a / b * 100)}%` : "—";
+const clip = (s, n) => s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s;
 function fmtDur(s) {
   if (s == null || !Number.isFinite(Number(s))) return "—";
   s = Math.max(0, Math.round(s));
