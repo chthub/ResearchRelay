@@ -64,7 +64,7 @@ function draw() {
   const view = root.querySelector("#view");
   morph(view, tabMarkup(s));
   drawScorePanel();
-  if (A.route.tab === "graph") drawGraph(A.tabData, A.gr.sel);
+  if (A.route.tab === "graph") egFit();
 }
 let tabRequest = 0, pathsRequest = 0;
 async function loadPaths() {
@@ -225,10 +225,9 @@ document.addEventListener("click", async e => {
   if (exp) { go(A.route.tab, `?n=${exp.dataset.exp}`); return; }
   const node = t.closest("[data-gsel]");
   if (node) {
-    const n = Number(node.dataset.gsel), inGraph = !!node.closest("#egScroll");
-    A.gr.sel = inGraph && A.gr.sel === n ? null : n;
+    const n = Number(node.dataset.gsel);
+    A.gr.sel = A.gr.sel === n && !node.closest(".eg-detail") ? null : n;
     draw();
-    if (!inGraph) scrollGraphTo(n);
     return;
   }
   const filter = t.closest("[data-filter]");

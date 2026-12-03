@@ -471,26 +471,30 @@ groups, and every requested path must match. Review the file for sensitive conte
 The Graph view draws how the experiments of a finished run build on each other. The dashboard does
 not derive it from run data; whoever audits the run (closeout) writes it to
 `<dir>/<name>-closeout/experiment-graph.json` beside the run directory `<dir>/<name>`, which is
-never written to (`dashboard/model/graph.py`, layout in `web/js/ui/lineage.js`). Without the file
+never written to (`dashboard/model/graph.py`, view in `web/js/views/graph.js`). Without the file
 the view says so: the run is still in progress, or no graph has been written. A file that cannot be
 drawn shows a one-line error; optional fields that are malformed are dropped and listed as warnings.
 
-Columns are method families in order of first use, rows follow experiment numbers, solid lines join a
-parent to its children, dashed lines show the other relations, and the selected experiment's parent
-chain is drawn thicker. A table of all experiments follows the graph. Text fields are shown as written.
+The view is a tree table: one row per experiment under its parent (children in number order), with
+the selected experiment's parent chain drawn heavier. Each row shows the family, the method and what
+it was compared with, and on a score axis shared by all rows the candidate's score with its verdict
+against its own control (filled when accepted by review); a study shows its conclusion instead. The
+baseline is a reference line on the axis. Other relations are chips on the target row; hovering a row
+or chip highlights the related rows, and clicking a row opens its full text and relation notes.
+Text fields are shown as written.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `version` | no | `1` |
 | `baseline_score`, `selected`, `best` | no | baseline score; delivered experiment; best-scoring experiment |
-| `note` | no | one paragraph shown under the summary, e.g. why the best score was not delivered |
+| `note` | no | short remark shown under the table, e.g. why the best score was not delivered; the legend already explains the fields |
 | `experiments[].number`, `.parent`, `.kind` | yes | positive integer; parent number, `0` for the baseline; `candidate` or `study` |
 | `.status` | no | `scored`, `under_review`, `accepted` or `not_accepted` |
 | `.score` | no | evaluator score of a candidate, higher is better |
 | `.control`, `.control_gain` | no | paired comparison with the experiment's own control: `better`, `indistinguishable` or `worse`; gain in percentage points |
 | `.conclusion` | no | study result: `supported`, `refuted` or `inconclusive` |
 | `.family`, `.method`, `.versus` | no | method family (the column); short description of what was tried; what it was compared with or started from |
-| `relations[].from`, `.to`, `.type`, `.note` | `from`, `to`, `type` | links the parent field does not carry; `to` is a list. Types with their own style: `study_to_candidate`, `transfer` (idea moved to another family), `starts_from` (reused code or settings), `finding` (a result informed later assignments), `member` (member of a blend), `recipe` (same blending rule) |
+| `relations[].from`, `.to`, `.type`, `.note` | `from`, `to`, `type` | links the parent field does not carry; `to` is a list, shown as chips on the target rows. Types with their own wording: `study_to_candidate`, `transfer` (idea moved to another family), `starts_from` (reused code or settings), `finding` (a result informed later assignments), `member` (member of a blend), `recipe` (same blending rule) |
 
 ```json
 {

@@ -337,55 +337,53 @@ details > summary { cursor: pointer; font-size: var(--fs-13); color: var(--ink-2
 .pathbox .tree { border: 0; border-radius: 0; background: none; }
 .pathgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--sp-3); }
 @media (max-width: 900px) { .pathgrid { grid-template-columns: minmax(0, 1fr); } }
-/* Graph view: the experiment relationship graph written at closeout */
-.eg-lead { font-size: var(--fs-14); overflow-wrap: anywhere; }
-.eg-legend { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); font-size: var(--fs-12); color: var(--ink-2); margin: var(--sp-3) 0; }
-.eg-legend span { display: inline-flex; align-items: center; gap: 6px; }
-.eg-legend svg { flex: none; overflow: visible; }
-.eg-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--sp-4); align-items: start; }
-.eg-scroll { overflow: auto; max-height: calc(100vh - 120px); border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); }
-.eg-lanes { position: sticky; top: 0; z-index: 1; height: 28px; background: var(--surface); border-bottom: 1px solid var(--line); }
-.eg-lanes span { position: absolute; top: 5px; font-size: var(--fs-12); font-weight: 600; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.eg-side { position: sticky; top: 60px; max-height: calc(100vh - 76px); overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); padding: var(--sp-3) var(--sp-4); font-size: var(--fs-13); overflow-wrap: anywhere; }
-.eg-side h3 { font-size: var(--fs-13); font-weight: 600; margin: var(--sp-3) 0 var(--sp-1); }
-.eg-rels { margin: 0; padding-left: var(--sp-4); color: var(--ink-2); }
-.eg-rels li + li { margin-top: var(--sp-1); }
+/* Graph view: experiments of the closeout file as a tree table with a shared score axis */
+.eg-sum { font-size: var(--fs-14); overflow-wrap: anywhere; }
+.eg-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-12); color: var(--ink-3); margin: var(--sp-2) 0 var(--sp-3); }
+.eg-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.eg-legend svg { overflow: visible; }
+.eg-legend .eg-sep { margin-left: var(--sp-2); }
+.eg-tree { display: grid; grid-template-columns: var(--eg-tree) max-content minmax(0, 1fr) clamp(240px, 26%, 360px); column-gap: var(--sp-3); font-size: var(--fs-13); }
+.eg-head, .eg-row, .eg-detail { grid-column: 1 / -1; }
+.eg-head, .eg-row { display: grid; grid-template-columns: subgrid; align-items: center; }
+.eg-head { position: sticky; top: 48px; z-index: 2; height: 30px; background: var(--paper); border-bottom: 1px solid var(--line-strong); font-size: var(--fs-12); color: var(--ink-3); white-space: nowrap; }
+.eg-head > div:first-child { padding-left: 4px; }
+.eg-ticks { position: relative; height: 100%; }
+.eg-ticks span { position: absolute; bottom: 6px; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.eg-row { height: 28px; cursor: pointer; }
+.eg-row:not([data-gsel]) { cursor: default; }
+.eg-row.chain { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.eg-row.pin { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.eg-row.hl, .eg-row[data-gsel]:hover { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.eg-row.open { box-shadow: inset 3px 0 var(--accent); }
+.eg-row:focus-visible { outline-offset: -2px; }
+.eg-c-tree svg, .eg-c-axis svg { display: block; overflow: visible; }
+.eg-c-fam { display: flex; align-items: center; gap: 6px; font-size: var(--fs-12); color: var(--ink-3); white-space: nowrap; }
+.eg-sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.eg-c-main { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.eg-c-main .badge { flex: none; }
+.eg-method { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.eg-vs { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-12); color: var(--ink-3); }
+.eg-vs::before { content: "· "; }
+.eg-vs.eg-gone { display: none; }
+.eg-chip { flex: none; font-size: 11px; line-height: 16px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--ink-2); background: var(--surface); }
+.eg-chip:hover, .eg-chip:focus-visible { border-color: var(--accent); color: var(--ink); }
+.eg-detail { padding: var(--sp-2) var(--sp-3) var(--sp-3) calc(var(--eg-tree) + var(--sp-3)); background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--r-s); margin: 2px 0 6px; }
+.eg-detail .kv dd { overflow-wrap: anywhere; }
 .eg-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-@media (max-width: 1000px) { .eg-grid { grid-template-columns: minmax(0, 1fr); } .eg-side { order: -1; position: static; max-height: none; } }
-.eg-table td.eg-text { min-width: 18em; overflow-wrap: anywhere; }
-.eg-ico { vertical-align: -1px; overflow: visible; }
-.eg-svg { display: block; }
-.eg-svg text { font-family: var(--font-ui); fill: var(--ink-2); }
-.eg-svg .eg-strong, .eg-svg .eg-ink { fill: var(--ink); }
-.eg-svg .eg-dim { fill: var(--ink-3); }
-.eg-stripe { fill: var(--sunken); opacity: .55; }
-.eg-band rect { fill: var(--sunken); stroke: var(--line-strong); }
-.eg-card { cursor: pointer; }
-.eg-box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.2; }
-.eg-study .eg-box { fill: var(--sunken); }
-.eg-card:hover .eg-box { stroke: var(--accent); }
-.eg-onchain .eg-box { stroke: var(--ink); stroke-width: 2; }
-.eg-sel .eg-box { stroke: var(--run); stroke-width: 2.5; }
-.eg-mark { fill: var(--ink-2); }
-.eg-badge rect { fill: var(--run-bg); }
-.eg-svg .eg-badge text { fill: var(--run); }
-.eg-b-best rect { fill: var(--ok-bg); }
-.eg-svg .eg-b-best text { fill: var(--ok); }
-.eg-up { fill: var(--up); } .eg-down { fill: var(--down); }
-.eg-same { fill: none; stroke: var(--ink-3); stroke-width: 1.6; }
-.eg-tick { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.eg-tick.eg-up { stroke: var(--up); } .eg-tick.eg-down { stroke: var(--down); }
-.eg-edge path { fill: none; stroke: var(--c); stroke-width: 1.6; stroke-linejoin: round; }
-.eg-formal { --c: var(--ink-3); } .eg-formal circle { fill: var(--ink-3); }
-.eg-chain { --c: var(--ink); } .eg-chain path { stroke-width: 3; }
-.eg-mk-formal { --c: var(--ink-3); } .eg-mk-chain { --c: var(--ink); }
-marker path { fill: var(--c); stroke: none; }
-.eg-r-study_to_candidate { --c: var(--rel-1); } .eg-r-transfer { --c: var(--rel-2); } .eg-r-starts_from { --c: var(--rel-3); }
-.eg-r-finding { --c: var(--rel-4); } .eg-r-member { --c: var(--rel-5); } .eg-r-recipe { --c: var(--rel-6); } .eg-r-other { --c: var(--ink-2); }
-.eg-svg.focus .eg-edge:not(.on), .eg-svg.focus .eg-card:not(.on) { opacity: .18; }
-.eg-svg.focus .eg-edge.on path { stroke-width: 2.6; }
-.eg-lg-formal { stroke: var(--ink-3); stroke-width: 1.6; }
-.eg-lg-chain { stroke: var(--ink); stroke-width: 3; }
-.eg-lg-rel { stroke: var(--c); stroke-width: 1.8; }
-.eg-lg-cand { fill: var(--surface); stroke: var(--ink-2); }
-.eg-lg-study { fill: var(--sunken); stroke: var(--ink-2); }
+.eg-ln { fill: none; stroke: var(--line-strong); stroke-width: 1.5; }
+.eg-heavy { stroke: var(--ink); stroke-width: 2.5; }
+.eg-mk { fill: var(--ink-2); }
+.eg-num { font-size: 12px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+.eg-row.chain .eg-num { fill: var(--ink); font-weight: 600; }
+.eg-grid { stroke: var(--line); stroke-width: 1; }
+.eg-base { stroke: var(--ink-3); stroke-width: 1.5; stroke-dasharray: 3 2; }
+.eg-score { font-size: 12px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+.eg-score.eg-dim, .eg-concl.eg-c-none { fill: var(--ink-3); }
+.eg-concl { font-size: 12px; fill: var(--ink-2); }
+.eg-ci { font-weight: 700; }
+.eg-c-supported .eg-ci { fill: var(--up); } .eg-c-refuted .eg-ci { fill: var(--down); } .eg-c-inconclusive .eg-ci { fill: var(--ink-3); }
+.eg-dot { stroke-width: 1.5; stroke-linejoin: round; }
+.eg-v-better { stroke: var(--up); } .eg-v-worse { stroke: var(--down); } .eg-v-same, .eg-v-none { stroke: var(--ink-3); }
+.eg-v-better.eg-fill { fill: var(--up); } .eg-v-worse.eg-fill { fill: var(--down); } .eg-v-same.eg-fill { fill: var(--ink-3); }
+.eg-hollow { fill: var(--paper); }

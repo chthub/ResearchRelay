@@ -16,7 +16,6 @@ JS = [
     "js/ui/widgets.js",
     "js/ui/gantt.js",
     "js/ui/chart.js",
-    "js/ui/lineage.js",
     "js/views/runs.js",
     "js/views/overview.js",
     "js/views/experiments.js",
