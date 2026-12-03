@@ -10,7 +10,7 @@ export const RESEARCH_AGENT_PREAMBLE = "You are a research agent working in an i
 type Budget = { max_calls: number; deadline_ms: number; shared?: boolean };
 type RoleConfig = {
   instance_id: string; provider: string; model: string; tools?: string[];
-  api: string | null; role?: Parameters<typeof installRespond>[2];
+  api: string | null; role?: Parameters<typeof installRespond>[2]; contributions?: boolean;
 };
 type Delegate = Parameters<typeof installAccounting>[4];
 
@@ -61,7 +61,9 @@ export async function install(
     },
   );
   const call = hostChannel(pi, config.instance_id);
-  if (config.tools?.includes("respond") && config.role) installRespond(pi, call, config.role);
+  if (config.tools?.includes("respond") && config.role) {
+    installRespond(pi, call, config.role, config.contributions);
+  }
   if (config.tools?.includes("ask_planner")) pi.registerTool({
     name: "ask_planner", label: "Ask planner", exposure: "direct", executionMode: "sequential",
     description: "Ask the planner a question about your assigned experiment and wait for its answer.",

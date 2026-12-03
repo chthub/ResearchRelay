@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import type { HostCall } from "./host.ts";
 
 const assignment = {
@@ -17,14 +17,28 @@ const experiment = Type.Union([
 ]);
 const verdict = Type.Union([Type.Literal("approve"), Type.Literal("revise")]);
 const feedback = Type.String({ description: "Reasons for approval or specific findings the worker can fix." });
+const stop = {
+  stop: Type.Literal(true), experiments: Type.Array(experiment, { maxItems: 0 }),
+  selection: Type.Integer({ minimum: 0 }),
+};
+const plan = Type.Object({ stop: Type.Literal(false), experiments: Type.Array(experiment) });
+const answer = Type.Object({ answer: Type.String({ minLength: 1 }) });
+const finish = { verdict, feedback, goal_met: Type.Boolean() };
+const contributionClaims = Type.Array(Type.Object({
+  experiment: Type.Integer({ minimum: 1 }),
+  kind: Type.String({ description: "One of the contribution kinds declared by the task." }),
+  statement: Type.String({ description: "What the experiment demonstrated, in one or two sentences." }),
+  versus: Type.Optional(Type.Integer({ minimum: 0, description: "Comparison experiment, or 0 for baseline." })),
+}));
+const contributionVerdicts = Type.Array(Type.Object({
+  index: Type.Integer({ minimum: 0, description: "Claim index shown in the message." }),
+  verdict: Type.Union([Type.Literal("accepted"), Type.Literal("rejected")]),
+  feedback: Type.String({ description: "Why the evidence supports or does not support this claim." }),
+}));
 const formats = {
   planner: {
     description: "Plan with stop=false and a list of experiments; use an empty list only to wait for pending work. Stop with stop=true, an empty list, and selection (0 for baseline or a scored or accepted candidate). When answering a worker question, supply only answer, the full reply sent to that worker.",
-    schema: Type.Union([
-      Type.Object({ stop: Type.Literal(false), experiments: Type.Array(experiment) }),
-      Type.Object({ stop: Type.Literal(true), experiments: Type.Array(experiment, { maxItems: 0 }), selection: Type.Integer({ minimum: 0 }) }),
-      Type.Object({ answer: Type.String({ minLength: 1 }) }),
-    ]),
+    schema: Type.Union([plan, Type.Object(stop), answer]),
   },
   worker: {
     description: "Submit the candidate or study assigned to you after saving your work.",
@@ -45,12 +59,23 @@ const formats = {
   },
   finish_reviewer: {
     description: "Submit the delivery review, distinguishing approval from meeting the task goal.",
-    schema: Type.Object({ verdict, feedback, goal_met: Type.Boolean() }),
+    schema: Type.Object(finish),
   },
 };
 
-export function installRespond(pi: ExtensionAPI, call: HostCall, role: keyof typeof formats) {
-  const { description, schema } = formats[role];
+export function installRespond(pi: ExtensionAPI, call: HostCall, role: keyof typeof formats, contributions = false) {
+  let { description } = formats[role];
+  let schema: TSchema = formats[role].schema;
+  if (contributions && role === "planner") {
+    description += " On stop, include the list of contributions (possibly empty). When asked to correct rejected claims, supply only the full corrected contributions list.";
+    schema = Type.Union([
+      plan, Type.Object({ ...stop, contributions: contributionClaims }), answer,
+      Type.Object({ contributions: contributionClaims }),
+    ]);
+  } else if (contributions && role === "finish_reviewer") {
+    description += " Supply contribution_verdicts only for claims marked needs_review, one verdict for each such claim.";
+    schema = Type.Object({ ...finish, contribution_verdicts: Type.Optional(contributionVerdicts) });
+  }
   pi.registerTool({
     name: "respond", label: "Submit response", exposure: "direct", executionMode: "sequential",
     description: `${description} Call this tool on its own. Acceptance ends the turn; if rejected, fix the reported issue and retry.`,

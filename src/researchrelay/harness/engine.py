@@ -32,6 +32,7 @@ from .evaluator import (
     verify_evaluation,
 )
 from .events import emit, span
+from .plugins import contributions
 from .role_messages import role_message
 from .task import (
     RESPONSE_FIELDS,
@@ -100,7 +101,8 @@ def run_role(
     """Supply the runner with the task's prompt and response rules for one role turn."""
     answering = role == "planner" and request.get("mode") == "answer_question"
     kind = request.get("kind", "candidate")
-    required = ["answer"] if answering else RESPONSE_FIELDS[role]
+    correcting = role == "planner" and request.get("mode") == "correct_contributions"
+    required = ["answer"] if answering else [] if correcting else RESPONSE_FIELDS[role]
 
     def message(initial: bool, interrupted: bool, previous: dict, worker_resources: str) -> str:
         return role_message(
@@ -118,6 +120,8 @@ def run_role(
         if missing:
             raise ValueError("Response is missing required fields: " + ", ".join(missing))
         if role == "planner":
+            if not correcting:
+                contributions.validate_plan(value, request)
             if answering:
                 if not isinstance(value.get("answer"), str) or not value["answer"].strip():
                     raise ValueError("Planner must submit a nonempty answer")
@@ -135,6 +139,8 @@ def run_role(
             validate_worker_response(value, kind=kind)
         else:
             validate_review(value, finish=role == "finish_reviewer")
+            if role == "finish_reviewer":
+                contributions.validate_finish(value, request)
 
     workspace = workspace.absolute()
     filename = {"worker": "worker-response.json", "experiment_reviewer": "review.json"}.get(
@@ -165,7 +171,7 @@ def run_role(
         return {"accepted": True}
 
     def follow_up() -> str | None:
-        if accepted is None:
+        if accepted is None and not correcting:
             return "Your turn ended without an accepted response. Submit it with the respond tool."
         return None
 
@@ -205,6 +211,7 @@ class Evaluations(Protocol):
     def deliver(
         self, candidate: Path, destination: Path, *, experiment: int
     ) -> dict[str, Path]: ...
+    def assess_contributions(self, request: dict, selection: dict) -> dict: ...
     def close(self) -> None: ...
 
 
@@ -297,6 +304,7 @@ class Harness:
     def _restore(self, resume: Resume) -> None:
         resume.copy_to(self.directory)
         restored = resume.state
+        self.state.update(contributions.restore_fields(restored))
         # Rebase only host candidate paths; leave the source checkpoint untouched.
         history = []
         for item in restored["history"]:
@@ -757,7 +765,7 @@ class Harness:
                     else {}
                 ),
                 "incremental": prior_findings is not None,
-                "deferred": trigger in ("parent", "selection"),
+                "deferred": trigger in ("parent", "selection", "contribution"),
                 "prior_findings": prior_findings,
                 "current_candidate": self._shared_path(candidate),
             },
@@ -796,7 +804,7 @@ class Harness:
             )
             prior_findings = review
             submission = self._submission(job, self._work(job), repair_round + 1)
-            if trigger in ("parent", "selection"):
+            if trigger in ("parent", "selection", "contribution"):
                 submission.update(
                     review=review, score_before_review=result["score_before_review"]
                 )
@@ -964,6 +972,8 @@ class Harness:
                 if proposal["stop"] and not pending:
                     assert selection is not None
                     self.requested_selection = selection["number"]
+                    if "contributions" in proposal:
+                        self.state["contribution_claims"] = proposal["contributions"]
                     self._record("selection_requested")
                     return True
                 for experiment in experiments:
@@ -1154,6 +1164,7 @@ class Harness:
                         "repair_round": round_number,
                         "prior_findings": prior_findings,
                         "delivery_execution": delivery_execution,
+                        **contributions.finish_fields(self.state),
                     },
                     {
                         **self._materials(),
@@ -1162,6 +1173,7 @@ class Harness:
                     },
                     experiment=self.selection["number"],
                 )
+                contributions.apply_finish(self.state, review)
             if review["verdict"] == "approve":
                 self.state["goal_met"] = review.get(
                     "goal_met", self.selection["evaluation"]["passed"]
@@ -1226,6 +1238,17 @@ class Harness:
             if self.selection is None:
                 self._research()
             if self.selection is not None:
+                if self.task.contributions is not None and "contributions" not in self.state:
+                    self._record("contributions_assessed", **contributions.assess(
+                        self.directory, self.task.contributions, self.state["contribution_claims"],
+                        history=lambda: self.history, baseline=self.baseline,
+                        selection=self.selection,
+                        execute=self.evaluator.assess_contributions,
+                        review=partial(self._deferred_review, trigger="contribution"),
+                        correct=partial(self._act, materials=self._materials()),
+                        can_correct=lambda: self.agents.available_model_calls >= 2,
+                    ))
+                    del self.state["contribution_claims"]
                 delivered = self._finish()
             self.state.update(
                 status="completed" if delivered else "incomplete",
@@ -1267,6 +1290,7 @@ class Harness:
                     error=self.state.get("error"),
                     close_error=self.state.get("close_error"),
                 )
+            self.state.update(contributions.result_fields(self.state))
             self._record("closed")
             # A failed continuation setup has not restored a resumable checkpoint.
             if resume is None or "continuation" in self.state:

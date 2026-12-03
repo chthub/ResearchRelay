@@ -152,6 +152,7 @@ class _Session:
     pending_tool: str | None = None
     tool_finished: bool = False
     worker_resources: str = ""
+    contributions: bool = False
 
 
 class PiAgents:
@@ -685,6 +686,7 @@ class PiAgents:
         mode: str,
         experiment: int | None,
         tool_names: tuple[str, ...] = (),
+        contributions: bool = False,
     ) -> _Session:
         config = self._config(role, tool_names)
         provider_run = self._provider_runs[config["provider"]]
@@ -759,6 +761,7 @@ class PiAgents:
                 **{key: config[key] for key in ("provider", "model")},
                 "api": model.get("api"),
                 "tools": tool_names,
+                **({"contributions": True} if contributions else {}),
             },
         )
         (host / "request.jsonl").touch(exist_ok=True)
@@ -883,6 +886,7 @@ class PiAgents:
                 fresh=fresh,
                 worker_resources=worker_resources,
                 mode=mode,
+                contributions=contributions,
             )
             with self._lock:
                 self._sessions.append(session)
@@ -931,6 +935,7 @@ class PiAgents:
             mode=previous.mode,
             experiment=previous.experiment,
             tool_names=tuple(previous.tools),
+            contributions=previous.contributions,
         )
         try:
             session.tools = previous.tools
@@ -1033,7 +1038,10 @@ class PiAgents:
             if role == "worker":
                 (workspace / "output").mkdir(exist_ok=True)
             mounts = self._mounts(inputs, materials) + extra_mounts
-            signature = (str(workspace), mounts, tuple(tools))
+            contributions = bool(request.get("task", {}).get("contribution_kinds")) or (
+                role == "finish_reviewer" and "contributions" in request
+            )
+            signature = (str(workspace), mounts, tuple(tools), contributions)
             session = self._planner if role == "planner" else None
             restart_note = (
                 session.provider_run.restart_note(session.provider)
@@ -1049,6 +1057,8 @@ class PiAgents:
             mode = request.get(
                 "mode", "plan" if role == "planner" else "repair" if request.get("repair") else role
             )
+            if mode == "correct_contributions":
+                reservation.remaining -= 1  # Keep one call for finish review.
             if session is None:
                 session = self._launch(
                     role,
@@ -1060,6 +1070,7 @@ class PiAgents:
                     experiment=experiment,
                     tool_names=tuple(tools),
                     mode=mode,
+                    contributions=contributions,
                 )
             else:
                 session.reservation = reservation

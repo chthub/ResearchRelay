@@ -14,6 +14,7 @@ from typing import Any
 
 from ..agentbox import validate_role_mount_name, validate_sandbox_argv
 from ..common import RelayError
+from .plugins.contributions import Contributions
 
 RESPONSE_FIELDS = {
     "planner": ["stop", "experiments"],
@@ -261,6 +262,7 @@ class Task:
     documentation_files: tuple[str, ...] = ()
     _contract_root: Path | None = field(default=None, repr=False, compare=False)
     report_metrics: tuple[str, ...] = ()
+    contributions: Contributions | None = None
 
     @classmethod
     def load(cls, path: Path, *, contract_root: Path | None = None) -> Task:
@@ -278,6 +280,7 @@ class Task:
             "role_instructions",
             "documentation_files",
             "report_metrics",
+            "contributions",
         }
         if set(value) - allowed:
             raise RelayError(f"Unknown task fields: {sorted(set(value) - allowed)}")
@@ -366,6 +369,8 @@ class Task:
             documentation_files,
             contract_root or base,
             tuple(dict.fromkeys(report_metrics)),
+            Contributions.parse(value["contributions"], directory)
+            if "contributions" in value else None,
         )
 
     def reported_metrics(self, metrics: dict, *, baseline: bool = False) -> dict:
@@ -428,6 +433,7 @@ class Task:
             "private_inputs": locations(evaluator.private_inputs),
             "delivery_inputs": locations(evaluator.delivery_inputs),
             "has_baseline": self.baseline is not None,
+            **({"contributions": self.contributions.declaration()} if self.contributions else {}),
         }
 
     def public_view(self, role: str | None = None) -> dict:
@@ -439,6 +445,8 @@ class Task:
             "outputs": list(self.outputs),
             "delivery_outputs": list(self.delivery_outputs or self.outputs),
         }
+        if self.contributions is not None and role == "planner":
+            view["contribution_kinds"] = self.contributions.kinds
         if self.report_metrics:
             view["report_metrics"] = list(self.report_metrics)
         if self.documentation_files:

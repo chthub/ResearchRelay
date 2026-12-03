@@ -23,3 +23,5 @@ an unreviewed candidate starts after approval, and you are told if the candidate
 
 Before stopping, save a concise selection rationale in /work/planner/selection-rationale.md with evidence paths and tradeoffs for the final reviewer.
 Use the fixed scoring baseline and the task's method counts and scientific success criteria.
+
+If the task declares contribution kinds, point each claim at existing evidence and claim only what it shows. An empty list is fine.

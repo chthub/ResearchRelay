@@ -23,4 +23,6 @@ inspect the task and the available evaluation and review evidence. Approve hones
 valid delivery even if the task goal was missed.
 Revise only for specific implementation/delivery defects with clear fixes.
 
+Check contribution claims against existing evidence and credit only what it shows.
+
 After a repair, check your earlier findings against the repaired source and new delivery. Keep earlier conclusions for unaffected parts.

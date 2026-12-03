@@ -24,9 +24,10 @@ rejected (`harness/task.py`, `Task.load`).
 | `delivery_outputs` | files the final generation must produce; requires `evaluator.finalize`. Defaults to `outputs` |
 | `documentation_files` | globs for undeclared files under the output directory (e.g. `METHOD.md`) to ignore when deciding whether a repaired candidate changed |
 | `baseline` | fixed starting candidate, mounted read-only at `/materials/baseline` and scored once per run; must not overlap private evaluator inputs |
-| `report_metrics` | keys from the scorer's `metrics` object to report to roles; choose at least two sub-metrics |
+| `report_metrics` | keys from the scorer’s `metrics` object to report to roles; choose at least two sub-metrics |
+| `contributions` | optional task-specific assessment of research claims; see below |
 | `role_instructions` | role → text, for `planner`, `worker`, `experiment_reviewer`, `finish_reviewer`; each role sees only its own |
-| `evaluator.directory` | trusted scorer code, mounted only into the scoring sandbox at `/inputs/evaluator` |
+| `evaluator.directory` | trusted scoring and assessment code, mounted at `/inputs/evaluator` only for those programs |
 | `evaluator.command` | fixed scorer argv |
 | `evaluator.private_inputs` | name → file or directory for scoring, e.g. held-out answers |
 | `evaluator.generate` | argv that runs the candidate on the public inputs during development |
@@ -154,6 +155,90 @@ scorer sees the truth. One pattern, from
 3. Set a flag such as `effective_improvement` only when the interval's lower bound is above
    zero. In T1, candidates below the gate report the baseline's score.
 4. Say in the role guidance that reviewers and the planner must use that flag.
+
+## Assessing contributions
+
+To collect research claims in addition to the delivery, add a top-level declaration:
+
+```json
+"contributions": {
+  "command": ["python", "assess.py"],
+  "kinds": [
+    {
+      "name": "line_improvement",
+      "description": "Claim a valid score at least 0.01 above the score of this experiment's parent. Name the parent as the comparison experiment."
+    }
+  ]
+}
+```
+
+The first planner message shows each unique kind name and its description verbatim. A
+stop response adds `contributions` (possibly empty) to the usual `selection`. A claim
+has `experiment`, `kind`, `statement`, and optional `versus` (experiment number, or
+`0` for the baseline). The claimed experiment must already exist; a scored candidate
+goes through ordinary review-on-use. An experiment that is not accepted cannot carry
+an accepted claim.
+
+Put `assess.py` under `evaluator.directory`. The host starts the command in the
+scoring sandbox, with `/inputs/evaluator` as its working directory. Use an evaluator
+executable or an interpreter and a script in that directory. The harness checks the
+entry file and locks the command, kind descriptions and evaluator files with the
+evaluation contract. The arguments appended to argv are `/inputs/request/request.json`
+and `/work/result.json`. The request has the usual scorer paths (no generated output),
+with `phase: "contributions"` and these extra fields:
+
+| Field | Contents |
+|---|---|
+| `claims` | Planner claims in order, indexed from zero |
+| `experiments` | All experiment records: `number`, `parent`, `kind`, `status`, `conclusion` (null for candidates), `evaluation` (null when unscored; includes `valid`, `score`, `passed`, full `metrics`, and `feedback`), and `cost` |
+| `baseline` | The baseline evaluation, or null |
+| `selection` | Final selection number, or 0 for baseline |
+
+Each `cost` includes `gpu_job_count`, `gpu_seconds` (device count times recorded run
+duration, excluding queue time; null if unknown), and `worker_wall_seconds` (sum of
+recorded worker turns, including repairs). `model_calls` and `model_cost_usd` are included
+when measured and attributable; USD is Pi's API-equivalent cost. Assessment uses the
+evidence available at stop, before any delivery repair.
+
+Write `{"verdicts": [{"index": 0, "verdict": "accepted", "reason": "..."}]}` with exactly
+one verdict per request claim. Use `accepted`, `rejected`, or `needs_review` when the
+command cannot decide from its inputs. Reasons are shown to research roles; include
+no private inputs or truth. If any claims are rejected, the planner may replace the
+list once. New or edited claims are sent in one new batch and indexed within that batch;
+unchanged claims retain their verdicts. The finish reviewer decides `needs_review`
+claims from the run's evidence, independently of the delivery verdict. Command errors
+and invalid output are recorded for the operator and leave affected claims `not_assessed`.
+The run keeps its selection. Final `result.json` records the claims, status, deciding
+role or command, and reasons. Tasks that omit the declaration do not get contribution fields.
+
+For the single-kind declaration above, an example `assess.py` is:
+
+```python
+import json
+import sys
+from pathlib import Path
+
+request_path, result_path = map(Path, sys.argv[1:])
+request = json.loads(request_path.read_text())
+records = {item["number"]: item for item in request["experiments"]}
+records[0] = {"evaluation": request["baseline"]}
+
+verdicts = []
+for index, claim in enumerate(request["claims"]):
+    experiment = records[claim["experiment"]]
+    parent = experiment["parent"]
+    current = experiment["evaluation"] or {}
+    reference = records.get(parent, {}).get("evaluation") or {}
+    if claim.get("versus") != parent or not (current.get("valid") and reference.get("valid")):
+        verdict, reason = "rejected", "Name the actual parent and provide two valid scores."
+    else:
+        gain = current["score"] - reference["score"]
+        verdict = "accepted" if gain >= 0.01 else "rejected"
+        reason = f"Gain over parent: {gain:.4f}; required gain: 0.01."
+    verdicts.append({"index": index, "verdict": verdict, "reason": reason})
+
+result_path.write_text(json.dumps({"verdicts": verdicts}))
+```
 
 ## Role guidance
 

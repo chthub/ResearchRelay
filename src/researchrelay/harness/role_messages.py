@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+from .plugins import contributions
+
 
 def _label(label: str, value) -> str:
     return f"{label}: {value}" if value else ""
@@ -166,7 +168,8 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
         available = request.get("available_model_calls", request["remaining_model_calls"])
         if available != request["remaining_model_calls"]:
             status.append(f"Calls available now: {available}.")
-    return [*lines, " ".join(status), "Decide what to try next or select a candidate."]
+    return [*lines, contributions.planner_text(request, initial=initial),
+            " ".join(status), "Decide what to try next or select a candidate."]
 
 
 def _candidate_result(result: dict, evaluation: dict | None) -> str:
@@ -386,6 +389,7 @@ def _finish(request: dict, previous: dict, initial: bool) -> list[str]:
         if initial
         or execution.get("request") != (previous.get("delivery_execution") or {}).get("request")
         else "",
+        contributions.finish_text(request),
         "Re-check your earlier findings against the repaired delivery."
         if updated and not initial
         else "Review the delivery and assess whether it meets the task goal.",
@@ -403,6 +407,8 @@ def role_message(
     resume_note: str = "",
 ) -> str:
     """Render the turn without exposing the journal's field names or serialization."""
+    if role == "planner" and request.get("mode") == "correct_contributions":
+        return contributions.correction_text(request)
     if initial:
         previous = {}
     if role == "planner":

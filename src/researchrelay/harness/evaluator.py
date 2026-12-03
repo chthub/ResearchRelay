@@ -15,6 +15,7 @@ from .. import memguard
 from ..agentbox import RestrictedMount
 from ..common import RelayError
 from .events import emit, span
+from .plugins.contributions import sandbox_command
 from .role_runtime import RuntimeContext, RuntimeRegistry
 from .task import Evaluation, Task, read_json, relative_file, write_json
 
@@ -179,6 +180,7 @@ class EvaluatorRunner:
         phase: str,
         scoring: bool = False,
         generated: Path | None = None,
+        request_fields: dict | None = None,
     ) -> Path:
         if self._closed:
             raise RelayError("Evaluator runner is closed")
@@ -218,7 +220,7 @@ class EvaluatorRunner:
         if generated is not None:
             request["generated"] = "/inputs/generated"
             mounts.append(RestrictedMount(generated, "/inputs/generated"))
-        write_json(request_dir / "request.json", request)
+        write_json(request_dir / "request.json", {**request, **(request_fields or {})})
         mounts.append(RestrictedMount(request_dir, "/inputs/request"))
         context = RuntimeContext(
             instance_id=name,
@@ -329,6 +331,22 @@ class EvaluatorRunner:
             )
             raise RelayError(f"Invalid evaluator result at {result}: {error}") from error
         return evaluation
+
+    def assess_contributions(self, request: dict, selection: dict) -> dict:
+        declaration = self.task.contributions
+        assert declaration is not None
+        result = self._execute(
+            sandbox_command(declaration.command, self.task.evaluator.directory),
+            Path(selection["candidate"]), experiment=selection["number"],
+            phase="contributions", scoring=True, request_fields=request,
+        )
+        try:
+            check_outputs(result.parent, (result.name,))
+            return read_json(result)
+        except (OSError, ValueError) as error:
+            raise RelayError(
+                f"Invalid contribution assessment result at {result}: {error}"
+            ) from error
 
     def deliver(self, candidate: Path, destination: Path, *, experiment: int) -> dict[str, Path]:
         if self._closed:
