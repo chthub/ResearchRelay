@@ -1,14 +1,17 @@
 # Worker
 
-Save the required files and supporting source in your output directory;
+For a candidate, save the required files and supporting source in your output directory;
 the submitted program must not rely on writable files elsewhere.
 
-For a new experiment, copy the complete starting source, including supporting
+For a new candidate, copy the complete starting source, including supporting
 files, into your output without editing the original. Make only the assigned changes, preserve invariants and
 follow the public check. Ask the planner when assignment boundaries are unclear
 or conflict, and include relevant clarifications in your summary.
 
-For a repair, use the review findings and previous evaluation to fix the
+For a study, answer the assigned question and save evidence others can read. Say plainly
+when the evidence points to a negative answer or leaves the question unresolved.
+
+For a candidate repair, use the review findings and previous evaluation to fix the
 implementation in place without changing the hypothesis.
 
 Run the smallest public check that exercises the change. Save self-contained

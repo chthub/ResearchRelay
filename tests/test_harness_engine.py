@@ -62,7 +62,9 @@ class ScriptedAgents(ScriptedRole):
             elif request["remaining_candidates"]:
                 response = {
                     "stop": False,
-                    "experiments": [{"instruction": "Sum the public numbers", "parent": 0}],
+                    "experiments": [
+                        {"instruction": "Sum the public numbers", "kind": "candidate", "parent": 0}
+                    ],
                 }
             else:
                 accepted = [item["number"] for item in request["history"] if item["accepted"]]
@@ -112,7 +114,10 @@ class FakeEvaluator:
         except (OSError, ValueError):
             return Evaluation(False, None)
         self.contents.append(number)
-        return Evaluation(True, -abs(number - 42), passed=number == 42)
+        return Evaluation(
+            True, -abs(number - 42), passed=number == 42,
+            metrics={"absolute_error": abs(number - 42), "exact_match": number == 42},
+        )
 
     def deliver(self, candidate, destination, *, experiment) -> dict[str, Path]:
         destination.mkdir()
@@ -156,8 +161,14 @@ def test_parent_recorded_and_passed_through_repair_and_final_review(tmp_path, pa
         answers=(40, 41, 42, 42),
         reviews=("approve", "revise", "approve", "revise", "approve", "approve"),
         proposals=(
-            {"stop": False, "experiments": [{"instruction": "First", "parent": 0}]},
-            {"stop": False, "experiments": [{"instruction": "Second", "parent": parent}]},
+            {
+                "stop": False,
+                "experiments": [{"instruction": "First", "kind": "candidate", "parent": 0}],
+            },
+            {
+                "stop": False,
+                "experiments": [{"instruction": "Second", "kind": "candidate", "parent": parent}],
+            },
             {"stop": True, "experiments": [], "selection": 2},
         ),
     )
@@ -327,6 +338,7 @@ def test_worker_question_is_recorded_and_returns_through_tool(tmp_path, suffix):
     assert len(completed) == 1
     assert completed[0] == {
         "number": 1,
+        "kind": "candidate",
         "parent": 0,
         "parent_output_directory": "/materials/baseline",
         "evaluation_path": "/work/worker_reviewer1/evaluation.json",
@@ -447,7 +459,10 @@ def test_stop_requires_existing_accepted_integer_selection(tmp_path, selection):
         stop["selection"] = selection
     agents = ScriptedAgents(
         proposals=[
-            {"stop": False, "experiments": [{"instruction": "Sum", "parent": 0}]},
+            {
+                "stop": False,
+                "experiments": [{"instruction": "Sum", "kind": "candidate", "parent": 0}],
+            },
             stop,
         ]
     )
@@ -586,7 +601,9 @@ def test_repair_reuses_only_valid_scores_with_unchanged_evaluation_files(
     assert "evaluation_stale" not in latest["evaluation"]["metrics"]
     pair = root / "work/worker_reviewer1"
     assert json.loads((pair / "evaluation.json").read_text()) == latest["evaluation"]
-    assert agents.calls["experiment_reviewer"][1]["request"]["evaluation"] == latest["evaluation"]
+    evaluation = agents.calls["experiment_reviewer"][1]["request"]["evaluation"]
+    assert evaluation["score"] == latest["evaluation"]["score"]
+    assert "metrics" not in evaluation
     fingerprint = latest["evaluation_fingerprint"]
     assert list(fingerprint) == sorted(fingerprint)
     assert fingerprint["predict.py"] == hashlib.sha256(b"# unchanged predictor\n").hexdigest()
@@ -698,6 +715,7 @@ def test_repeated_result_repair_stops_at_limit_and_returns_latest_to_planner(tmp
     assert agents.calls["planner"][1]["request"]["completed_experiments"] == [
         {
             "number": 1,
+            "kind": "candidate",
             "evaluation_path": prior[0]["evaluation_path"],
             "parent": 0,
             "parent_output_directory": "/materials/baseline",

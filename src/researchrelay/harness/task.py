@@ -34,9 +34,14 @@ def validate_implementation(value: Any) -> None:
         )
 
 
-def validate_worker_response(response: dict) -> None:
+def validate_worker_response(response: dict, *, kind: str = "candidate") -> None:
     if not isinstance(response.get("summary"), str):
         raise RelayError("Worker response must contain a text summary")
+    if kind == "study":
+        if response.get("conclusion") not in ("supported", "refuted", "inconclusive"):
+            raise RelayError("Study conclusion must be supported, refuted or inconclusive")
+        if not isinstance(response.get("statement"), str) or not response["statement"].strip():
+            raise RelayError("Study response must contain a nonempty statement")
 
 
 def validate_review(response: dict, *, finish: bool) -> None:
@@ -163,7 +168,16 @@ def parse_experiments(
                 "Each experiment parent must be an integer: "
                 "0 or an already submitted experiment number"
             )
-        result.append({"instruction": item["instruction"], "parent": parent})
+        kind = item.get("kind")
+        if kind not in ("candidate", "study"):
+            raise RelayError("Each experiment kind must be candidate or study")
+        experiment = {"instruction": item["instruction"], "parent": parent, "kind": kind}
+        if kind == "study":
+            question = item.get("question")
+            if not isinstance(question, str) or not question.strip():
+                raise RelayError("Each study needs a nonempty question")
+            experiment["question"] = question
+        result.append(experiment)
     return result
 
 
@@ -175,10 +189,18 @@ def selected_result(proposal: dict, baseline: dict | None, history: list[dict]) 
         if number == 0
         else next((item for item in history if item.get("number") == number), None)
     )
+    if result is not None and result.get("kind") == "study":
+        raise RelayError(f"Study {number} cannot be selected for delivery")
     if result is not None and result.get("delivery_error"):
         raise RelayError(f"Selection {number} is not deliverable: {result['delivery_error']}")
     if result is None or not result.get("accepted"):
-        accepted = sorted({item["number"] for item in history if item.get("accepted")})
+        accepted = sorted(
+            {
+                item["number"]
+                for item in history
+                if item.get("accepted") and item.get("kind") != "study"
+            }
+        )
         raise RelayError(
             f"Selection {number} is not an accepted experiment; select 0 for the baseline"
             f" or one of the accepted experiments {accepted}"

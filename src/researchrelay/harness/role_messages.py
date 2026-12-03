@@ -90,8 +90,9 @@ def _generator_context(contract: dict) -> str:
 
 def _task_blocks(role: str, request: dict) -> list[str]:
     task = request.get("task", {})
-    outputs = task.get("outputs", [])
-    delivery = task.get("delivery_outputs", outputs)
+    study = request.get("kind") == "study"
+    outputs = [] if study else task.get("outputs", [])
+    delivery = [] if study else task.get("delivery_outputs", outputs)
     baseline = request.get("baseline") or {}
     limits = request.get("run_limits", {}) if role == "planner" else {}
     inputs = _input_locations(task.get("inputs", {}))
@@ -104,7 +105,7 @@ def _task_blocks(role: str, request: dict) -> list[str]:
             _label("Delivery outputs", ", ".join(delivery)) if delivery != outputs else "",
             _label("Documentation", ", ".join(task.get("documentation_files", []))),
         ),
-        _generator_context(task.get("execution_contract", {})),
+        "" if study else _generator_context(task.get("execution_contract", {})),
         _lines(
             _label(
                 "Baseline", _evaluation(baseline.get("evaluation"), baseline.get("evaluation_path"))
@@ -127,6 +128,9 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
         number = result["number"]
         if result == reported.get(number):
             lines.append(f"Experiment {number} finished; see the earlier result.")
+            continue
+        if result.get("kind") == "study":
+            lines.append(_finding(result))
             continue
         evaluation = scored.get(number)
         review = result.get("review", {})
@@ -180,6 +184,16 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
     return [*lines, " ".join(status), "Decide what to try next or select a candidate."]
 
 
+def _finding(result: dict) -> str:
+    review = result["review"]
+    return _lines(
+        f"Study {result['number']} finished. Question: {result['question']}",
+        f"Conclusion: {result['conclusion']}. {result['statement']}",
+        f"Review: {review['verdict']}. {review['feedback']}".rstrip(),
+        _label("Worker summary and evidence paths", result.get("summary_path")),
+    )
+
+
 def _question(request: dict, previous: dict, initial: bool) -> list[str]:
     return [
         f"The worker on experiment {request['experiment']} asks:",
@@ -204,6 +218,28 @@ def _worker(request: dict, previous: dict, initial: bool) -> list[str]:
         f"Experiment {number}." if number is not None else "",
         *(_assignment(request) if new_assignment else []),
         "Implement the assignment and save the required files.",
+    ]
+
+
+def _study_worker(request: dict, previous: dict, initial: bool) -> list[str]:
+    return [
+        f"Study {request['number']}.",
+        _label("Question", request["question"]),
+        *_assignment(request),
+        "Save evidence others can read. Save any files meant for a follow-up in your output "
+        "directory. This study does not need the task's required outputs and will not be scored.",
+    ]
+
+
+def _study_repair(request: dict, previous: dict, initial: bool) -> list[str]:
+    feedback = request["repair"].get("feedback")
+    return [
+        f"Study {request['number']} needs a revision.",
+        *([_label("Question", request["question"]), *_assignment(request)] if initial else []),
+        _label("Review findings", feedback)
+        if feedback != (previous.get("repair") or {}).get("feedback")
+        else "The review findings still apply.",
+        "Address the findings and update your conclusion if the evidence warrants it.",
     ]
 
 
@@ -247,6 +283,29 @@ def _review(request: dict, previous: dict, initial: bool) -> list[str]:
         "Re-check the earlier findings against the repaired files."
         if incremental
         else "Review the implementation and saved evidence.",
+    ]
+
+
+def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
+    incremental = request.get("incremental")
+    return [
+        f"Study {request['number']} "
+        + ("has been revised." if incremental else "is ready for review."),
+        *(
+            [
+                _label("Question", request["question"]),
+                _label("Assignment", request.get("instruction")),
+                _source(request.get("parent"), request.get("parent_output_directory")),
+                _label("Earlier findings", (request.get("prior_findings") or {}).get("feedback")),
+            ]
+            if initial
+            else []
+        ),
+        f"Conclusion: {request['conclusion']}. {request['statement']}"
+        if initial or any(request[key] != previous.get(key) for key in ("conclusion", "statement"))
+        else "The conclusion is unchanged.",
+        _label("Worker summary and evidence paths", request.get("summary_path")),
+        "Check whether the saved evidence supports the stated conclusion.",
     ]
 
 
@@ -307,9 +366,12 @@ def role_message(
     if role == "planner":
         builder = _question if request.get("mode") == "answer_question" else _planning
     elif role == "worker":
-        builder = _repair if request.get("repair") else _worker
+        if request.get("kind") == "study":
+            builder = _study_repair if request.get("repair") else _study_worker
+        else:
+            builder = _repair if request.get("repair") else _worker
     elif role == "experiment_reviewer":
-        builder = _review
+        builder = _study_review if request.get("kind") == "study" else _review
     else:
         builder = _finish
     notice = (
@@ -325,7 +387,7 @@ def role_message(
     if not initial:
         return _lines(notice, *context, ask)
     blocks = _task_blocks(role, request) if builder is not _question else []
-    if role == "worker":
+    if role == "worker" and request.get("kind") != "study":
         ask = _lines(
             "The host scores your output after submission, and you see that score only if "
             "the review sends the work back.",

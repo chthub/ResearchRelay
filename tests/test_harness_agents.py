@@ -115,7 +115,7 @@ def request(role="worker", *, workspace, **extra):
     response = {
         "worker": {"summary": "done"},
         "planner": {
-            "experiments": [{"instruction": "try this", "parent": 0}],
+            "experiments": [{"instruction": "try this", "kind": "candidate", "parent": 0}],
             "stop": False,
         },
         "experiment_reviewer": {
@@ -1023,9 +1023,12 @@ def test_parent_gets_one_same_session_format_correction(setup, tmp_path, initial
         fake="planner_parent_once",
         initial_parent=initial,
         history=[{"number": 1, "accepted": False}],
-        response={"stop": False, "experiments": [{"instruction": "Extend", "parent": 1}]},
+        response={
+            "stop": False,
+            "experiments": [{"instruction": "Extend", "kind": "candidate", "parent": 1}],
+        },
     )
-    assert result["experiments"] == [{"instruction": "Extend", "parent": 1}]
+    assert result["experiments"] == [{"instruction": "Extend", "kind": "candidate", "parent": 1}]
     assert result["prompts"] == 1 and runner.model_calls == 2
     rejected = tool_replies(workspace)[0]
     assert "parent must be an integer" in rejected["error"]
@@ -1046,7 +1049,10 @@ def test_invalid_parent_stops_after_one_correction(setup, tmp_path):
             runner,
             tmp_path / "shared/planner",
             "planner",
-            response={"stop": False, "experiments": [{"instruction": "Sum", "parent": 1}]},
+            response={
+                "stop": False,
+                "experiments": [{"instruction": "Sum", "kind": "candidate", "parent": 1}],
+            },
         )
     assert runner.model_calls == 4
 
@@ -2357,7 +2363,9 @@ def test_rolling_workers_and_planner_share_the_run_budget(setup, tmp_path):
             assert runner.model_calls == 3
             available = runner.available_model_calls
             assert available == 12 - runner.model_calls
-            pending = [{"number": 1, "parent": 0, "instruction": "Still running"}]
+            pending = [
+                {"number": 1, "kind": "candidate", "parent": 0, "instruction": "Still running"}
+            ]
             turn = act(
                 runner,
                 planner,

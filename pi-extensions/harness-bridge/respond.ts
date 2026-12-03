@@ -2,10 +2,18 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { HostCall } from "./host.ts";
 
-const experiment = Type.Object({
+const assignment = {
   instruction: Type.String({ description: "The worker's assignment." }),
   parent: Type.Integer({ minimum: 0, description: "0 for baseline, otherwise a completed experiment number." }),
-});
+};
+const experiment = Type.Union([
+  Type.Object({ ...assignment, kind: Type.Literal("candidate", { description: "Produce task outputs for scoring." }) }),
+  Type.Object({
+    ...assignment,
+    kind: Type.Literal("study", { description: "Answer a research question with evidence." }),
+    question: Type.String({ description: "What should the study answer, and what evidence would answer it?" }),
+  }),
+]);
 const verdict = Type.Union([Type.Literal("approve"), Type.Literal("revise")]);
 const feedback = Type.String({ description: "Reasons for approval or specific findings the worker can fix." });
 const formats = {
@@ -18,8 +26,15 @@ const formats = {
     ]),
   },
   worker: {
-    description: "Submit the implementation summary after saving the required outputs.",
-    schema: Type.Object({ summary: Type.String({ description: "Changed files, checks actually performed, and unresolved assumptions." }) }),
+    description: "Submit the candidate or study assigned to you after saving your work.",
+    schema: Type.Union([
+      Type.Object({ summary: Type.String({ description: "Changed files, checks performed, and unresolved assumptions." }) }),
+      Type.Object({
+        conclusion: Type.Union([Type.Literal("supported"), Type.Literal("refuted"), Type.Literal("inconclusive")]),
+        statement: Type.String({ description: "What you found, in one or two sentences." }),
+        summary: Type.String({ description: "What you did, evidence paths, and limits." }),
+      }),
+    ]),
   },
   experiment_reviewer: {
     description: "Submit the experiment review.",

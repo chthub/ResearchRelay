@@ -443,6 +443,24 @@ def test_new_worker_reads_previous_worker_folder_without_session_reuse(tmp_path,
     )  # Explicit choice, despite the second valid candidate.
 
 
+def test_study_runs_without_task_outputs_and_can_start_a_candidate(tmp_path, monkeypatch):
+    result, out, events, _, _, _, _ = prepare(
+        tmp_path, monkeypatch, instructions="Study first.", candidates=2
+    )
+    assert result["status"] == "completed", result
+    study, candidate = result["history"]
+    assert study["kind"] == "study" and study["accepted"]
+    assert study["conclusion"] == "refuted" and study["statement"] == "The sum is positive."
+    assert "evaluation" not in study
+    assert candidate["parent"] == 1 and result["selection"]["number"] == 2
+    assert not (out / "work/worker_reviewer1/output/answer.txt").exists()
+    assert not any(e["type"] == "scoring_start" and e["experiment"] == 1 for e in events)
+    assert any(
+        e["type"] == "host_message" and e["role"] == "planner"
+        and "Study 1 finished." in e["message"] for e in events
+    )
+
+
 @pytest.fixture
 def readable_guard(tmp_path, monkeypatch):
     cgroup = tmp_path / "cgroup"

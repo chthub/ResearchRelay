@@ -97,6 +97,7 @@ def run_role(
 ) -> dict:
     """Supply the runner with the task's prompt and response rules for one role turn."""
     answering = role == "planner" and request.get("mode") == "answer_question"
+    kind = request.get("kind", "candidate")
     required = ["answer"] if answering else RESPONSE_FIELDS[role]
 
     def message(initial: bool, interrupted: bool, previous: dict, worker_resources: str) -> str:
@@ -107,7 +108,7 @@ def run_role(
         )
 
     def validate(value: dict) -> None:
-        if role == "worker":
+        if role == "worker" and kind == "candidate":
             outputs = request.get("task", {}).get("outputs", [])
             if outputs:
                 check_outputs(workspace / "output", tuple(outputs))
@@ -129,7 +130,7 @@ def run_role(
                     request.get("baseline"), pending=pending, select="history" in request,
                 )
         elif role == "worker":
-            validate_worker_response(value)
+            validate_worker_response(value, kind=kind)
         else:
             validate_review(value, finish=role == "finish_reviewer")
 
@@ -362,6 +363,11 @@ class Harness:
             key: result[key]
             for key in (
                 "number",
+                "kind",
+                "question",
+                "conclusion",
+                "statement",
+                "summary_path",
                 "instruction",
                 "parent",
                 "parent_output_directory",
@@ -486,6 +492,8 @@ class Harness:
         instruction: str,
         *,
         parent: int | None,
+        kind: str = "candidate",
+        question: str | None = None,
         repair: dict | None = None,
         previous: dict | None = None,
         repair_round: int = 0,
@@ -496,12 +504,13 @@ class Harness:
         workspace = self.directory / "work" / f"worker_reviewer{number}"
         workspace.mkdir(parents=True, exist_ok=True)
         output = workspace / "output"
+        output.mkdir(exist_ok=True)
         write_text(workspace / "task.md", instruction + "\n")
         if repair is not None:
             write_json(workspace / "review.json", repair)
-        prior_evaluation = previous["evaluation"] if previous else None
+        prior_evaluation = previous.get("evaluation") if previous else None
         prior_fingerprint = previous.get("evaluation_fingerprint") if previous else None
-        if previous is not None:
+        if prior_evaluation is not None and previous is not None:
             invalid = Evaluation(
                 False,
                 None,
@@ -540,6 +549,8 @@ class Harness:
             {
                 "number": number,
                 "attempt": attempt,
+                "kind": kind,
+                "question": question,
                 "instruction": instruction,
                 "parent": parent,
                 "parent_output_directory": (
@@ -554,9 +565,9 @@ class Harness:
                 "repair_round": repair_round,
                 "evaluation": prior_evaluation,
                 "evaluation_path": self._shared_path(workspace / "evaluation.json")
-                if previous
+                if prior_evaluation is not None
                 else None,
-                "evaluation_stale": previous is not None,
+                "evaluation_stale": prior_evaluation is not None,
                 "current_candidate": self._shared_path(output),
             },
             workspace=workspace,
@@ -659,14 +670,7 @@ class Harness:
                 record["accepted"] = False
                 record["delivery_error"] = str(error)
 
-    def _assess(
-        self,
-        job: _Worker,
-        response: dict,
-        *,
-        repair_round: int,
-        prior_findings: dict | None,
-    ) -> dict:
+    def _score_candidate(self, job: _Worker) -> dict:
         candidate = job.workspace / "output"
         try:
             candidate.mkdir(exist_ok=True)
@@ -695,46 +699,57 @@ class Harness:
         evaluation_file = job.workspace / "evaluation.json"
         evaluation_path = self._shared_path(evaluation_file)
         write_json(evaluation_file, evaluation)
+        return {
+            "evaluation": evaluation,
+            "evaluation_fingerprint": fingerprint,
+            "reported_metrics": self.task.reported_metrics(evaluation["metrics"]),
+            "evaluation_path": evaluation_path,
+        }
+
+    def _submission(self, job: _Worker, response: dict, repair_round: int) -> dict:
+        study = job.request["kind"] == "study"
+        return {
+            **{key: job.request[key] for key in (
+                "number", "attempt", "kind", "instruction", "parent", "parent_output_directory",
+            )},
+            "candidate": str(job.workspace / "output"),
+            "summary": response["summary"],
+            "repair_round": repair_round,
+            **({
+                "question": job.request["question"],
+                "conclusion": response["conclusion"],
+                "statement": response["statement"],
+                "summary_path": self._shared_path(job.workspace / "worker-response.json"),
+            } if study else self._score_candidate(job)),
+        }
+
+    def _review_result(self, result: dict, prior_findings: dict | None) -> dict:
+        candidate = Path(result["candidate"])
         review = self._review(
             "result",
             {
-                "number": job.number,
-                "attempt": job.attempt,
-                "instruction": job.instruction,
-                "parent": job.request["parent"],
-                "parent_output_directory": job.request["parent_output_directory"],
-                "summary": response["summary"],
-                "evaluation": evaluation,
-                "evaluation_path": evaluation_path,
+                **(self._role_result(result) or {}),
+                **({"evaluation": result["evaluation"]} if "evaluation" in result else {}),
                 **(
                     {"baseline_evaluation_path": self.baseline["evaluation_path"]}
                     if self.baseline is not None
                     else {}
                 ),
                 "incremental": prior_findings is not None,
-                "repair_round": repair_round,
                 "prior_findings": prior_findings,
                 "current_candidate": self._shared_path(candidate),
             },
-            job.materials,
-            experiment=job.number,
-            workspace=job.workspace,
+            self._materials(),
+            experiment=result["number"],
+            workspace=candidate.parent,
         )
         return {
-            "number": job.number,
-            "attempt": job.attempt,
-            "instruction": job.instruction,
-            "parent": job.request["parent"],
-            "parent_output_directory": job.request["parent_output_directory"],
-            "candidate": str(candidate),
-            "summary": response["summary"],
-            "evaluation": evaluation,
-            "evaluation_fingerprint": fingerprint,
-            "reported_metrics": self.task.reported_metrics(evaluation["metrics"]),
-            "evaluation_path": evaluation_path,
+            **result,
             "review": review,
-            "repair_round": repair_round,
-            "accepted": evaluation["valid"] and review["verdict"] == "approve",
+            "accepted": (
+                review["verdict"] == "approve"
+                and (result["kind"] == "study" or result["evaluation"]["valid"])
+            ),
         }
 
     def _remember(self, result: dict) -> None:
@@ -754,11 +769,8 @@ class Harness:
         )
         with self.agents.assumption(), span(self.directory, "assumption", experiment=job.number):
             for repair_round in range(max_retries + 1):
-                result = self._assess(
-                    job,
-                    self._work(job),
-                    repair_round=repair_round,
-                    prior_findings=prior_findings,
+                result = self._review_result(
+                    self._submission(job, self._work(job), repair_round), prior_findings
                 )
                 revise = result["review"]["verdict"] == "revise"
                 if revise and repair_round == max_retries:
@@ -772,6 +784,8 @@ class Harness:
                     job.number,
                     job.instruction,
                     parent=result["parent"],
+                    kind=result["kind"],
+                    question=result.get("question"),
                     repair=prior_findings,
                     previous=result,
                     repair_round=repair_round + 1,
@@ -865,8 +879,18 @@ class Harness:
                     "number": result["number"],
                     "parent": result["parent"],
                     "parent_output_directory": result["parent_output_directory"],
-                    "score": result["evaluation"]["score"],
-                    "evaluation_path": result["evaluation_path"],
+                    "kind": result["kind"],
+                    **(
+                        {
+                            key: result[key]
+                            for key in ("question", "conclusion", "statement", "summary_path")
+                        }
+                        if result["kind"] == "study"
+                        else {
+                            "score": result["evaluation"]["score"],
+                            "evaluation_path": result["evaluation_path"],
+                        }
+                    ),
                     "review_path": f"/work/worker_reviewer{result['number']}/review.json",
                     "review": result["review"],
                     "implementation": result["review"].get("implementation"),
@@ -930,7 +954,7 @@ class Harness:
     def _run_rolling_experiment(self, item: dict) -> dict:
         with self.lock:
             self.running.add(item["number"])
-        job = self._prepare_worker(item["number"], item["instruction"], parent=item["parent"])
+        job = self._prepare_experiment(item)
         return self._pipeline(job, self.limits.max_worker_retries)
 
     def _rolling_research(self) -> None:
@@ -961,11 +985,14 @@ class Harness:
                     raise TimeoutError("Run time budget exhausted")
         self.agents.begin_worker_batch(1)
 
+    def _prepare_experiment(self, item: dict) -> _Worker:
+        return self._prepare_worker(
+            item["number"], item["instruction"], parent=item["parent"],
+            kind=item["kind"], question=item.get("question"),
+        )
+
     def _run_pending(self) -> None:
-        jobs = [
-            self._prepare_worker(item["number"], item["instruction"], parent=item["parent"])
-            for item in self.pending
-        ]
+        jobs = [self._prepare_experiment(item) for item in self.pending]
         if jobs:
             self._parallel(jobs)
 

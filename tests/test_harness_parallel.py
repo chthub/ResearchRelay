@@ -176,7 +176,9 @@ class OrderedEvaluator:
 def proposal(*experiments: str) -> dict:
     return {
         "stop": False,
-        "experiments": [{"instruction": label, "parent": 0} for label in experiments],
+        "experiments": [
+            {"instruction": label, "kind": "candidate", "parent": 0} for label in experiments
+        ],
     }
 
 
@@ -509,8 +511,8 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
         [], [2], [1], [3, 4], [5, 6]
     ]
     assert requests[1]["running_experiments"] == [
-        {"number": 1, "instruction": "A", "parent": 0},
-        {"number": 3, "instruction": "C", "parent": 0},
+        {"number": 1, "instruction": "A", "kind": "candidate", "parent": 0},
+        {"number": 3, "instruction": "C", "kind": "candidate", "parent": 0},
     ]
     assert requests[1]["queued_experiments"] == []
     assert {e["number"] for e in requests[2]["queued_experiments"]} >= {6}

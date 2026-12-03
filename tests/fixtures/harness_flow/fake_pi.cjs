@@ -83,6 +83,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   const asks = request.task.instructions.includes('Ask the planner');
   const parallel = request.task.instructions.includes('parallel batch');
   const extension = request.task.instructions.includes('Extend previous worker');
+  const studyFirst = request.task.instructions.includes('Study first');
   const toy = request.task.name === 'toy_curve_fit';  // examples/toy end-to-end test
   let response;
   if (role === 'planner' && request.fake_planner_unanswered && request.completed_experiments?.length) {
@@ -100,16 +101,29 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     response = request.fake_planner_response;
   } else if (role === 'planner') {
     const done = [...new Map(requests.flatMap(r => r.completed_experiments || []).map(r => [r.number, r])).values()];
-    if (done.length && (!extension || done.length >= 2)) {
-      response = {stop: true, experiments: [], selection: done.find(x => x.accepted)?.number ?? 0};
+    if (studyFirst && !done.length) {
+      response = {stop: false, experiments: [{kind: 'study', parent: 0,
+        instruction: 'Check the sign of the public sum.',
+        question: 'Is the sum negative? Save the sum as evidence.'}]};
+    } else if (studyFirst && done.length === 1) {
+      response = {stop: false, experiments: [{kind: 'candidate', parent: 1,
+        instruction: 'Use the study evidence to compute the answer.'}]};
+    } else if (done.length && (!extension || done.length >= 2)) {
+      response = {stop: true, experiments: [], selection: done.find(x => x.kind !== 'study' && x.accepted)?.number ?? 0};
     } else if (extension && done.length) {
-      response = {stop: false, experiments: [{parent: 1, instruction:
+      response = {stop: false, experiments: [{kind: 'candidate', parent: 1, instruction:
         'Read /work/worker_reviewer1/output/answer.txt and extend that implementation.'}]};
     } else response = {stop: false, experiments: parallel ? [
-      {parent: 0, instruction: 'Compute the sum independently as experiment A.'},
-      {parent: 0, instruction: 'Compute the sum independently as experiment B.'}
-    ] : [{parent: 0, instruction: toy ? 'Fit a sinusoidal curve with a linear trend.'
+      {kind: 'candidate', parent: 0, instruction: 'Compute the sum independently as experiment A.'},
+      {kind: 'candidate', parent: 0, instruction: 'Compute the sum independently as experiment B.'}
+    ] : [{kind: 'candidate', parent: 0, instruction: toy ? 'Fit a sinusoidal curve with a linear trend.'
       : 'Implement the public sum task.'}]};
+  } else if (role === 'worker' && request.kind === 'study') {
+    const values = fs.readFileSync(request.task.inputs.numbers, 'utf8').trim().split(/\s+/).map(Number);
+    const sum = values.reduce((a,b) => a + b, 0);
+    fs.writeFileSync(path.join(request.output_directory, 'sum.txt'), sum + '\n');
+    response = {conclusion: 'refuted', statement: 'The sum is positive.',
+      summary: 'Summed the public numbers. Evidence: output/sum.txt.'};
   } else if (role === 'worker') {
     if (asks) {
       entry('research_model_call', {phase: 'end', call_id, outcome: 'success'});
@@ -164,6 +178,11 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
       fs.writeFileSync(path.join(request.output_directory, 'answer.txt'), String(values.reduce((a,b) => a+b, 0) + offset) + '\n');
     }
     response = {summary: request.repair ? 'Fixed off-by-one implementation.' : 'Implemented the sum task.'};
+  } else if (role === 'experiment_reviewer' && request.kind === 'study') {
+    const sum = Number(fs.readFileSync(request.current_candidate + '/sum.txt', 'utf8'));
+    if (request.evaluation || !(sum > 0) || request.conclusion !== 'refuted')
+      throw Error('Study lacks evidence or was scored');
+    response = {verdict: 'approve', feedback: 'The saved sum is positive.', implementation: 'as_planned'};
   } else if (role === 'experiment_reviewer') {
     if (request.task.instructions.includes('Request one delivery repair')) {
       const stage = {source_readable: fs.existsSync(request.current_candidate + '/solve.py'),

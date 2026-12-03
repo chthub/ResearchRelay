@@ -697,6 +697,8 @@ def _segment(run_dir: Path, out_dir: Path, private_paths: list[str]) -> dict:
         experiments.append(
             {
                 "number": c["number"],
+                "kind": c.get("kind", "candidate"),
+                **{key: c[key] for key in ("question", "conclusion", "statement") if key in c},
                 "score": c.get("evaluation", {}).get("score"),
                 "accepted": c.get("accepted"),
                 "pending": c.get("pending", False),
@@ -765,12 +767,13 @@ def _segment(run_dir: Path, out_dir: Path, private_paths: list[str]) -> dict:
         f"{totals['unfinished_requests']} unfinished). Tools: {totals['tool_calls']}; "
         f"Errors: {totals['tool_errors']}. Expected non-zero: {totals['expected_nonzero']}.",
         "",
-        "| Experiment | Score | Accepted | Repairs | Generate s | Score s |",
-        "|---|---:|---|---:|---:|---:|",
+        "| Experiment | Kind | Score | Accepted | Repairs | Generate s | Score s |",
+        "|---|---|---:|---|---:|---:|---:|",
     ]
     for e in experiments:
         lines.append(
-            f"| {e['number']} | {e['score']} | {e['accepted']} | {e['repair_rounds']} | "
+            f"| {e['number']} | {e['kind']} | {e['score']} | {e['accepted']} | "
+            f"{e['repair_rounds']} | "
             + " | ".join(
                 "unknown" if v is None else f"{v:.3f}" for v in e["evaluation_seconds"].values()
             )

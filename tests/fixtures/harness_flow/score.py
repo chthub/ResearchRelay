@@ -20,7 +20,10 @@ Path(sys.argv[2]).write_text(
             "valid": True,
             "score": -abs(actual - expected),
             "passed": actual == expected,
-            "metrics": {"absolute_error": abs(actual - expected)},
+            "metrics": {
+                "absolute_error": abs(actual - expected),
+                "exact_match": actual == expected,
+            },
             "feedback": "correct" if actual == expected else "off-by-one implementation",
         }
     )

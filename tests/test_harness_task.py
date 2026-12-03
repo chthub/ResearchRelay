@@ -37,8 +37,12 @@ def task_file(tmp_path, **changes):
 )
 def test_experiments_keep_instruction_and_parent(legacy):
     assert parse_experiments(
-        {"stop": False, "experiments": [{"instruction": "Sum", "parent": 0, **legacy}]}, remaining=1
-    ) == [{"instruction": "Sum", "parent": 0}]
+        {
+            "stop": False,
+            "experiments": [{"instruction": "Sum", "kind": "candidate", "parent": 0, **legacy}],
+        },
+        remaining=1,
+    ) == [{"instruction": "Sum", "kind": "candidate", "parent": 0}]
 
 
 def test_empty_planning_response_is_only_allowed_while_work_is_pending():
@@ -52,7 +56,10 @@ def test_empty_planning_response_is_only_allowed_while_work_is_pending():
 def test_parent_requires_zero_or_an_existing_submitted_number(parent):
     with pytest.raises(RelayError, match="parent must be an integer"):
         parse_experiments(
-            {"stop": False, "experiments": [{"instruction": "Sum", "parent": parent}]},
+            {
+                "stop": False,
+                "experiments": [{"instruction": "Sum", "kind": "candidate", "parent": parent}],
+            },
             submitted={2, 4},
         )
 
@@ -65,8 +72,8 @@ def test_parent_is_required_and_cannot_reference_another_entry_in_the_batch():
             {
                 "stop": False,
                 "experiments": [
-                    {"instruction": "First", "parent": 0},
-                    {"instruction": "Second", "parent": 1},
+                    {"instruction": "First", "kind": "candidate", "parent": 0},
+                    {"instruction": "Second", "kind": "candidate", "parent": 1},
                 ],
             }
         )
@@ -74,7 +81,7 @@ def test_parent_is_required_and_cannot_reference_another_entry_in_the_batch():
 
 @pytest.mark.parametrize("parent", [0, 2, 4])
 def test_parent_accepts_exact_submitted_numbers(parent):
-    item = {"instruction": "Sum", "parent": parent}
+    item = {"instruction": "Sum", "kind": "candidate", "parent": parent}
     assert parse_experiments({"stop": False, "experiments": [item]}, submitted={2, 4}) == [item]
 
 
@@ -87,6 +94,7 @@ def test_example_has_only_public_paths_in_agent_context():
         "inputs": {"numbers": "/inputs/data/numbers"},
         "outputs": ["answer.txt"],
         "delivery_outputs": ["answer.txt"],
+        "report_metrics": ["absolute_error", "exact_match"],
     }
     assert "expected" not in json.dumps(task.public_view())
 

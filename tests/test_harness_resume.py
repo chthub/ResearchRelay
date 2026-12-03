@@ -46,7 +46,13 @@ def source_run(tmp_path, task=None):
         "admitted": 1,
         "planner_notified": 0,
         "pending_experiments": [
-            {"number": 1, "instruction": "Sum", "parent": 0, "execution": "serial"}
+            {
+                "number": 1,
+                "instruction": "Sum",
+                "kind": "candidate",
+                "parent": 0,
+                "execution": "serial",
+            }
         ],
     }
     for name, value in (
@@ -320,7 +326,13 @@ def test_incomplete_initial_worker_restarts_empty_without_changing_source_or_sav
     state = json.loads((source / "result.json").read_text())
     state["admitted"] = 2
     state["pending_experiments"].append(
-        {"number": 2, "instruction": "Reuse saved worker", "parent": 0, "execution": "serial"}
+        {
+            "number": 2,
+            "instruction": "Reuse saved worker",
+            "kind": "candidate",
+            "parent": 0,
+            "execution": "serial",
+        }
     )
     (source / "result.json").write_text(json.dumps(state))
     original = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
@@ -580,7 +592,13 @@ def test_cli_resume_unanswered_planner_replays_completed_notifications(tmp_path,
                 request["fake_planner_response"] = (
                     {
                         "stop": False,
-                        "experiments": [{"instruction": "Compute the public sum.", "parent": 0}],
+                        "experiments": [
+                            {
+                                "instruction": "Compute the public sum.",
+                                "kind": "candidate",
+                                "parent": 0,
+                            }
+                        ],
                     }
                     if len(request["history"]) == 2
                     else {"stop": True, "experiments": [], "selection": 3}

@@ -13,8 +13,9 @@ source or saved evidence and how it was checked for each conclusion. Compare the
 exact-parent increment with the fixed-comparator gain; a cumulative gain alone does
 not establish an added component's contribution.
 
-A low score alone is not an implementation defect. Valid negative results may be
-approved. Scientific redesign belongs in a later planner assignment.
+A low score alone is not an implementation defect. For a study, check whether the
+saved evidence supports the stated conclusion. An honestly reported negative or
+inconclusive result is valid. Scientific redesign belongs in a later planner assignment.
 
 After a repair, check the earlier findings against the changed source and new evidence. Check affected parts and keep earlier conclusions for unchanged work;
 report unresolved or new defects.

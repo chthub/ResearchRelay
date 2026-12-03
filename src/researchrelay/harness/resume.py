@@ -215,8 +215,9 @@ def load_resume(
         try:
             response.lstat()
             value = read_response(response)
-            validate_worker_response(value)
-            check_outputs(pair / "output", task.outputs)
+            validate_worker_response(value, kind=item["kind"])
+            if item["kind"] == "candidate":
+                check_outputs(pair / "output", task.outputs)
         except FileNotFoundError:
             if not pair.is_dir():
                 continue  # The worker is still queued.

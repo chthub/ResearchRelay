@@ -95,6 +95,40 @@ def test_planner_receives_results_and_active_numbers():
     )
 
 
+def test_study_messages():
+    study = {
+        "number": 5, "kind": "study", "question": "Does it work?",
+        "instruction": "Run the small check.", "conclusion": "refuted",
+        "statement": "The check failed.", "review": {"verdict": "approve", "feedback": "Agreed."},
+        "summary_path": "/work/worker_reviewer5/worker-response.json",
+        "output_directory": "/work/worker_reviewer5/output",
+    }
+    assert role_message("planner", {"completed_experiments": [study]}, {}, initial=False) == (
+        "Study 5 finished. Question: Does it work?\n"
+        "Conclusion: refuted. The check failed.\n"
+        "Review: approve. Agreed.\n"
+        "Worker summary and evidence paths: /work/worker_reviewer5/worker-response.json\n"
+        "Decide what to try next or select a candidate."
+    )
+    assert role_message("worker", study, {}, initial=True) == (
+        "Study 5.\nQuestion: Does it work?\nAssignment: Run the small check.\n"
+        "Your output directory: /work/worker_reviewer5/output\n\n"
+        "Save evidence others can read. Save any files meant for a follow-up in your output "
+        "directory. This study does not need the task's required outputs and will not be scored."
+    )
+    assert role_message("worker", {**study, "repair": {"feedback": "Add the control."}},
+                        study, initial=False) == (
+        "Study 5 needs a revision.\nReview findings: Add the control.\n"
+        "Address the findings and update your conclusion if the evidence warrants it."
+    )
+    assert role_message("experiment_reviewer", study, {}, initial=True) == (
+        "Study 5 is ready for review.\nQuestion: Does it work?\n"
+        "Assignment: Run the small check.\nConclusion: refuted. The check failed.\n"
+        "Worker summary and evidence paths: /work/worker_reviewer5/worker-response.json\n\n"
+        "Check whether the saved evidence supports the stated conclusion."
+    )
+
+
 def test_planner_question():
     message = role_message(
         "planner",
