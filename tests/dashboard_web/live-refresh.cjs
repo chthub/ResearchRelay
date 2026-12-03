@@ -24,7 +24,8 @@ async function page() {
     document: {querySelector: sel => ({"#app": root, "#drawer": {}})[sel],
       documentElement: {removeAttribute() {}}, addEventListener() {}},
     location: {hash: ""}, URLSearchParams, CSS: {escape: String},
-    T: {tabs: {sessions: "Sessions"}, roles: {}, gpu_state: {}, events: {worker_start: "Worker started"}},
+    T: {tabs: {sessions: "Sessions"}, roles: {}, gpu_state: {}, events: {worker_start: "Worker started"},
+      host: {request: ["Host request", "Request"]}},
     LIVE_STATES: new Set(), addEventListener() {}, setInterval() {},
     ResizeObserver: class {}, morph() {}, RunsView() {},
     request: url => url === "/api/runs" ? Promise.resolve([]) : new Promise((resolve, reject) => {
@@ -161,4 +162,25 @@ test("a failed instance-list refresh leaves the previous tab data available", as
   pending.shift().reject(new Error("instances unavailable"));
   await update;
   assert.equal(run("A.tabData.instances?.[0].id"), "worker");
+});
+
+test("the outline lists host messages and calls, codemode's own calls, and the respond verdict", async () => {
+  const {run} = await page();
+  run(`T.host = {request: ["Host request", "Request"], question: ["Question from a worker", "Question"], reminder: ["Host reminder", "Reminder"]};
+    var ol = {items: [], calls: new Map()};
+    outlineAdd(ol, [{k: "user", i: 1, src: "question", hint: "Which seed?"},
+      {k: "assistant", blocks: [{t: "call", id: "a", name: "codemode", hint: "await tools.bash"}]},
+      {k: "result", call: "a", err: false, calls: [{name: "bash", hint: "ls", err: true}]},
+      {k: "assistant", blocks: [{t: "call", id: "b", name: "respond", hint: "answer"}]},
+      {k: "result", call: "b", err: true},
+      {k: "user", i: 5, src: "reminder", hint: "Your turn ended"},
+      {k: "assistant", blocks: [{t: "call", id: "c", name: "respond", hint: "answer"}]},
+      {k: "result", call: "c", err: false}]);`);
+  const out = run("String(OutlineHtml(ol))");
+  const lines = out.match(/<button class="[^"]*"/g).map(s => s.slice(15, -1).replace(/\s+/g, " ").trim());
+  assert.deepEqual(lines, ["ol host question", "ol", "ol sub tk-shell err", "ol respond err", "ol host reminder", "ol respond acc"]);
+  assert.match(out, /data-go="1"[^>]*><span class="nm">codemode/);
+  assert.equal(run(`ol.items[0].sel`), '[data-i="1"]');
+  const verdict = run(`String(resultHtml({name: "respond", err: true, text: "Missing field"}, false))`);
+  assert.match(verdict, /Rejected<\/span>Missing field/);
 });

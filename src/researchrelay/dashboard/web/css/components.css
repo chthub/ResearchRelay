@@ -193,17 +193,42 @@ details > summary { cursor: pointer; font-size: var(--fs-13); color: var(--ink-2
 .vhead .seg { margin-left: auto; display: flex; gap: var(--sp-1); }
 .vtools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-12); color: var(--ink-3); margin-bottom: var(--sp-2); }
 .vtools label { display: inline-flex; gap: var(--sp-1); align-items: center; cursor: pointer; }
-.log { border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); padding: var(--sp-3) var(--sp-4); flex: 1 1 0; min-height: max(360px, calc(100dvh - 300px)); overflow-y: auto; font-size: var(--fs-13); line-height: 1.6; overflow-wrap: anywhere; }
+/* The log and its outline share one row; the outline's own size does not count (contain: size), so a long outline scrolls instead of stretching the row. */
+.logwrap { flex: 1 1 0; min-height: max(360px, calc(100dvh - 300px)); display: grid; grid-template-columns: minmax(0, 1fr) 240px; grid-template-rows: minmax(0, 1fr); gap: var(--sp-3); }
+.logwrap.no-outline { grid-template-columns: minmax(0, 1fr); }
+.logwrap.no-outline .outline { display: none; }
+.log { position: relative; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); padding: var(--sp-3) var(--sp-4); overflow-y: auto; font-size: var(--fs-13); line-height: 1.6; overflow-wrap: anywhere; }
 .log .ts { color: var(--ink-3); font-size: var(--fs-12); margin-right: var(--sp-2); font-variant-numeric: tabular-nums; }
 .log .meta { color: var(--ink-3); font-size: var(--fs-12); margin: 2px 0; }
 .log .user { margin: var(--sp-3) 0; padding: var(--sp-2) var(--sp-3); background: var(--run-bg); border-radius: var(--r-s); white-space: pre-wrap; }
+/* A host request or a worker's question opens a turn: more space above and a rule in the run colour. The reminder belongs to the turn it follows. */
+.log .user.request, .log .user.question { margin-top: var(--sp-6); border-top: 2px solid var(--run); border-radius: 0 0 var(--r-s) var(--r-s); }
+.log .user.request:first-child, .log .user.question:first-child { margin-top: 0; }
+.log .user.request > .hd, .log .user.question > .hd { color: var(--run); }
+.log .user.reminder { background: var(--warn-bg); }
+.log .user.reminder > .hd { color: var(--warn); }
 .log .hd { display: block; font-size: var(--fs-12); font-weight: 600; color: var(--ink-2); margin-bottom: 2px; }
 .log .think { color: var(--ink-3); white-space: pre-wrap; margin: var(--sp-1) 0; padding-left: var(--sp-3); border-left: 2px solid var(--line-strong); }
 .log .say { white-space: pre-wrap; margin: var(--sp-2) 0; }
 .log .call { margin: var(--sp-2) 0; border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; }
 /* Tool family colour: a left accent on the header plus the tool name in the same colour; unknown tools keep the neutral header. */
 .log .call > .h { padding: var(--sp-1) var(--sp-3) var(--sp-1) calc(var(--sp-3) - 3px); border-left: 3px solid var(--tool, transparent); color: var(--tool, var(--ink)); background: var(--sunken); font: 600 var(--fs-12) var(--font-mono); }
-.log .tk-shell { --tool: var(--tool-shell); } .log .tk-read { --tool: var(--tool-read); } .log .tk-change { --tool: var(--tool-change); } .log .tk-gpu { --tool: var(--tool-gpu); } .log .tk-ask { --tool: var(--tool-ask); }
+.tk-shell { --tool: var(--tool-shell); } .tk-read { --tool: var(--tool-read); } .tk-change { --tool: var(--tool-change); } .tk-gpu { --tool: var(--tool-gpu); } .tk-ask { --tool: var(--tool-ask); }
+/* respond is what the role hands in: a full frame in the strong line colour, fields as text, and the host's verdict as the footer.
+   The left edge takes the verdict colour once the host has answered. */
+.log .call.respond { border-color: var(--line-strong); border-left: 3px solid var(--line-strong); }
+.log .call.respond:has(> .verdict.acc) { border-left-color: var(--ok); }
+.log .call.respond:has(> .verdict.rej) { border-left-color: var(--bad); }
+.log .call.respond > .h { border-left: 0; padding-left: var(--sp-3); color: var(--ink); background: var(--surface); border-bottom: 1px solid var(--line); }
+.log .call.respond > .h .sub { margin-left: var(--sp-2); font: 400 var(--fs-12) var(--font-ui); color: var(--ink-3); }
+.log .resp { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-1) var(--sp-3); margin: 0; padding: var(--sp-2) var(--sp-3); }
+.log .resp dt { font-size: var(--fs-12); font-weight: 600; color: var(--ink-3); }
+.log .resp dd { margin: 0; white-space: pre-wrap; color: var(--ink); }
+.log .resp dd.js { font: var(--fs-12)/1.6 var(--font-mono); color: var(--ink-2); }
+.log .res.verdict { display: flex; gap: var(--sp-2); border-top: 1px solid var(--line); }
+.log .res.verdict .lb { flex: none; font: 600 var(--fs-12)/1.6 var(--font-ui); }
+.log .res.verdict.acc { color: var(--ok); background: var(--ok-bg); }
+.log .res.verdict.rej { color: var(--bad); background: var(--bad-bg); }
 .log .args, .log .res { padding: var(--sp-2) var(--sp-3); white-space: pre-wrap; font: var(--fs-12)/1.6 var(--font-mono); color: var(--ink-2); }
 .log .res { border-top: 1px dashed var(--line); }
 .log .res.err { color: var(--bad); background: var(--bad-bg); }
@@ -230,13 +255,31 @@ details > summary { cursor: pointer; font-size: var(--fs-13); color: var(--ink-2
 .log .more { color: var(--accent); cursor: pointer; display: inline-block; font-size: var(--fs-12); }
 .log .sys { color: var(--accent); cursor: pointer; font-size: var(--fs-12); margin: var(--sp-1) 0; }
 .hide-think .think, .hide-meta .meta { display: none; }
+/* Outline: one line per host message and tool call, grouped by the host message that opens each turn; the line in view is marked. */
+.outline { position: relative; contain: size; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); padding: var(--sp-1) 0; font-size: var(--fs-12); line-height: 1.5; }
+.ol { display: flex; gap: var(--sp-2); width: 100%; padding: 1px var(--sp-2) 1px var(--sp-4); text-align: left; white-space: nowrap; border-left: 2px solid transparent; }
+.ol:hover { background: var(--sunken); }
+.ol.here { background: var(--run-bg); border-left-color: var(--run); }
+.ol .nm { flex: none; font-family: var(--font-mono); color: var(--tool, var(--ink-2)); }
+.ol .hn { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); }
+.ol.sub { padding-left: calc(var(--sp-4) + var(--sp-3)); }
+.ol.host { margin-top: var(--sp-2); padding-left: var(--sp-2); }
+.ol.host:first-child { margin-top: 0; }
+.ol.host .nm { font: 600 var(--fs-12)/1.5 var(--font-ui); color: var(--run); }
+.ol.host .hn { color: var(--ink-2); }
+.ol.reminder { margin-top: 0; padding-left: var(--sp-4); }
+.ol.reminder .nm { color: var(--warn); }
+.ol.respond .nm { font-weight: 600; color: var(--ink); }
+.ol.respond.acc .nm { color: var(--ok); }
+.ol.err .nm, .ol.err .hn { color: var(--bad); }
+.ol.err::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; margin-left: -10px; margin-right: -4px; border-radius: 50%; background: var(--bad); }
 .sec { border-top: 1px solid var(--line); padding: var(--sp-2) 0; }
 .sec > summary { display: flex; gap: var(--sp-2); align-items: baseline; }
 .sec .nm { font: 600 var(--fs-13) var(--font-mono); white-space: nowrap; }
 .sec .ds { color: var(--ink-3); font-size: var(--fs-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .sec .ln { color: var(--ink-3); font-size: var(--fs-12); white-space: nowrap; }
 .sec pre { margin-top: var(--sp-2); }
-@media (max-width: 960px) { .sess { grid-template-columns: minmax(0, 1fr); } .inst-list { position: static; max-height: 200px; } .log { flex: none; height: 60dvh; min-height: 0; } }
+@media (max-width: 960px) { .sess { grid-template-columns: minmax(0, 1fr); } .inst-list { position: static; max-height: 200px; } .logwrap { flex: none; height: 60dvh; min-height: 0; grid-template-columns: minmax(0, 1fr); } .outline { display: none; } }
 
 /* Config: path tree */
 .tree { font: var(--fs-12)/1.8 var(--font-mono); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-s); padding: var(--sp-2) var(--sp-3); background: var(--surface); }
