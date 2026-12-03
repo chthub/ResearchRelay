@@ -2,13 +2,16 @@
 const T = {
   product: "ResearchRelay dashboard",
   all_runs: "All runs",
-  tabs: {overview: "Overview", experiments: "Experiments", timeline: "Timeline", sessions: "Sessions", usage: "Usage", events: "Events", config: "Config"},
+  tabs: {overview: "Overview", experiments: "Experiments", graph: "Graph", timeline: "Timeline", sessions: "Sessions", usage: "Usage", events: "Events", config: "Config"},
   health: {
     queued: ["Queued", "idle", "done"], running: ["Running", "run", "live"], stalled: ["Possibly stalled", "warn", "alert"],
     abandoned: ["Ended abnormally", "idle", "stop"], completed: ["Finished", "ok", "done"], goal_missed: ["Finished · goal not met", "warn", "done"],
     interrupted: ["Interrupted", "bad", "stop"], failed: ["Failed", "bad", "stop"],
   },
   kind: {candidate: "Candidate", study: "Study"},
+  conclusion: {supported: "supported", refuted: "refuted", inconclusive: "inconclusive"},
+  control: {better: "better", indistinguishable: "no clear difference", worse: "worse"},
+  relation: {study_to_candidate: "Study turned into a candidate", transfer: "Idea moved to another family", starts_from: "Reuses code or settings", finding: "Result informed the next experiments", member: "Member of a blend", recipe: "Same blending rule"},
   review_status: {scored: "Scored", under_review: "Under review", accepted: "Accepted", not_accepted: "Not accepted"},
   stage: {worker: "Implementing", eval: "Evaluating", review: "Reviewing", design: "Design review"},
   stage_code: {waiting: "Waiting", waiting_repair: "Waiting for repair", repairing: "Repairing", modifying: "Revising", accepted: "Done", rejected: "Rejected", design_rejected: "Design returned", stopped: "Unfinished"},

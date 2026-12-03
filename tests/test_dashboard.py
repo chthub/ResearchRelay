@@ -1411,3 +1411,141 @@ def test_session_entries_name_host_messages_and_hide_bridge_bookkeeping():
         "calls": [{"name": "read", "args": '{"path":"a.py","limit":5', "status": "error"}]
     }
     assert visible(nested)["calls"] == [{"name": "read", "hint": "a.py", "err": True}]
+
+
+GRAPH = {
+    "version": 1,
+    "baseline_score": -16.5,
+    "selected": 2,
+    "best": 3,
+    "note": "Blends cannot be delivered.",
+    "experiments": [
+        {
+            "number": 1,
+            "parent": 0,
+            "kind": "study",
+            "status": "accepted",
+            "conclusion": "supported",
+            "family": "kernels",
+            "method": "Update the metric once",
+            "versus": "control keeps the metric",
+        },
+        {
+            "number": 2,
+            "parent": 1,
+            "kind": "candidate",
+            "status": "accepted",
+            "score": -14.8,
+            "control": "better",
+            "control_gain": 0.06,
+            "family": "kernels",
+            "method": "Full data",
+        },
+        {"number": 3, "parent": 2, "kind": "candidate", "score": -14.7, "family": "blends"},
+    ],
+    "relations": [
+        {"from": 1, "to": [2], "type": "study_to_candidate", "note": "rerun on all data"}
+    ],
+}
+
+
+def write_graph(run_path: Path, content) -> None:
+    folder = run_path.parent / f"{run_path.name}-closeout"
+    folder.mkdir()
+    text = content if isinstance(content, str) else json.dumps(content)
+    (folder / "experiment-graph.json").write_text(text)
+
+
+def graph_of(tmp_path, name):
+    from researchrelay.dashboard.model.graph import graph_view
+
+    return graph_view(Registry([tmp_path], []).get(name))
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_graph_file_in_the_closeout_directory_is_read(tmp_path, wrapped):
+    path = write_run(tmp_path, "done", status="completed", wrapped=wrapped)
+    write_graph(path.parent if wrapped else path, GRAPH)
+    view = graph_of(tmp_path, "done")
+    assert view["ended"] and view["error"] is None and view["warnings"] == []
+    graph = view["graph"]
+    assert (graph["selected"], graph["best"], graph["baseline_score"]) == (2, 3, -16.5)
+    assert [e["parent"] for e in graph["experiments"]] == [0, 1, 2]
+    assert graph["experiments"][1]["control"] == "better"
+    assert graph["experiments"][2]["status"] is None and graph["experiments"][2]["method"] is None
+    assert graph["relations"] == [
+        {"from": 1, "to": [2], "type": "study_to_candidate", "note": "rerun on all data"}
+    ]
+    assert not (path / "experiment-graph.json").exists()
+
+
+def test_graph_absent_while_running_and_after_the_run(tmp_path):
+    write_run(tmp_path, "live", status="running")
+    write_run(tmp_path, "done", status="completed")
+    assert graph_of(tmp_path, "live") == {
+        "ended": False,
+        "graph": None,
+        "error": None,
+        "warnings": [],
+    }
+    assert graph_of(tmp_path, "done") == {
+        "ended": True,
+        "graph": None,
+        "error": None,
+        "warnings": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("{not json", "is not valid JSON"),
+        ({"experiments": "none"}, "needs an experiments list"),
+        ({"experiments": [{"number": 1, "parent": 4, "kind": "candidate"}]}, "parent 4 is not in"),
+        ({"experiments": [{"number": 1, "parent": 0, "kind": "trial"}]}, "kind candidate or study"),
+        (
+            {
+                "experiments": [
+                    {"number": 1, "parent": 2, "kind": "study"},
+                    {"number": 2, "parent": 1, "kind": "study"},
+                ]
+            },
+            "loops",
+        ),
+    ],
+)
+def test_malformed_graph_file_gives_one_line(tmp_path, content, message):
+    path = write_run(tmp_path, "done", status="completed")
+    write_graph(path, content)
+    view = graph_of(tmp_path, "done")
+    assert view["graph"] is None and message in view["error"] and "\n" not in view["error"]
+
+
+def test_sparse_graph_file_renders_and_bad_optional_fields_become_warnings(tmp_path):
+    path = write_run(tmp_path, "done", status="completed")
+    write_graph(
+        path,
+        {
+            "experiments": [
+                {"number": 1, "parent": 0, "kind": "candidate", "status": "great", "score": "high"},
+                {"number": 2, "parent": 1, "kind": "study"},
+            ],
+            "relations": [{"from": 1, "to": [9], "type": "transfer"}],
+            "selected": 7,
+        },
+    )
+    view = graph_of(tmp_path, "done")
+    first = view["graph"]["experiments"][0]
+    assert first["status"] is None and first["score"] is None
+    assert view["graph"]["relations"] == [] and view["graph"]["selected"] is None
+    assert len(view["warnings"]) == 4
+
+
+def test_graph_route_and_snapshot(server, tmp_path):
+    base, runs = server
+    write_graph(runs / "done-1", GRAPH)
+    status, etag, body = fetch(f"{base}/api/run/graph?run=done-1")
+    assert status == 200 and etag is None
+    assert json.loads(body)["graph"]["selected"] == 2
+    page_path = write_snapshot(tmp_path / "snap", Registry([runs], []).scan(), Profiles())
+    assert '"relations"' in page_path.read_text()

@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .model import run as views
 from .model.facts import role_directory
+from .model.graph import graph_view
 from .page import render_page
 from .registry import duplicate_run_name
 
@@ -125,6 +126,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/run/experiment":
             self._json(views.experiment_detail(run, self.profiles, int(query.get("n", ""))))
+            return
+        if path == "/api/run/graph":
+            # The file is written at closeout, after the run's own files stop changing: no ETag.
+            self._json(graph_view(run))
             return
         if path == "/api/run/usage":
             self._json(views.usage_view(run))

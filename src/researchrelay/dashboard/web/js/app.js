@@ -1,6 +1,6 @@
 const root = document.querySelector("#app"), drawer = document.querySelector("#drawer");
 const A = {route: {}, cards: [], summary: null, error: null, tabData: null, loadedFor: null, filter: "all", usageScope: "including_sources",
-  ev: {before: null, showModel: false, open: new Set(), details: new Map()}, cfg: {picks: {}, paths: null},
+  ev: {before: null, showModel: false, open: new Set(), details: new Map()}, cfg: {picks: {}, paths: null}, gr: {sel: null},
   se: {inst: null, pane: "log", think: true, meta: true, outs: false, follow: true, outline: true, file: null, next: 0, list: [], docFor: null, ol: {items: [], calls: new Map()}}};
 document.title = T.product;
 
@@ -39,6 +39,7 @@ function tabMarkup(s) {
   if (!d) return html`<div class="empty">Loading…</div>`;
   if (d.error) return Empty("Could not load", d.error);
   if (tab === "timeline") return TimelineView(d);
+  if (tab === "graph") return GraphView(d, A.gr);
   if (tab === "usage") return UsageView(d, A.usageScope);
   if (tab === "events") return EventsView(d, A.ev);
   if (tab === "config") return ConfigView(d, A.cfg);
@@ -63,6 +64,7 @@ function draw() {
   const view = root.querySelector("#view");
   morph(view, tabMarkup(s));
   drawScorePanel();
+  if (A.route.tab === "graph") drawGraph(A.tabData, A.gr.sel);
 }
 let tabRequest = 0, pathsRequest = 0;
 async function loadPaths() {
@@ -82,6 +84,7 @@ async function loadTab(force) {
     if (tab === "timeline" || tab === "overview") data = await api(query("/api/run/timeline", q));
     else if (tab === "usage") { if (force || !A.tabData || !s?.ended) data = await api(query("/api/run/usage", q)); }
     else if (tab === "config") data = await api(query("/api/run/config", q));
+    else if (tab === "graph") data = await api(query("/api/run/graph", q));
     else if (tab === "events") {
       const p = {...q, hide: A.ev.showModel ? "" : "model_request,phase_snapshot"};
       if (A.ev.before) p.before = A.ev.before;
@@ -195,7 +198,7 @@ async function refresh(force) {
 async function route() {
   const before = A.route;
   A.route = parseRoute();
-  if (before.run !== A.route.run || before.segment !== A.route.segment) { A.summary = null; A.tabData = null; A.se.inst = null; A.ev = {before: null, showModel: false, open: new Set(), details: new Map()}; A.cfg = {picks: {}, paths: null}; }
+  if (before.run !== A.route.run || before.segment !== A.route.segment) { A.summary = null; A.tabData = null; A.se.inst = null; A.ev = {before: null, showModel: false, open: new Set(), details: new Map()}; A.cfg = {picks: {}, paths: null}; A.gr = {sel: null}; }
   if (before.tab !== A.route.tab) { A.tabData = null; window.scrollTo(0, 0); }
   if (A.route.inst) { A.se.inst = A.route.inst; A.se.pane = "log"; A.se.docFor = null; }
   draw();
@@ -220,6 +223,14 @@ document.addEventListener("click", async e => {
   if (row && !t.closest("a")) { location.hash = `#/run/${encodeURIComponent(row.dataset.run)}`; return; }
   const exp = t.closest("[data-exp]");
   if (exp) { go(A.route.tab, `?n=${exp.dataset.exp}`); return; }
+  const node = t.closest("[data-gsel]");
+  if (node) {
+    const n = Number(node.dataset.gsel), inGraph = !!node.closest("#egScroll");
+    A.gr.sel = inGraph && A.gr.sel === n ? null : n;
+    draw();
+    if (!inGraph) scrollGraphTo(n);
+    return;
+  }
   const filter = t.closest("[data-filter]");
   if (filter) { A.filter = filter.dataset.filter; draw(); return; }
   const scope = t.closest("[data-scope]");

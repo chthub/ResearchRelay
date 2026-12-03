@@ -442,7 +442,8 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
 ## Dashboard
 
 `python -m researchrelay.dashboard` serves a read-only page on `127.0.0.1` for live and
-finished runs: score and timeline per experiment, sessions, model usage and cost, events and
+finished runs: score and timeline per experiment, the experiment graph written at closeout,
+sessions, model usage and cost, events and
 the effective mounts of every role (`src/researchrelay/dashboard/`). The prompt view shows the
 sections stored in each role instance's session. The harness-bridge extension replaces Pi's preamble
 before sending the prompt. The session view labels each host message as a request, a worker
@@ -464,6 +465,50 @@ shared with other users on a multi-user host. Use an SSH tunnel for remote acces
 `--snapshot DIR` writes a single self-contained HTML
 file and shortens many host paths by default. Explicit run paths select only their continuation
 groups, and every requested path must match. Review the file for sensitive content before sharing.
+
+### Experiment graph file
+
+The Graph view draws how the experiments of a finished run build on each other. The dashboard does
+not derive it from run data; whoever audits the run (closeout) writes it to
+`<dir>/<name>-closeout/experiment-graph.json` beside the run directory `<dir>/<name>`, which is
+never written to (`dashboard/model/graph.py`, layout in `web/js/ui/lineage.js`). Without the file
+the view says so: the run is still in progress, or no graph has been written. A file that cannot be
+drawn shows a one-line error; optional fields that are malformed are dropped and listed as warnings.
+
+Columns are method families in order of first use, rows follow experiment numbers, solid lines join a
+parent to its children, dashed lines show the other relations, and the selected experiment's parent
+chain is drawn thicker. A table of all experiments follows the graph. Text fields are shown as written.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `version` | no | `1` |
+| `baseline_score`, `selected`, `best` | no | baseline score; delivered experiment; best-scoring experiment |
+| `note` | no | one paragraph shown under the summary, e.g. why the best score was not delivered |
+| `experiments[].number`, `.parent`, `.kind` | yes | positive integer; parent number, `0` for the baseline; `candidate` or `study` |
+| `.status` | no | `scored`, `under_review`, `accepted` or `not_accepted` |
+| `.score` | no | evaluator score of a candidate, higher is better |
+| `.control`, `.control_gain` | no | paired comparison with the experiment's own control: `better`, `indistinguishable` or `worse`; gain in percentage points |
+| `.conclusion` | no | study result: `supported`, `refuted` or `inconclusive` |
+| `.family`, `.method`, `.versus` | no | method family (the column); short description of what was tried; what it was compared with or started from |
+| `relations[].from`, `.to`, `.type`, `.note` | `from`, `to`, `type` | links the parent field does not carry; `to` is a list. Types with their own style: `study_to_candidate`, `transfer` (idea moved to another family), `starts_from` (reused code or settings), `finding` (a result informed later assignments), `member` (member of a blend), `recipe` (same blending rule) |
+
+```json
+{
+  "version": 1, "baseline_score": -16.5, "selected": 3, "best": 3,
+  "experiments": [
+    {"number": 1, "parent": 0, "kind": "study", "status": "accepted", "conclusion": "supported",
+     "family": "kernel regression", "method": "Update the metric once from output gradients",
+     "versus": "control keeps the original metric"},
+    {"number": 2, "parent": 0, "kind": "candidate", "status": "scored", "score": -15.9,
+     "control": "indistinguishable", "control_gain": 0.04, "family": "kernel regression",
+     "method": "Group features only in the last stage", "versus": "control is the existing model"},
+    {"number": 3, "parent": 2, "kind": "candidate", "status": "accepted", "score": -15.7,
+     "control": "better", "control_gain": 0.28, "family": "kernel regression",
+     "method": "Study 1's metric update on the full training set", "versus": "control is experiment 2"}
+  ],
+  "relations": [{"from": 1, "to": [3], "type": "study_to_candidate", "note": "rerun on all data"}]
+}
+```
 
 ## Files of a run
 

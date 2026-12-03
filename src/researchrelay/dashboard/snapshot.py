@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .model import run as views
+from .model.graph import graph_view
 from .page import render_page
 from .server import finite
 
@@ -34,6 +35,7 @@ def write_snapshot(target: Path, runs: list, profiles, keep_paths: bool = False)
             "config": views.config_view(run, profiles),
             "paths": views.paths_view(run, {}),
             "usage": views.usage_view(run),
+            "graph": graph_view(run),
             "experiments": {
                 str(row["n"]): views.experiment_detail(run, profiles, row["n"])
                 for row in summary["experiments"]

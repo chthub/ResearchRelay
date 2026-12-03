@@ -5,7 +5,7 @@ function snapshotApi(path) {
   const url = new URL(path, "http://snapshot/"), q = url.searchParams, run = SNAP.detail[q.get("run")];
   if (url.pathname === "/api/runs") return SNAP.runs;
   if (!run) throw new Error("This run is not in the snapshot");
-  const map = {"/api/run/summary": run.summary, "/api/run/timeline": run.timeline, "/api/run/config": run.config, "/api/run/usage": run.usage, "/api/run/paths": run.paths};
+  const map = {"/api/run/summary": run.summary, "/api/run/timeline": run.timeline, "/api/run/config": run.config, "/api/run/usage": run.usage, "/api/run/paths": run.paths, "/api/run/graph": run.graph};
   if (map[url.pathname]) return map[url.pathname];
   if (url.pathname === "/api/run/experiment") return run.experiments[q.get("n")];
   throw new Error("The snapshot does not include this part; open the live page to see it.");
