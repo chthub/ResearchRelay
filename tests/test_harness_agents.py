@@ -20,7 +20,7 @@ from harness_role_helpers import feed_scripted_requests
 
 from researchrelay.common import write_json
 from researchrelay.harness import agents, pi_launch, worker_resources
-from researchrelay.harness.agents import AgentError, PiAgents
+from researchrelay.harness.agents import AgentError, PiAgents, ToolHandlers
 from researchrelay.harness.engine import run_role
 from researchrelay.harness.gpu import GPUJobs
 from researchrelay.harness.gpu_backends import JobSpec, JobStatus, LocalBackend
@@ -137,7 +137,10 @@ def request(role="worker", *, workspace, **extra):
     }
 
 
-def act(runner, workspace, role="worker", on_question=None, tools=None, resource_note="", **extra):
+def act(
+    runner, workspace, role="worker", on_question=None, tools: ToolHandlers | None = None,
+    resource_note="", **extra,
+):
     if on_question is not None:
         tools = {"ask_planner": lambda _, args: {"answer": on_question(args["question"])}}
     return run_role(
@@ -196,7 +199,7 @@ def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs distinct worker and GPU masks")
-def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch, tmp_path):
+def test_worker_gpu_completion_wakes_and_submission_cancels_jobs(setup, monkeypatch, tmp_path):
     public = tmp_path / "public.txt"
     public.write_text("public data")
 
@@ -254,6 +257,7 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch,
                 inputs={"public": public}, materials={}, workspace=workspace,
                 deadline=time.monotonic() + 15, experiment=1, tools=gpu.tools(1),
                 resource_note=gpu.resource_message(),
+                background_work=lambda: gpu.has_active(1),
             )
             assert response["gpu_output"] == "42\n"
             gpu.cancel_experiment(1, "worker submitted result")
@@ -261,7 +265,7 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch,
             gpu.close()
     finally:
         os.sched_setaffinity(0, original_affinity)
-    prompt = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[0])["message"]
+    prompt, = (row["message"] for row in prompt_rows(workspace))
     assert "CPUs assigned to this experiment: 1." in prompt
     assert "Local GPU jobs are also limited to 2 CPUs per job." in prompt
     assert runner.model_calls == 1
@@ -269,6 +273,28 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch,
     assert sorted(record["state"] for record in records) == ["cancelled", "succeeded"]
     assert all(record["cpus"] == 2 for record in records)
     assert len(backend.cancelled) <= 1  # The second job might still be in the host queue.
+
+
+@pytest.mark.parametrize("end_after_notice", [False, True])
+def test_worker_waits_for_async_bash_before_reminding(setup, tmp_path, end_after_notice):
+    make, _ = setup
+    runner = make()
+    workspace = tmp_path / "shared/work"
+    reply = act(runner, workspace, fake="background_bash", end_after_notice=end_after_notice)
+    assert reply["summary"] == "done"
+    assert len(prompt_rows(workspace)) == 1 + end_after_notice
+    log = runner.root / "work-worker/logs/trajectory.jsonl"
+    trail = [json.loads(line) for line in log.read_text().splitlines()]
+    idle = next(i for i, event in enumerate(trail) if event["type"] == "agent_settled")
+    notice = next(
+        i for i, event in enumerate(trail)
+        if event.get("message", {}).get("customType") == "async_bash_result"
+    )
+    assert idle < notice
+    assert not any(
+        event["type"] == "response" and event.get("command") == "prompt"
+        for event in trail[idle + 1:notice]
+    )
 
 
 def test_prompt_response_and_readonly_mounts(setup, tmp_path):
@@ -1673,6 +1699,13 @@ def test_harness_extension_preentry_budget_with_fake_delegate(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
     assert report == {"provider_attempts": 3, "failed_attempts": 1, "real_models": 0}
+
+
+def test_gpu_completion_extension_rearms_and_sends_one_notice():
+    result = subprocess.run(
+        ["node", str(FIXTURES / "gpu_notices.mjs")], capture_output=True, text=True, timeout=15
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_native_pi_prompt_projection_without_model(tmp_path):

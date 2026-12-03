@@ -92,6 +92,14 @@ assumption, and evaluations run on their worker's CPUs. Planning uses one CPU an
 not occupy a worker slot. Copy-only delivery checks the deadline between file chunks;
 an individual filesystem operation can still block.
 
+When a role settles without an accepted `respond`, the host gives it one reminder.
+A worker with background work stays open without a reminder: the host checks its
+active GPU jobs and completion notices still in transit, and reads Pi's RPC
+`extension_ui_request` / `setStatus` for `async-bash` (running jobs or results
+awaiting delivery). The next completion notice can wake the worker. The role deadline
+still applies. Once the worker settles with no background work, the ordinary reminder
+rule applies.
+
 ### Worker ↔ planner questions
 
 A worker can call `ask_planner(question)`. Its session and resource group stay held
@@ -109,6 +117,11 @@ and returns a job ID; a run-wide background manager submits and tracks the job t
 `GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
 Run assembly creates the manager and gives it to the engine, which attaches its handlers to
 worker turns. The engine also restores GPU jobs and cancels them when a worker or run ends.
+`gpu_status` returns a snapshot immediately. In `pi-extensions/harness-bridge/gpu.ts`,
+one internal request per job waits for a terminal state in the background. The extension
+sends the job ID, state, exit code, timings and log paths as a Pi steering message, which
+reaches the worker between tool batches or starts a turn if it is idle. On startup the
+extension re-arms jobs from the current list, skipping notices already in the session.
 The `BACKENDS` registry in `harness/gpu_backends.py` selects a backend for validation and
 execution. Slurm submits one single-node job per request and groups jobs with known IDs into one
 status query no more often than every 15 s. If `sbatch` returns neither a job ID nor a
@@ -433,8 +446,8 @@ finished runs: score and timeline per experiment, sessions, model usage and cost
 the effective mounts of every role (`src/researchrelay/dashboard/`). The prompt view shows the
 sections stored in each role instance's session. The harness-bridge extension replaces Pi's preamble
 before sending the prompt. The session view labels each host message as a request, a worker
-question or the reminder, and shows the host's verdict on each `respond`; a role's turn ends at
-an accepted `respond` (older runs: at a reply without tool calls). An outline beside the log lists
+question or the reminder, shows GPU completions as notices, and displays the host's verdict
+on each `respond`. An outline beside the log lists
 the host messages and tool calls, with codemode's own calls from its result details. Role settings and limits come from the run directory's
 `runtime-config.json`, with the wrapper's `runtime.json` as a fallback for finished older runs.
 Relative model catalog paths are resolved next to the runtime file that declares them. The

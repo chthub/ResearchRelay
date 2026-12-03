@@ -17,6 +17,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -41,7 +42,7 @@ from .pi_launch import (
     role_config,
 )
 from .requests import HOST_FIELDS, append_request
-from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
+from .role_runtime import ManagedHandle, RuntimeContext, RuntimePoll, RuntimeRegistry
 from .worker_resources import worker_resource_message
 
 
@@ -106,7 +107,7 @@ class ToolContext:
     after_reply: ExitStack
 
 
-ToolHandlers = dict[str, Callable[[ToolContext, dict], dict]]
+ToolHandlers = dict[str, Callable[[ToolContext, dict], dict | Future[dict]]]
 
 
 @dataclass
@@ -146,6 +147,8 @@ class _Session:
     request_line: int = 0
     prompt: str = ""
     tool_requests: deque[dict] = field(default_factory=deque)
+    background_replies: dict[str, Future[dict]] = field(default_factory=dict)
+    gpu_notices_pending: set[str] = field(default_factory=set)
     pending_tool: str | None = None
     tool_finished: bool = False
     worker_resources: str = ""
@@ -450,12 +453,25 @@ class PiAgents:
                     and data.get("instance_id") == session.handle.context.instance_id
                 ):
                     self._grant_call(session, data["id"])
+        for call_id, pending in list(session.background_replies.items()):
+            if pending.done():
+                del session.background_replies[call_id]
+                self._background_reply(session, {"call_id": call_id, "result": pending.result()})
         return result
+
+    def _background_reply(self, session: _Session, reply: dict) -> None:
+        # Internal calls have no tool_execution_end to wait for.
+        session.handle.send(
+            {"type": "prompt", "message": "/__harness_tool_reply " + json.dumps(reply)}
+        )
 
     def _events(self, session: _Session, events: list[dict]) -> None:
         for event in events:
             if event.get("type") == "message_end":
                 message = event.get("message", {})
+                if message.get("customType") == "harness_gpu_completion":
+                    job_id = (message.get("details") or {}).get("job_id")
+                    session.gpu_notices_pending.discard(job_id)
                 if message.get("role") == "assistant":
                     # Native completion entries include compaction too. Retain a
                     # message_end fallback for providers without usage on that entry.
@@ -558,7 +574,12 @@ class PiAgents:
                 args = request.get("args")
                 if handler is None or not isinstance(args, dict):
                     raise ValueError("Expected a registered host tool and object arguments")
-                reply["result"] = handler(context, args)
+                result = handler(context, args)
+                if isinstance(result, Future):
+                    session.background_replies[reply["call_id"]] = result
+                    session.gpu_notices_pending.add(args["job_id"])
+                    return
+                reply["result"] = result
             except (OSError, ValueError, RelayError) as error:
                 reply["error"] = str(error)
             finally:
@@ -566,6 +587,9 @@ class PiAgents:
             # A handler can spend this role's allowance on a nested role call.
             if not self._rolling and session.reservation.remaining != remaining:
                 self._budget(session, deadline)
+            if request.get("background"):
+                self._background_reply(session, reply)
+                return
             session.pending_tool = reply["call_id"]
             session.tool_finished = False
             response = self._command(
@@ -609,8 +633,8 @@ class PiAgents:
         assert ticket is not None
         while True:
             observation = self._poll(session)
-            if settle and session.tool_requests:
-                self._dispatch_tool(session, session.tool_requests.popleft(), deadline)
+            if settle:
+                self._dispatch_pending_tools(session, deadline)
             if ticket.error or (ticket.response and not ticket.response.get("success")):
                 raise AgentError("Pi rejected the host command")
             if (
@@ -620,16 +644,34 @@ class PiAgents:
                 and (not tool_reply or session.tool_finished)
             ):
                 return ticket.response
-            if time.monotonic() >= deadline:
-                raise AgentError("Role deadline exceeded")
-            if not observation.running:
-                reason = observation.closure[1] if observation.closure else "process_exit"
-                raise AgentError(
-                    f"Pi exited before the role settled: {session.role} "
-                    f"{session.handle.context.instance_id}; "
-                    f"reason={reason}; returncode={observation.returncode}"
-                )
-            time.sleep(min(0.005, max(0, deadline - time.monotonic())))
+            self._wait_for_rpc(session, observation, deadline)
+
+    def _dispatch_pending_tools(self, session: _Session, deadline: float) -> None:
+        while session.tool_requests:
+            self._dispatch_tool(session, session.tool_requests.popleft(), deadline)
+
+    def _wait_for_rpc(
+        self, session: _Session, observation: RuntimePoll, deadline: float
+    ) -> None:
+        if time.monotonic() >= deadline:
+            raise AgentError("Role deadline exceeded")
+        if not observation.running:
+            reason = observation.closure[1] if observation.closure else "process_exit"
+            raise AgentError(
+                f"Pi exited before the role settled: {session.role} "
+                f"{session.handle.context.instance_id}; "
+                f"reason={reason}; returncode={observation.returncode}"
+            )
+        time.sleep(min(0.005, max(0, deadline - time.monotonic())))
+
+    def _wait_for_wake(self, session: _Session, deadline: float) -> None:
+        session.handle.state.settled = False
+        while True:
+            observation = self._poll(session)
+            self._dispatch_pending_tools(session, deadline)
+            if session.handle.state.settled:
+                return
+            self._wait_for_rpc(session, observation, deadline)
 
     def _launch(
         self,
@@ -943,6 +985,9 @@ class PiAgents:
                 # dispose drains the native transport before closing its streams.
                 self._events(session, session.handle.poll().events)
             finally:
+                for pending in session.background_replies.values():
+                    pending.cancel()
+                session.background_replies.clear()
                 session.resources.close()
                 if session.handle.closure is not None:
                     with self._condition:
@@ -971,6 +1016,7 @@ class PiAgents:
         follow_up: Callable[[], str | None],
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
+        background_work: Callable[[], bool] | None = None,
     ) -> str | None:
         effective = min(self.deadline, deadline)
         if time.monotonic() >= effective:
@@ -1051,16 +1097,19 @@ class PiAgents:
                     session.fresh, session.interrupted, previous, session.worker_resources,
                 )
                 retries: set[str] = set()
-                reminded = False
+                reminded = waiting = False
                 while True:
                     if note := session.provider_run.restart_note(session.provider):
                         session = self._restart(session, workspace, mounts, effective)
-                        restart_note = note
+                        restart_note, waiting = note, False
                     session.last_provider_error = None
-                    self._command(
-                        session, {"type": "prompt", "message": (restart_note or "") + prompt},
-                        effective, settle=True,
-                    )
+                    if waiting:
+                        self._wait_for_wake(session, effective)
+                    else:
+                        self._command(
+                            session, {"type": "prompt", "message": (restart_note or "") + prompt},
+                            effective, settle=True,
+                        )
                     fields = {
                         "role": role,
                         "instance": session.private.name,
@@ -1075,13 +1124,20 @@ class PiAgents:
                     except RecoveryError as error:
                         raise AgentError(str(error)) from error.__cause__
                     if restart is None:
-                        # Reuse the file protocol's one correction slot before closing the turn.
-                        if not reminded and session.last_provider_error is None:
-                            if retry_prompt := follow_up():
+                        if session.last_provider_error is None and (retry_prompt := follow_up()):
+                            if role == "worker" and (
+                                session.handle.state.async_bash_pending
+                                or session.gpu_notices_pending
+                                or (background_work is not None and background_work())
+                            ):
+                                waiting = True
+                                continue
+                            if not reminded:
                                 prompt, restart_note = retry_prompt, None
-                                reminded = True
+                                reminded, waiting = True, False
                                 continue
                         break
+                    waiting = False
                     try:
                         session = self._restart(session, workspace, mounts, effective)
                     except Exception:

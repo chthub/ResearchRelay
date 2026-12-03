@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 @dataclass
 class PiState:
     settled: bool = False
+    async_bash_pending: bool = False
 
     def observe(self, event: dict) -> None:
         """Only native events change observed state; a response is never completion."""
@@ -16,3 +20,10 @@ class PiState:
             self.settled = False
         elif kind == "agent_settled":
             self.settled = True
+        elif (
+            kind == "extension_ui_request"
+            and event.get("method") == "setStatus"
+            and event.get("statusKey") == "async-bash"
+        ):
+            text = event.get("statusText")
+            self.async_bash_pending = isinstance(text, str) and bool(_ANSI.sub("", text).strip())

@@ -44,7 +44,7 @@ function entryHtml(e) {
     case "mcall": return "";
     case "system": return html`<div class="sys" data-goprompt>${ts}System prompt; click to view</div>`;
     case "user": { const src = T.host[e.src] ? e.src : "request"; return html`<div class="user ${src}" data-i="${e.i}"><span class="hd">${ts}${T.host[src][0]}</span>${e.text}${truncTail(e, e.i)}</div>`; }
-    case "notice": return html`<div class="notice"><span class="hd">${ts}${e.ctype || "Notice"}</span>${e.text}${truncTail(e, e.i)}</div>`;
+    case "notice": return html`<div class="notice"><span class="hd">${ts}${e.ctype === "harness_gpu_completion" ? "GPU job notice" : e.ctype || "Notice"}</span>${e.text}${truncTail(e, e.i)}</div>`;
     case "compaction": return html`<div class="compaction"><span class="hd">${ts}Compaction summary</span>${e.text}${truncTail(e, e.i)}</div>`;
     case "custom": return html`<div class="meta">${ts}${e.ctype} ${e.text}${truncTail(e, e.i)}</div>`;
     case "result": return "";

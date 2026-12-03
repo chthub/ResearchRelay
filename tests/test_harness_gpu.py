@@ -74,10 +74,10 @@ def workspace_at(run, number=1):
 def await_state(manager, experiment, identifier, target):
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
-        status = manager.status(experiment, {"job_id": identifier}, deadline=deadline)
+        status = manager.status(experiment, {"job_id": identifier})
         if status["state"] == target:
             return status
-        manager.status(experiment, {"job_id": identifier, "wait_seconds": 0.02}, deadline=deadline)
+        time.sleep(0.02)
     pytest.fail(f"GPU job did not become {target}: {manager.jobs[identifier]}")
 
 
@@ -142,6 +142,12 @@ def test_limits_evidence_and_cancellation(managed):
     first = manager.submit(1, workspace, (), command)
     assert first["state"] == "queued"
     identifier = first["job_id"]
+    # Simulate a session restart while the job is queued.
+    first_wait = manager.wait_terminal(1, identifier)
+    assert first_wait.cancel()
+    wait = manager.wait_terminal(1, identifier)
+    assert manager.status(1, {"job_id": identifier})["state"] == "queued"
+    assert manager.has_active(1) and not wait.done()
     with pytest.raises(RelayError, match="max_running_jobs_per_experiment=1"):
         manager.submit(1, workspace, (), command)
     with pytest.raises(RelayError, match="max_gpu_hours=0.05"):
@@ -149,14 +155,18 @@ def test_limits_evidence_and_cancellation(managed):
     with pytest.raises(RelayError, match="Unknown GPU job_id"):
         manager.cancel(2, {"job_id": identifier})
     with pytest.raises(RelayError, match="Unknown GPU job_id"):
-        manager.status(2, {"job_id": identifier}, deadline=time.monotonic())
-    assert not manager.status(2, {}, deadline=time.monotonic())["jobs"]
+        manager.status(2, {"job_id": identifier})
+    assert not manager.status(2, {})["jobs"]
 
     now = time.time()
     backend.states[identifier] = JobStatus("running", started=now)
     await_state(manager, 1, identifier, "running")
+    assert not wait.done()
     backend.states[identifier] = JobStatus("succeeded", 0, now, now + 1)
-    status = await_state(manager, 1, identifier, "succeeded")
+    status = wait.result(timeout=3)
+    assert status["state"] == "succeeded"
+    assert not manager.has_active(1)
+    assert manager.wait_terminal(1, identifier).result(timeout=0) == status
     assert status["exit_code"] == 0 and status["elapsed_seconds"] == 1
     assert status["queued_seconds"] >= 0
     assert status["stdout"] == f"/work/worker_reviewer1/gpu-jobs/{identifier}/stdout.log"
@@ -200,7 +210,7 @@ def test_poll_error_leaves_running_job_active(managed, monkeypatch):
 
     monkeypatch.setattr(backend, "poll", poll)
     assert retried.wait(3), "The manager stopped polling after one failed query"
-    status = manager.status(1, {"job_id": identifier}, deadline=time.monotonic())
+    status = manager.status(1, {"job_id": identifier})
     assert status["state"] == "running"
     assert backend.cancelled == []
 
@@ -327,7 +337,7 @@ def test_gpu_admits_jobs_without_optional_caps(tmp_path):
     try:
         command = {"interpreter": "python", "script": "script.py", "minutes": 3}
         identifiers = {manager.submit(1, workspace, (), command)["job_id"] for _ in range(3)}
-        status = manager.status(1, {}, deadline=time.monotonic())
+        status = manager.status(1, {})
         assert set(status) == {"jobs"}
         assert {job["job_id"] for job in status["jobs"] if job["state"] == "queued"} == identifiers
         assert len(identifiers) == 3

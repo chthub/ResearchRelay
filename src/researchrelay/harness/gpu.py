@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import shutil
 import time
+from concurrent.futures import Future
 from pathlib import Path
 from threading import Condition, Thread
 from typing import TYPE_CHECKING
@@ -84,6 +84,7 @@ class GPUJobs:
         self.root.mkdir(mode=0o700)
         self.backend = backend if backend is not None else make_backend(config)
         self.jobs: dict[str, dict] = {}
+        self._waiters: dict[str, list[Future[dict]]] = {}
         self.changed = Condition()
         self.closing = False
         self.failure: Exception | None = None
@@ -93,7 +94,8 @@ class GPUJobs:
     def tools(self, experiment: int) -> ToolHandlers:
         return {
             "run_gpu": lambda ctx, args: self.submit(experiment, ctx.workspace, ctx.mounts, args),
-            "gpu_status": lambda ctx, args: self.status(experiment, args, deadline=ctx.deadline),
+            "gpu_status": lambda ctx, args: self.status(experiment, args),
+            "__gpu_wait": lambda ctx, args: self.wait_terminal(experiment, args.get("job_id")),
             "gpu_cancel": lambda ctx, args: self.cancel(experiment, args),
         }
 
@@ -173,6 +175,10 @@ class GPUJobs:
                 exit_code=status.exit_code,
                 message=status.message,
             )
+        if status.state not in ACTIVE:
+            for wait in self._waiters.pop(job["job_id"], []):
+                if wait.set_running_or_notify_cancel():
+                    wait.set_result(self._view(job))
         self.changed.notify_all()
 
     def _budget_seconds(self, job: dict) -> float:
@@ -329,30 +335,34 @@ class GPUJobs:
                 return [job]
         raise RelayError("Unknown GPU job_id for this experiment")
 
-    def status(self, experiment: int, args: dict, *, deadline: float) -> dict:
-        seconds = args.get("wait_seconds", 0)
-        if type(seconds) not in (int, float) or not 0 <= seconds < math.inf:
-            raise RelayError("wait_seconds must be a nonnegative finite number")
+    def status(self, experiment: int, args: dict) -> dict:
         identifier = args.get("job_id")
         with self.changed:
             jobs = self._selected(experiment, identifier)
-            if any(job["state"] in ACTIVE for job in jobs):
-                self._check_open()
-                initial = [job["state"] for job in jobs]
-                self.changed.wait_for(
-                    lambda: (
-                        initial != [job["state"] for job in self._selected(experiment, identifier)]
-                        or self.closing
-                        or self.failure is not None
-                    ),
-                    timeout=max(0, min(seconds, deadline - time.monotonic())),
-                )
-                jobs = self._selected(experiment, identifier)
             return (
                 self._view(jobs[0])
                 if identifier is not None
                 else {"jobs": [self._view(job) for job in jobs]}
             )
+
+    def has_active(self, experiment: int) -> bool:
+        with self.changed:
+            self._check_open()
+            return any(job["state"] in ACTIVE for job in self._selected(experiment))
+
+    def wait_terminal(self, experiment: int, identifier: object) -> Future[dict]:
+        """Resolve an internal wait on completion without blocking the role's RPC reader."""
+        if not isinstance(identifier, str):
+            raise RelayError("GPU completion wait requires a job_id")
+        wait: Future[dict] = Future()
+        with self.changed:
+            job, = self._selected(experiment, identifier)
+            if job["state"] in ACTIVE:
+                self._check_open()
+                self._waiters.setdefault(identifier, []).append(wait)
+            else:
+                wait.set_result(self._view(job))
+        return wait
 
     def _cancel(self, jobs: list[dict], reason: str | None) -> None:
         """Request cancellation if a reason is given; otherwise just wait for its result."""
@@ -517,6 +527,11 @@ class GPUJobs:
             _LOG.exception("GPU job manager stopped")
             with self.changed:
                 self.failure = error
+                for waits in self._waiters.values():
+                    for wait in waits:
+                        if wait.set_running_or_notify_cancel():
+                            wait.set_exception(RelayError("GPU job manager stopped"))
+                self._waiters.clear()
                 self.changed.notify_all()
 
     def _submit(self, job: dict) -> None:

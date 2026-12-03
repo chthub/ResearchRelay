@@ -3,7 +3,55 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import type { HostCall } from "./host.ts";
 
+const COMPLETION = "harness_gpu_completion";
+
+function seconds(value: unknown) {
+  return typeof value === "number" ? value.toFixed(1) + " s" : "unavailable";
+}
+
 export function installGpu(pi: ExtensionAPI, call: HostCall) {
+  const watched = new Set<string>();
+  const lifetime = new AbortController();
+  const failed = (error: unknown) => {
+    if (!lifetime.signal.aborted) console.error("GPU completion watch:", error);
+  };
+  function watch(id: string) {
+    if (watched.has(id)) return;
+    watched.add(id);
+    void call("__gpu_wait", `gpu-wait-${id}`, { job_id: id }, lifetime.signal, true).then(job => {
+      if (lifetime.signal.aborted) return;
+      pi.sendMessage({
+        customType: COMPLETION,
+        display: true,
+        details: { job_id: id },
+        content: [
+          `GPU job ${id} finished: ${job.state}. Exit code: ${job.exit_code ?? "unavailable"}.`,
+          `Queued: ${seconds(job.queued_seconds)}. Elapsed: ${seconds(job.elapsed_seconds)}.`,
+          `Stdout: ${job.stdout}`,
+          `Stderr: ${job.stderr}`,
+        ].join("\n"),
+      }, { deliverAs: "steer", triggerTurn: true });
+    }).catch(failed);
+  }
+  let armed = false;
+  pi.on("agent_start", (_event, ctx) => {
+    if (armed) return;
+    armed = true;
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type === "custom_message" && entry.customType === COMPLETION) {
+        const jobId = (entry.details as { job_id?: unknown } | undefined)?.job_id;
+        if (typeof jobId === "string") watched.add(jobId);
+      }
+    }
+    // Include jobs that reached a terminal state while Pi was down.
+    void call("gpu_status", "gpu-watch-list", {}, lifetime.signal, true).then(({ jobs }) => {
+      if (!lifetime.signal.aborted && Array.isArray(jobs)) {
+        for (const job of jobs) watch(job.job_id);
+      }
+    }).catch(failed);
+  });
+  pi.on("session_shutdown", () => lifetime.abort());
+
   async function request(name: string, id: string, args: unknown, signal?: AbortSignal) {
     const result = await call(name, id, args, signal);
     return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: undefined };
@@ -23,20 +71,21 @@ export function installGpu(pi: ExtensionAPI, call: HostCall) {
         description: "Host RAM in MiB or a size such as 40G; defaults to the configured allowance for the requested GPUs.",
       })),
     }),
-    execute: (id, args, signal) => request("run_gpu", id, args, signal),
+    async execute(id, args, signal) {
+      const job = await call("run_gpu", id, args, signal);
+      watch(String(job.job_id));
+      return { content: [{ type: "text", text: JSON.stringify(job) }], details: undefined };
+    },
   });
 
   pi.registerTool({
     name: "gpu_status", label: "GPU job status", exposure: "direct", executionMode: "sequential",
-    description: "Get the state, elapsed and queued seconds, exit code, and stdout and stderr paths of one GPU job or all jobs in your experiment. "
-      + "States: queued, running, unknown, succeeded, failed, cancelled, timed_out, lost. "
-      + "While a job is queued or running, pass a long wait_seconds (for example, 300) instead of polling. "
-      + "The call returns as soon as the state changes or the wait ends. "
-      + "An unknown Slurm submission is still being checked; wait for a state change before retrying. "
+    description: "Inspect the current queue or running job state immediately. "
+      + "A notice arrives when a GPU job finishes; do not poll. "
+      + "An unknown Slurm submission is still being checked. "
       + "After a resume, previous_workspace identifies where a recovered job still writes its files.",
     parameters: Type.Object({
       job_id: Type.Optional(Type.String({ description: "Job ID returned by run_gpu; omit to list your experiment's jobs." })),
-      wait_seconds: Type.Optional(Type.Number({ minimum: 0, description: "Wait up to this many seconds for a state change, bounded by the remaining role time. Defaults to 0." })),
     }),
     execute: (id, args, signal) => request("gpu_status", id, args, signal),
   });

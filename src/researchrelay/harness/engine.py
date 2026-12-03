@@ -74,6 +74,7 @@ class Agents(Protocol):
         follow_up: Callable[[], str | None],
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
+        background_work: Callable[[], bool] | None = None,
     ) -> str | None: ...
 
     def close(self) -> None: ...
@@ -93,6 +94,7 @@ def run_role(
     extra_mounts: tuple[RestrictedMount, ...] = (),
     resource_note: str = "",
     resume_note: str = "",
+    background_work: Callable[[], bool] | None = None,
     validate_plan: Callable[[dict], None] | None = None,
 ) -> dict:
     """Supply the runner with the task's prompt and response rules for one role turn."""
@@ -171,6 +173,7 @@ def run_role(
         role, request, inputs=inputs, materials=materials, workspace=workspace,
         deadline=deadline, experiment=experiment, message=message, follow_up=follow_up,
         tools={"respond": respond, **(tools or {})}, extra_mounts=extra_mounts,
+        background_work=background_work,
     )
     if accepted is None:
         from .agents import AgentError
@@ -618,7 +621,7 @@ class Harness:
                     deadline=self.deadline, tools=tools,
                     extra_mounts=gpu.recovery_mounts(job.number) if gpu else (),
                     resource_note=gpu.resource_message() if gpu else "",
-                    resume_note="Use gpu_status to check recovered GPU jobs. " if gpu else "",
+                    background_work=partial(gpu.has_active, job.number) if gpu else None,
                 )
                 submitted = True
             finally:

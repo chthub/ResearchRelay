@@ -253,8 +253,8 @@ run's (`local`).
 ### Worker GPU jobs
 
 Add a top-level `gpu` section to give workers access to NVIDIA GPUs. The worker can
-start a script with `run_gpu`, wait for a state change with `gpu_status`, and stop its
-own jobs with `gpu_cancel`. The ordinary worker shell and the evaluator remain CPU-only.
+start a script with `run_gpu` and stop its own jobs with `gpu_cancel`. A notice arrives
+when a job finishes. Use `gpu_status` for an immediate snapshot of the queue or a running job. The ordinary worker shell and the evaluator remain CPU-only.
 Write task-specific training instructions in the task; use the task's normal outputs
 to deliver predictions or trained artifacts.
 
@@ -299,8 +299,7 @@ to deliver predictions or trained artifacts.
   these settings and the GPU limits in `prepare` before approving the run. Neither
   `check` nor `prepare` contacts the scheduler. If the submission reply is lost,
   the harness looks up the original job by name. While it reports `unknown`, the job
-  keeps its reservation and the experiment cannot submit another GPU job; use
-  `gpu_status` to check the original job.
+  keeps its reservation and the experiment cannot submit another GPU job until it is resolved.
 - For one machine with GPUs, set `"backend": "local"` and use
   `"local": {"cpus_per_gpu": 4, "memory_per_gpu": "16G"}` in place of `slurm`.
   The local queue assigns GPUs within one run and respects an existing

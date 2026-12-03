@@ -15,7 +15,9 @@ export function hostChannel(pi: ExtensionAPI, instanceId: string) {
     for (const finish of pending.values()) finish({ error: "Host tool cancelled: session shutdown" });
   });
 
-  return async (name: string, callId: string, args: unknown, signal?: AbortSignal) => {
+  return async (
+    name: string, callId: string, args: unknown, signal?: AbortSignal, background = false,
+  ) => {
     const reply = await new Promise<Reply>((resolve, reject) => {
       if (signal?.aborted) return reject(Error(`${name} cancelled`));
       const finish = (reply: Reply) => {
@@ -27,7 +29,10 @@ export function hostChannel(pi: ExtensionAPI, instanceId: string) {
       pending.set(callId, finish);
       signal?.addEventListener("abort", abort, { once: true });
       try {
-        pi.appendEntry("harness_tool_request", { instance_id: instanceId, call_id: callId, name, args });
+        pi.appendEntry("harness_tool_request", {
+          instance_id: instanceId, call_id: callId, name, args,
+          ...(background ? { background: true } : {}),
+        });
       } catch (error) {
         finish({ error: String(error) });
       }

@@ -19,3 +19,6 @@ scripts and observed results in checks/ outside output/ for the reviewers; copy 
 values the checks need rather than depending on files private to your sandbox.
 Distinguish source inspection from executed checks, and report only evaluations
 you have received.
+
+If a background check still has results you need and you have no independent work
+to do, end the turn without submitting. Submit after you have the needed results.

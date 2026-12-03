@@ -3,7 +3,6 @@
 import argparse
 import json
 import re
-import time
 from pathlib import Path
 
 from researchrelay.agentbox import RestrictedMount
@@ -75,15 +74,8 @@ def main() -> None:
         )
         identifier = job["job_id"]
         print(f"GPU job {identifier}; evidence directory: {run}", flush=True)
-        deadline = time.monotonic() + 600
-        previous = ""
-        while time.monotonic() < deadline:
-            job = jobs.status(1, {"job_id": identifier, "wait_seconds": 30}, deadline=deadline)
-            if job["state"] != previous:
-                previous = job["state"]
-                print(json.dumps(job), flush=True)
-            if previous not in {"queued", "running"}:
-                break
+        job = jobs.wait_terminal(1, identifier).result(timeout=600)
+        print(json.dumps(job), flush=True)
         logs = workspace / "gpu-jobs" / identifier
         if job["state"] != "succeeded" or not (workspace / "cuda-ok.txt").is_file():
             raise SystemExit(

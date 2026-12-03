@@ -26,9 +26,9 @@ let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
     : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
 let used = 0, prompts = 0;
 const pendingTools = new Map();
-const tool = (name, args, call_id = `${name}_${++callSequence}`) => new Promise(resolve => {
-  pendingTools.set(call_id, {name, resolve});
-  entry('harness_tool_request', {call_id, name, args});
+const tool = (name, args, call_id = `${name}_${++callSequence}`, background = false) => new Promise(resolve => {
+  pendingTools.set(call_id, {name, resolve, background});
+  entry('harness_tool_request', {call_id, name, args, ...(background ? {background} : {})});
 });
 const pendingCalls = new Map();
 let callSequence = 0;
@@ -59,10 +59,10 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   }
   if (command.message?.startsWith('/__harness_tool_reply ')) {
     const answer = JSON.parse(command.message.slice('/__harness_tool_reply '.length));
-    const {name, resolve} = pendingTools.get(answer.call_id);
+    const {name, resolve, background} = pendingTools.get(answer.call_id);
     reply({disposition:'handled'});
     if (name === 'ask_planner') await new Promise(resolve => setTimeout(resolve,100));
-    out({type:'tool_execution_end',toolName:name,toolCallId:answer.call_id,
+    if (!background) out({type:'tool_execution_end',toolName:name,toolCallId:answer.call_id,
       result:{content:[{type:'text',text:JSON.stringify(answer.result || answer.error)}]},
       isError:Boolean(answer.error)});
     pendingTools.delete(answer.call_id);
@@ -148,6 +148,21 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   if (request.fake === 'question') {
     questionAnswer = (await tool('ask_planner', {question:request.question})).result?.answer;
   }
+  if (request.fake === 'background_bash' && prompts === 1) {
+    const status = statusText => out({type:'extension_ui_request', method:'setStatus',
+      statusKey:'async-bash', statusText});
+    status('1 running');
+    out({type:'agent_settled'});
+    await new Promise(resolve => setTimeout(resolve, 60));
+    status('1 result awaiting delivery');
+    out({type:'agent_start'});
+    out({type:'message_end',message:{role:'custom',customType:'async_bash_result'}});
+    status(undefined);
+    if (request.end_after_notice) {
+      out({type:'agent_settled'});
+      return;
+    }
+  }
   let gpuOutput;
   if (request.fake === 'gpu') {
     if (!config.tools.includes('run_gpu')) throw Error('GPU tools are disabled');
@@ -158,10 +173,12 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     if (!refused.error?.includes('max_gpus_per_job')) throw Error('Expected GPU limit error');
     const submitted = await gpu('run_gpu', args);
     const {job_id} = submitted.result;
-    let status;
-    do {
-      status = (await gpu('gpu_status', {job_id, wait_seconds:3})).result;
-    } while (['queued', 'running', 'unknown'].includes(status.state));
+    out({type:'agent_settled'});
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const {result:status} = await gpu('__gpu_wait', {job_id}, 'watch-' + job_id, true);
+    out({type:'agent_start'});
+    out({type:'message_end',message:{role:'custom',customType:'harness_gpu_completion',
+      details:{job_id}}});
     if (status.state !== 'succeeded') throw Error(`GPU job failed: ${JSON.stringify(status)}`);
     gpuOutput = fs.readFileSync(status.stdout, 'utf8');
     const unfinished = await gpu('run_gpu', args);

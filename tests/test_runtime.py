@@ -143,6 +143,19 @@ def test_state_waits_for_settled_and_not_acceptance_or_agent_end():
     assert not state.settled
 
 
+def test_state_tracks_async_bash_running_and_undelivered_results():
+    state = PiState()
+    status = {"type": "extension_ui_request", "method": "setStatus", "statusKey": "async-bash"}
+    state.observe({**status, "statusText": "1 running"})
+    state.observe({"type": "agent_settled"})
+    assert state.settled and state.async_bash_pending
+    state.observe({**status, "statusText": "1 result awaiting delivery"})
+    state.observe({**status, "statusKey": "unrelated", "statusText": None})
+    assert state.async_bash_pending
+    state.observe({**status, "statusText": "\x1b[0m  "})
+    assert not state.async_bash_pending
+
+
 class FakeService:
     active: list[Path] = []
 

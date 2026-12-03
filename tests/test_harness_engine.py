@@ -19,6 +19,7 @@ from researchrelay.harness.agents import AgentError, PiAgents, ToolContext
 from researchrelay.harness.engine import Harness, run_role
 from researchrelay.harness.evaluator import _ExecutionFailure
 from researchrelay.harness.task import Evaluation, Limits, Task
+from researchrelay.runtime.state import PiState
 
 EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
 
@@ -431,7 +432,8 @@ def test_text_only_turn_gets_one_reminder(tmp_path, monkeypatch, responds_after_
     (host / "prompt.md").write_text("Worker guidance")
     session = SimpleNamespace(
         host=host, private=private, fresh=True, interrupted=False, worker_resources="",
-        handle=SimpleNamespace(context=SimpleNamespace(instance_id="worker_1")),
+        handle=SimpleNamespace(context=SimpleNamespace(instance_id="worker_1"), state=PiState()),
+        gpu_notices_pending=set(),
         provider=None,
         provider_run=SimpleNamespace(restart_note=lambda _: None, after_prompt=lambda *_: None),
     )
