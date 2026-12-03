@@ -396,18 +396,21 @@ def write_paths(tool: str, args: dict) -> list[str]:
     """Literal write targets only; computed targets remain outside static coverage."""
     if tool in {"write", "edit"}:
         return [args.get("path", args.get("file_path", ""))]
-    code = args.get("command", "") if tool == "bash" else args.get("code", "")
-    paths = [
-        p
-        for p in re.findall(r"(?<![<>=])>{1,2}\s*[\"']?(/[^\s\"';|&()]+)", code)
-        if p not in {"/dev/null", "/dev/stdout", "/dev/stderr"}
-    ]
-    paths += re.findall(r"open\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"][wax][^'\"]*['\"]", code)
+    if tool not in {"bash", "codemode"}:
+        return []
+    code = args.get("command" if tool == "bash" else "code", "")
+    paths = re.findall(r"open\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"][wax][^'\"]*['\"]", code)
     paths += re.findall(r"Path\(\s*['\"]([^'\"]+)['\"]\s*\)\.write_(?:text|bytes)\(", code)
-    for match in re.finditer(r"\b(?:cp|mv|mkdir|touch)\s+([^;\n&|]+)", code):
-        tokens = re.findall(r"(?:[^\s\"']+|\"[^\"]*\"|'[^']*')+", match[1])
-        if tokens:
-            paths.append(tokens[-1].strip("\"'"))
+    if tool == "bash":
+        paths += [
+            p
+            for p in re.findall(r"(?<![<>=])>{1,2}\s*[\"']?(/[^\s\"';|&()]+)", code)
+            if p not in {"/dev/null", "/dev/stdout", "/dev/stderr"}
+        ]
+        for match in re.finditer(r"\b(?:cp|mv|mkdir|touch)\s+([^;\n&|]+)", code):
+            tokens = re.findall(r"(?:[^\s\"']+|\"[^\"]*\"|'[^']*')+", match[1])
+            if tokens:
+                paths.append(tokens[-1].strip("\"'"))
     return list(dict.fromkeys(p for p in paths if p))
 
 

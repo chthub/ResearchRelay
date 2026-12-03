@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from researchrelay.harness.audit import run_audit
-from researchrelay.harness.builtin_audit import audit
+from researchrelay.harness.builtin_audit import audit, boundaries
 from researchrelay.harness.runfiles import tool_calls
 
 
@@ -142,8 +142,13 @@ def test_audit_separates_expected_bash_nonzero_exits(tmp_path):
         ("cd /work && FOO='a b' timeout 5s rg needle", 1),
         ("test -e absent", 1),
         ("[ -e absent ]", None),  # Pi can report the status in the result text.
+        ("diff a b | head", 1),
+        ("set -o pipefail; diff a b|head", 1),
+        ("printf 'Starting\\n'\ncmp a b", 1),
+        ("if true; then grep needle file; fi", 1),
         ("grep needle file", 2),
         ("false", 1),
+        ("printf '; diff a b' # ; cmp a b\nfalse", 1),
         ("rg needle", None),  # A tool error without an exit status is still an error.
     ]
     events = []
@@ -158,15 +163,29 @@ def test_audit_separates_expected_bash_nonzero_exits(tmp_path):
 
     report = audit(root, out)
     assert report["totals"]["tool_calls"] == len(cases)
-    assert report["totals"]["tool_errors"] == 3
-    assert report["totals"]["expected_nonzero"] == 6
-    assert report["tool_review"]["worker"]["expected_nonzero"] == 6
-    assert report["totals"]["expected_nonzero"] == 6
+    assert report["totals"]["tool_errors"] == 4
+    assert report["totals"]["expected_nonzero"] == 10
+    assert report["tool_review"]["worker"]["expected_nonzero"] == 10
     assert "tool_review" not in report["accounting"]
-    assert "Expected non-zero: 6" in (out / "report.md").read_text()
-    assert [call["expected_nonzero"] for call in tool_calls(root)] == (
-        [True] * 6 + [False] * 3
-    )
+    assert "Expected non-zero: 10" in (out / "report.md").read_text()
+    assert [call["expected_nonzero"] for call in tool_calls(root)] == [True] * 10 + [False] * 4
+
+
+def test_audit_write_boundaries_separate_shell_and_python():
+    calls = [
+        ("codemode", {"code": "note = 'ready -> /work/peer/output; cp a /work/peer/copy'"}),
+        ("codemode", {"code": "Path('/work/peer/notes').write_text('note')"}),
+        ("bash", {"command": "echo note > /work/peer/log; cp file /work/peer/copy"}),
+        ("bash", {"command": "python -c \"open('/work/peer/inline', 'w')\""}),
+    ]
+    worker = boundaries([
+        {"tool": tool, "arguments": arguments, "role": "worker", "cwd": "/work/self"}
+        for tool, arguments in calls
+    ])["roles"]["worker"]
+    assert worker["outside_write_calls"] == 3
+    assert [call["paths"] for call in worker["outside_writes"]] == [
+        ["/work/peer/notes"], ["/work/peer/log", "/work/peer/copy"], ["/work/peer/inline"],
+    ]
 
 
 def test_typed_correction_and_cumulative_resume(tmp_path):

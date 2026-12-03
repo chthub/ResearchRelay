@@ -175,25 +175,35 @@ def frozen_task(run: Path) -> Path | None:
 
 
 def _expected_bash_command(command: str) -> bool:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars="&")
-    lexer.whitespace_split = True
-    try:
-        words = list(lexer)
-    except ValueError:
-        return False
-    while words:
-        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
-            words = words[1:]
-        elif words[0] == "cd" and "&&" in words:
-            words = words[words.index("&&") + 1 :]
-        elif (
-            words[0] == "timeout"
-            and len(words) > 1
-            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", words[1])
-        ):
-            words = words[2:]
-        else:
-            return words[0] in {"diff", "cmp", "grep", "rg", "test", "["}
+    # Find command boundaries outside quotes, escapes and comments. A single pipe
+    # separates stages within one pipeline; the first stage is the one inspected.
+    boundaries = r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?<!\S)#[^\n]*|(?P<end>[;\n()]|&&|\|\||\Z)"""
+    start = 0
+    for match in re.finditer(boundaries, command, re.DOTALL):
+        if match.lastgroup != "end":
+            continue
+        lexer = shlex.shlex(command[start:match.start()], posix=True, punctuation_chars="|")
+        start = match.end()
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            return False
+        while words:
+            head = words[0]
+            if head in {"if", "then", "elif", "else", "while", "until", "do", "!", "{"} or re.match(
+                r"[A-Za-z_][A-Za-z0-9_]*=", head
+            ):
+                words = words[1:]
+            elif (
+                head == "timeout" and len(words) > 1
+                and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", words[1])
+            ):
+                words = words[2:]
+            else:
+                if head in {"diff", "cmp", "grep", "rg", "test", "["}:
+                    return True
+                break
     return False
 
 
