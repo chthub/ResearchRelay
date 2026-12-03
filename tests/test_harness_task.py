@@ -1,6 +1,7 @@
 """Only task I/O and evaluator protocol are domain-dependent."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -311,6 +312,19 @@ def test_evaluator_owns_arbitrary_metrics_and_goal():
     assert result.metrics["latency"] == 3
     assert not result.passed
     assert Evaluation.parse(result.to_dict()) == result
+
+
+def test_report_metrics_expands_only_declared_scalar_values():
+    task = replace(
+        Task.load(Path(__file__).parents[1] / "tests/fixtures/sum/task.json"),
+        report_metrics=("by_dataset", "nested.score"),
+    )
+    metrics = {"by_dataset": {"a": 1, "b": 2}, "nested": {"score": 3, "hidden": 4}}
+    assert task.reported_metrics(metrics, baseline=True) == {
+        "by_dataset.a": 1, "by_dataset.b": 2, "nested.score": 3,
+    }
+    with pytest.raises(RelayError, match="Baseline evaluation is missing reported metric: nested"):
+        task.reported_metrics({"by_dataset": {"a": 1, "b": 2}}, baseline=True)
 
 
 def test_invalid_candidate_never_passes_or_receives_a_score():

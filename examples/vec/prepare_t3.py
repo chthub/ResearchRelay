@@ -119,6 +119,7 @@ def prepare(
         "outputs": ["predict.py"],
         "delivery_outputs": ["prediction.h5ad"],
         "documentation_files": ["sources.json"],
+        "report_metrics": ["board_summary.T3:gata4.raw_mean", "board_summary.T3:gata4.skill_mean"],
         "evaluator": {
             "directory": str(example),
             "command": ["/opt/venv/bin/python", "-B", "/inputs/evaluator/score.py"],

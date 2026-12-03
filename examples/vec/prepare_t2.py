@@ -340,6 +340,11 @@ def prepare(
         evaluator["parameters"]["cases"] = [
             c for c in cases if c["board"] == "T2:embryo:val_interp"
         ]
+    task["report_metrics"] = [
+        f"board_summary.{case['board']}.{metric}"
+        for case in task["evaluator"]["parameters"]["cases"]
+        for metric in ("raw_mean", "skill_mean")
+    ]
     path = out / "task.json"
     path.write_text(json.dumps(task, indent=2, ensure_ascii=False) + "\n")
     return path

@@ -182,6 +182,10 @@ def prepare(
         "outputs": ["predict.py"],
         "delivery_outputs": ["r1.h5ad"],
         "documentation_files": ["sources.json"],
+        "report_metrics": [
+            f"component_scores.{name}.candidate.skill"
+            for name in ("de_score", "de_direction", "mmd_u", "variogram")
+        ],
         "baseline": str(baseline),
         "evaluator": {
             "directory": str(evaluator),

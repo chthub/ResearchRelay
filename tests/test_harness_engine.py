@@ -888,11 +888,8 @@ def test_large_evaluation_details_point_to_shared_file_and_history_keeps_all_exp
         tmp_path, answers=(41,) * 34, candidates=34, evaluator=DetailedEvaluator()
     )
     request = agents.calls["experiment_reviewer"][-1]["request"]
-    assert request["evaluation"]["metrics"]["rows"] == {
-        "items": 100,
-        "details": "/work/worker_reviewer34/evaluation.json",
-    }
-    assert request["evaluation"]["metrics"]["headline"] == 7
+    assert "metrics" not in request["evaluation"]
+    assert request["evaluation_path"] == "/work/worker_reviewer34/evaluation.json"
     assert len(result["history"][0]["evaluation"]["metrics"]["rows"]) == 100
     path = root / "work/worker_reviewer34/evaluation.json"
     assert len(json.loads(path.read_text())["metrics"]["rows"]) == 100

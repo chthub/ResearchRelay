@@ -69,7 +69,10 @@ def test_planner_receives_results_and_active_numbers():
                     "review": {"verdict": "approve", "feedback": "Checks passed."},
                 }
             ],
-            "history": [{"number": 2, "evaluation": EVALUATION}],
+            "history": [{"number": 2, "evaluation": {
+                **EVALUATION, "reported_metrics": {"r2": 0.9616802575, "rmse": 0.12345},
+                "parent_metrics": {"r2": 0.58, "rmse": 0.42},
+            }}],
             "running_experiments": [{"number": 1, "instruction": "Do not repeat this assignment"}],
             "free_worker_slots": 1,
             "remaining_candidates": 0,
@@ -83,6 +86,8 @@ def test_planner_receives_results_and_active_numbers():
     )
     assert message == (
         "Experiment 2 finished. Score 0.9617 (valid, goal met). Review: approve. Checks passed.\n"
+        "r2: 0.9617 (parent: 0.58)\n"
+        "rmse: 0.1235 (parent: 0.42)\n"
         "Evaluation file: /work/worker_reviewer2/evaluation.json\n"
         "Still running: experiment 1. Free worker slots: 1. Experiments left: 0. "
         "Time left: 40 min. Model calls left: 158.\n"

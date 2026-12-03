@@ -6,6 +6,7 @@
     "training": "/REPLACE/public/T3/training",
     "reference": "/REPLACE/public/T3/reference_development.h5ad"
   },
+  "report_metrics": ["board_summary.T3:gata4.raw_mean", "board_summary.T3:gata4.skill_mean"],
   "documentation_files": ["sources.json"],
   "outputs": [
     "predict.py"

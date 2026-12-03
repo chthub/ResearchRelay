@@ -238,6 +238,7 @@ class Task:
     role_instructions: dict[str, str] = field(default_factory=dict)
     documentation_files: tuple[str, ...] = ()
     _contract_root: Path | None = field(default=None, repr=False, compare=False)
+    report_metrics: tuple[str, ...] = ()
 
     @classmethod
     def load(cls, path: Path, *, contract_root: Path | None = None) -> Task:
@@ -254,6 +255,7 @@ class Task:
             "baseline",
             "role_instructions",
             "documentation_files",
+            "report_metrics",
         }
         if set(value) - allowed:
             raise RelayError(f"Unknown task fields: {sorted(set(value) - allowed)}")
@@ -273,6 +275,11 @@ class Task:
         documentation_files = cls._output_files(
             value.get("documentation_files", []), required=False
         )
+        report_metrics = value.get("report_metrics", [])
+        if not isinstance(report_metrics, list) or any(
+            not isinstance(key, str) or not all(key.split(".")) for key in report_metrics
+        ):
+            raise RelayError("report_metrics must be a list of metric keys")
         outputs = cls._output_files(value.get("outputs"))
         delivery_outputs = cls._output_files(value.get("delivery_outputs", []), required=False)
         raw = value.get("evaluator")
@@ -336,7 +343,30 @@ class Task:
             role_instructions,
             documentation_files,
             contract_root or base,
+            tuple(dict.fromkeys(report_metrics)),
         )
+
+    def reported_metrics(self, metrics: dict, *, baseline: bool = False) -> dict:
+        reported = {}
+        for key in self.report_metrics:
+            value = metrics
+            for part in key.split("."):
+                if not isinstance(value, dict) or part not in value:
+                    if baseline:
+                        raise RelayError(f"Baseline evaluation is missing reported metric: {key}")
+                    break
+                value = value[part]
+            else:
+                if isinstance(value, dict):
+                    reported.update({
+                        f"{key}.{name}": entry for name, entry in value.items()
+                        if not isinstance(entry, (dict, list))
+                    })
+                elif not isinstance(value, list):
+                    reported[key] = value
+        if baseline and self.report_metrics and len(reported) < 2:
+            raise RelayError("Declare at least two reported metrics in task.json (report_metrics)")
+        return reported
 
     @staticmethod
     def _output_files(value: Any, *, required: bool = True) -> tuple[str, ...]:
@@ -387,6 +417,8 @@ class Task:
             "outputs": list(self.outputs),
             "delivery_outputs": list(self.delivery_outputs or self.outputs),
         }
+        if self.report_metrics:
+            view["report_metrics"] = list(self.report_metrics)
         if self.documentation_files:
             view["documentation_files"] = list(self.documentation_files)
         if role is not None:

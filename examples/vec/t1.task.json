@@ -6,6 +6,7 @@
     "training": "/REPLACE/public/T1/training",
     "reference": "/REPLACE/public/T1/reference_development.h5ad"
   },
+  "report_metrics": ["board_summary.T1:val.raw_mean", "board_summary.T1:val.skill_mean"],
   "documentation_files": ["sources.json"],
   "outputs": [
     "predict.py"

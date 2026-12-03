@@ -4,6 +4,7 @@
   "inputs": {
     "numbers": "numbers.txt"
   },
+  "report_metrics": ["absolute_error", "exact_match"],
   "outputs": [
     "answer.txt"
   ],

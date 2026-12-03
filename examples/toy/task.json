@@ -9,6 +9,7 @@
   "delivery_outputs": ["predictions.csv"],
   "documentation_files": ["METHOD.md"],
   "baseline": "baseline",
+  "report_metrics": ["r2", "rmse"],
   "evaluator": {
     "directory": "evaluator",
     "command": ["/opt/venv/bin/python", "-I", "/inputs/evaluator/score.py"],

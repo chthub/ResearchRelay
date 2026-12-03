@@ -21,7 +21,7 @@ else:
         "valid": True,
         "score": -error,
         "passed": error == 0,
-        "metrics": {"absolute_error": error},
+        "metrics": {"absolute_error": error, "exact_match": error == 0},
         "feedback": "Correct" if error == 0 else "Incorrect sum",
     }
 Path(sys.argv[2]).write_text(json.dumps(result) + "\n")

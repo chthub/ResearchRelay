@@ -340,15 +340,15 @@ class Harness:
             selection=self.selection, delivery_round=restored.get("delivery_round"),
         )
 
-    @staticmethod
-    def _compact(value, details: str | None = None):
-        if isinstance(value, list):
-            if len(value) > 16:
-                return {"items": len(value), "details": details}
-            return [Harness._compact(item, details) for item in value]
-        if isinstance(value, dict):
-            return {key: Harness._compact(item, details) for key, item in value.items()}
-        return value
+    def _role_evaluation(self, evaluation: dict, parent: int | None = None) -> dict:
+        reference = self.baseline if parent == 0 else next(
+            (item for item in self.history if item["number"] == parent), None
+        )
+        return {
+            **{key: value for key, value in evaluation.items() if key != "metrics"},
+            "reported_metrics": self.task.reported_metrics(evaluation["metrics"]),
+            "parent_metrics": (reference or {}).get("reported_metrics", {}),
+        }
 
     def _shared_path(self, path: Path) -> str:
         if path == self.task.baseline:
@@ -378,7 +378,7 @@ class Harness:
             if key in result
         }
         if "evaluation" in result:
-            view["evaluation"] = self._compact(result["evaluation"], result.get("evaluation_path"))
+            view["evaluation"] = self._role_evaluation(result["evaluation"], result.get("parent"))
         if "candidate" in result:
             view["candidate"] = self._shared_path(Path(result["candidate"]))
         return view
@@ -405,9 +405,10 @@ class Harness:
                 if key in request:
                     request[key] = self._role_result(request[key])
             if "evaluation" in request:
-                request["evaluation"] = self._compact(
-                    request["evaluation"], request.get("evaluation_path")
-                )
+                if request["evaluation"] is not None:
+                    request["evaluation"] = self._role_evaluation(
+                        request["evaluation"], request.get("parent")
+                    )
             public_workspace = self._shared_path(workspace)
             request = {
                 "task": self.task.public_view(role),
@@ -729,6 +730,7 @@ class Harness:
             "summary": response["summary"],
             "evaluation": evaluation,
             "evaluation_fingerprint": fingerprint,
+            "reported_metrics": self.task.reported_metrics(evaluation["metrics"]),
             "evaluation_path": evaluation_path,
             "review": review,
             "repair_round": repair_round,
@@ -1097,6 +1099,9 @@ class Harness:
                     "summary": "Supplied baseline",
                     "evaluation_path": "/work/baseline-evaluation.json",
                     "evaluation": evaluation.to_dict(),
+                    "reported_metrics": self.task.reported_metrics(
+                        evaluation.metrics, baseline=True
+                    ),
                     "evaluation_fingerprint": evaluation_fingerprint(self.task, self.task.baseline),
                     "accepted": True,
                 }

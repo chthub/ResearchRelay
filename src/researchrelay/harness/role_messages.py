@@ -21,8 +21,26 @@ def _score(evaluation: dict) -> str:
     return f"Score {score:.4g} ({status})." if score is not None else f"Evaluation {status}."
 
 
+def _metrics(evaluation: dict) -> str:
+    def readable(value) -> str:
+        if type(value) in (int, float):
+            return f"{value:.4g}"
+        return "unavailable" if value is None else str(value)
+
+    parent = evaluation.get("parent_metrics", {})
+    return _lines(*(
+        f"{key}: {readable(value)}"
+        + (f" (parent: {readable(parent[key])})" if key in parent else "")
+        for key, value in evaluation.get("reported_metrics", {}).items()
+    ))
+
+
 def _evaluation(evaluation: dict | None, path: str | None) -> str:
-    return " ".join(filter(None, (_score(evaluation or {}), _label("Evaluation file", path))))
+    evaluation = evaluation or {}
+    return _lines(
+        " ".join(filter(None, (_score(evaluation), _label("Evaluation file", path)))),
+        _metrics(evaluation),
+    )
 
 
 def _source(number: int | None, path: str | None) -> str:
@@ -133,6 +151,7 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
                 )
             )
         )
+        lines.append(_metrics(evaluation or {}))
         lines.append(_label("Evaluation file", result.get("evaluation_path")))
     status = []
     for key, label in (("running_experiments", "Still running"), ("queued_experiments", "Queued")):

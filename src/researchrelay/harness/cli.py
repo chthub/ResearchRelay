@@ -6,6 +6,7 @@ import argparse
 import json
 import signal
 import sys
+import tempfile
 import threading
 import time
 from contextlib import ExitStack
@@ -18,7 +19,7 @@ from ..deploy.freeze import add_command as add_freeze_command
 from ..deploy.freeze import freeze, frozen_contract_root
 from .engine import Harness
 from .runtime import run_plan, runtime_config
-from .task import Task, read_json, write_json
+from .task import Limits, Task, read_json, write_json
 
 
 def positive_seconds(value: str) -> int:
@@ -62,6 +63,30 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+def _check_task(task: Task, runtime_env: Path, cpus: int, seconds: float) -> dict:
+    minimum = 1 if task.baseline is not None else 2
+    if len(task.report_metrics) < minimum:
+        raise RelayError("Declare at least two reported metrics in task.json (report_metrics)")
+    scorer_calls = 0
+    if task.baseline is not None:
+        from .evaluator import EvaluatorRunner
+
+        with tempfile.TemporaryDirectory(prefix="relay-check-") as directory:
+            evaluator = EvaluatorRunner(
+                task, Path(directory) / "evaluations", runtime_env=runtime_env, cpus=cpus,
+                deadline=time.monotonic() + seconds,
+            )
+            try:
+                baseline = evaluator.evaluate(task.baseline, experiment=0)
+            finally:
+                evaluator.close()
+        if not baseline.valid:
+            raise RelayError("Configured baseline is not a valid candidate")
+        task.reported_metrics(baseline.metrics, baseline=True)
+        scorer_calls = 1
+    return {"task": task.name, "task_valid": True, "model_calls": 0, "scorer_calls": scorer_calls}
+
+
 def dispatch(args: argparse.Namespace) -> dict:
     if args.harness_command == "freeze":
         return freeze(args)
@@ -74,7 +99,7 @@ def dispatch(args: argparse.Namespace) -> dict:
         return read_json(path if path.exists() else args.run / "state.json")
     task = Task.load(args.task, contract_root=frozen_contract_root(args.task))
     if args.harness_command == "check" and not args.runtime:
-        return {"task": task.name, "task_valid": True, "model_calls": 0, "scorer_calls": 0}
+        return _check_task(task, Path(sys.prefix), 1, Limits().seconds)
     config, limits = runtime_config(args.runtime, check_allocation=args.harness_command == "run")
     library = config.get("gpu", {}).get("driver_library_dir")
     if library:
@@ -85,7 +110,7 @@ def dispatch(args: argparse.Namespace) -> dict:
         ):
             raise RelayError("GPU driver_library_dir must not overlap evaluator-only inputs")
     if args.harness_command == "check":
-        return {"task": task.name, "task_valid": True, "model_calls": 0, "scorer_calls": 0}
+        return _check_task(task, Path(config["runtime_env"]), config["cpus"], limits.seconds)
     resume = None
     extra_seconds = getattr(args, "extra_seconds", None)
     if extra_seconds is not None and not getattr(args, "resume_from", None):

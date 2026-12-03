@@ -7,6 +7,7 @@
     "embryo_reference": "/REPLACE/public/T2/embryo_reference_development.h5ad",
     "heart_reference": "/REPLACE/public/T2/heart_reference_development.h5ad"
   },
+  "report_metrics": ["board_summary.T2:embryo:val_interp.raw_mean", "board_summary.T2:heart:val_extrap.raw_mean"],
   "documentation_files": ["sources.json"],
   "outputs": [
     "predict.py"
