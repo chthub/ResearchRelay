@@ -28,7 +28,12 @@ export function installGpu(pi: ExtensionAPI, call: HostCall) {
 
   pi.registerTool({
     name: "gpu_status", label: "GPU job status", exposure: "direct", executionMode: "sequential",
-    description: "Get the state, elapsed and queued seconds, exit code, and stdout and stderr paths of one GPU job or all jobs in your experiment. States: queued, running, unknown, succeeded, failed, cancelled, timed_out, lost. An unknown Slurm submission is still being checked; wait for a state change before retrying. After a resume, previous_workspace identifies where a recovered job still writes its files.",
+    description: "Get the state, elapsed and queued seconds, exit code, and stdout and stderr paths of one GPU job or all jobs in your experiment. "
+      + "States: queued, running, unknown, succeeded, failed, cancelled, timed_out, lost. "
+      + "While a job is queued or running, pass a long wait_seconds (for example, 300) instead of polling. "
+      + "The call returns as soon as the state changes or the wait ends. "
+      + "An unknown Slurm submission is still being checked; wait for a state change before retrying. "
+      + "After a resume, previous_workspace identifies where a recovered job still writes its files.",
     parameters: Type.Object({
       job_id: Type.Optional(Type.String({ description: "Job ID returned by run_gpu; omit to list your experiment's jobs." })),
       wait_seconds: Type.Optional(Type.Number({ minimum: 0, description: "Wait up to this many seconds for a state change, bounded by the remaining role time. Defaults to 0." })),
