@@ -145,7 +145,14 @@ def _claim_text(records: list[dict], directories: dict[int, str] | None = None) 
     directories = directories or {}
     lines = []
     for claim in records:
-        comparison = f" vs. experiment {claim['versus']}" if "versus" in claim else ""
+        versus = claim.get("versus")
+        comparison = (
+            ""
+            if versus is None
+            else " vs. baseline"
+            if versus == 0
+            else f" vs. experiment {versus}"
+        )
         lines.append(
             f"- [{claim['index']}] {claim['kind']}, experiment {claim['experiment']}{comparison}: "
             f"{claim['statement']}\n  {claim['decided_by'] or 'Host'}: "
