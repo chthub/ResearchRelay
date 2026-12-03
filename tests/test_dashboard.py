@@ -1307,3 +1307,27 @@ def test_accepted_respond_closes_the_turn(tmp_path):
     turns = handle.stats["turns"]
     assert [open_ for *_, open_ in turns] == [False, False, True]
     assert [end - start for start, end, _ in turns] == [6, 2, 1]
+
+
+def test_session_entries_name_host_messages_and_hide_bridge_bookkeeping():
+    from researchrelay.dashboard.model.sessions import view_entry
+
+    def view(entry):
+        return view_entry(0, {"timestamp": "2026-12-01T00:00:00Z", **entry})
+
+    for ctype in ("harness_ready", "harness_call_request", "harness_tool_request"):
+        assert view({"type": "custom", "customType": ctype, "data": {"id": "1"}}) is None
+    question = view(user("The worker on experiment 2 asks:\nWhich seed?\n\nAnswer with respond."))
+    reminder = view(user("Your turn ended without an accepted response. Submit it."))
+    old_question = view(user("Experiment 1's worker has asked one question. Read the log."))
+    assert (question["src"], question["hint"]) == ("question", "Which seed?")
+    assert (reminder["src"], old_question["src"]) == ("reminder", "question")
+    assert view(user("Experiment 1 finished."))["src"] == "request"
+    reply = view(call("respond", response={"verdict": "revise", "feedback": "x"}))
+    assert reply["blocks"][0]["hint"] == "revise"
+    assert view(call("bash", command="ls -la\necho done"))["blocks"][0]["hint"] == "ls -la"
+    nested = result("codemode", "Script failed")
+    nested["message"]["details"] = {
+        "calls": [{"name": "read", "args": '{"path":"a.py","limit":5', "status": "error"}]
+    }
+    assert view(nested)["calls"] == [{"name": "read", "hint": "a.py", "err": True}]

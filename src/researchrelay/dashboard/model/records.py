@@ -126,6 +126,8 @@ class EventLog:
                 event = rows[index]
                 kind = self.kind(event)
                 number = experiment_number(event)
+                # A rejected respond records its validation error as the issue.
+                error = event.get("error") or event.get("issue")
                 result.append(
                     {
                         "seq": index + 1,
@@ -137,7 +139,7 @@ class EventLog:
                         "number": number,
                         "status": event.get("status"),
                         "error_type": event.get("error_type"),
-                        "error": str(event["error"])[:240] if event.get("error") else None,
+                        "error": str(error)[:240] if error else None,
                     }
                 )
             kinds: dict[str, int] = {}
