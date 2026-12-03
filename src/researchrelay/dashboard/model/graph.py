@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from pathlib import Path
 
 from ...harness.runfiles import read_json
 from .facts import ENDED_STATUS
+from .records import timestamp
+from .run import stage_spans
 
 GRAPH_FILE = "experiment-graph.json"
 KINDS = {"candidate", "study"}
@@ -140,10 +143,53 @@ def parse_graph(data) -> tuple[dict, list[str]]:
     return graph, warnings
 
 
+def graph_times(run) -> dict | None:
+    """Per-experiment times from the run's own records, as the Timeline view reads them.
+
+    An experiment runs from its dispatch to the end of its whole-experiment span (old runs: its
+    roles' first and last replies). Reviews that start after that end (review on use) are listed
+    separately. Times are seconds since the epoch; None when the run has no usable times.
+    """
+    facts = run.facts()
+    whole, reviews = stage_spans(facts, "assumption"), stage_spans(facts, "review")
+    roles = {r["id"]: r for r in facts["roles"]}
+    rows: dict[str, dict] = {}
+    for e in facts["experiments"]:
+        members = [roles[i] for i in e["members"] if i in roles]
+        whole.setdefault(e["n"], [])
+        if not whole[e["n"]]:
+            first = [m["first"] for m in members if m.get("first")]
+            last = [m["last"] for m in members if m.get("last")]
+            finished = e.get("completed") or facts["ended"]
+            if first:
+                end = max(last) if finished and last else None
+                whole[e["n"]] = [{"start": min(first), "end": end}]
+    for n, spans in whole.items():
+        if not spans:
+            continue
+        start = min(s["start"] for s in spans)
+        ends = [s["end"] for s in spans if s.get("end") is not None]
+        end = max(ends) if len(ends) == len(spans) else None
+        after = [r for r in reviews.get(n, []) if end is not None and r["start"] >= end]
+        later = [[r["start"], r["end"]] for r in after]
+        rows[str(n)] = {"start": start, "end": end, "reviews": later}
+    if not rows:
+        return None
+    parts = run.segments or (run,)
+    trail = run.trail()
+    last = timestamp(trail[-1].get("timestamp")) if trail else None
+    ends = [v for row in rows.values() for v in (row["end"], *(r[1] for r in row["reviews"]))]
+    return {
+        "start": min(min(part.started() for part in parts), *(r["start"] for r in rows.values())),
+        "end": max(v for v in (last, *ends) if v is not None) if facts["ended"] else time.time(),
+        "experiments": rows,
+    }
+
+
 def graph_view(run) -> dict:
     state = read_json(run.path / "state.json") or read_json(run.path / "result.json")
     ended = (run.path / "result.json").exists() or state.get("status") in ENDED_STATUS
-    view: dict = {"ended": ended, "graph": None, "error": None, "warnings": []}
+    view: dict = {"ended": ended, "graph": None, "error": None, "warnings": [], "times": None}
     path = graph_file(run)
     if path is None:
         return view
@@ -157,4 +203,5 @@ def graph_view(run) -> dict:
         view["error"] = f"{GRAPH_FILE}: {error}"
     else:
         view["graph"] = graph
+        view["times"] = graph_times(run)
     return view

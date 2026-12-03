@@ -1477,6 +1477,32 @@ def test_graph_file_in_the_closeout_directory_is_read(tmp_path, wrapped):
         {"from": 1, "to": [2], "type": "study_to_candidate", "note": "rerun on all data"}
     ]
     assert not (path / "experiment-graph.json").exists()
+    assert view["times"] is None  # the fixture run has no timed experiment spans
+
+
+def test_graph_times_come_from_the_run_records(tmp_path):
+    path = write_run(tmp_path, "done", status="completed")
+    write_graph(path, GRAPH)
+    stamp = "2026-11-05T00:{:02d}:00+00:00"
+    marks = [
+        ("assumption_start", 1, 1),
+        ("assumption_end", 1, 10),
+        ("assumption_start", 2, 12),
+        ("assumption_end", 2, 30),
+        ("review_start", 2, 40),
+        ("review_end", 2, 44),
+        ("assumption_start", 3, 31),
+    ]
+    with (path / "events.jsonl").open("a") as log:
+        for kind, number, minute in marks:
+            event = {"type": kind, "experiment": number, "timestamp": stamp.format(minute)}
+            log.write(json.dumps(event) + "\n")
+    times = graph_of(tmp_path, "done")["times"]
+    rows = times["experiments"]
+    assert rows["2"]["end"] - rows["2"]["start"] == 18 * 60
+    assert [b - a for a, b in rows["2"]["reviews"]] == [4 * 60]
+    assert rows["1"]["reviews"] == [] and "3" not in rows  # an unfinished span is not a time
+    assert times["start"] <= rows["1"]["start"] and times["end"] >= rows["2"]["reviews"][0][1]
 
 
 def test_graph_absent_while_running_and_after_the_run(tmp_path):
@@ -1487,12 +1513,14 @@ def test_graph_absent_while_running_and_after_the_run(tmp_path):
         "graph": None,
         "error": None,
         "warnings": [],
+        "times": None,
     }
     assert graph_of(tmp_path, "done") == {
         "ended": True,
         "graph": None,
         "error": None,
         "warnings": [],
+        "times": None,
     }
 
 

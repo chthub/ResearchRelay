@@ -122,7 +122,7 @@ function egSummary(g) {
 }
 
 const EG_KEY = {finding: "after study / result N", study_to_candidate: "full run of study N", transfer: "method from N", starts_from: "code from N", member: "blends N", recipe: "same recipe as N"};
-function egLegend(g) {
+function egLegend(g, m, times) {
   const rank = t => { const i = Object.keys(EG_KEY).indexOf(t); return i < 0 ? 99 : i; };
   const types = [...new Set(g.relations.map(r => r.type))].sort((a, b) => rank(a) - rank(b));
   const ico = inner => unsafe(`<svg width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true">${inner}</svg>`);
@@ -137,17 +137,40 @@ function egLegend(g) {
     <span>${ico(egDot({control: "better"}))}hollow: not reviewed</span>
     ${g.experiments.some(e => e.status === "not_accepted" && e.kind !== "study") ? html`<span>✗ score not accepted by review</span>` : ""}
     <span><svg width="10" height="12" aria-hidden="true"><path class="eg-base" d="M5 0V12"/></svg>baseline · higher is better</span>
-  </div>${types.length ? html`<div class="eg-legend eg-rel-key"><span class="eg-sep0">Chips: links written at closeout from the planner's records (the tree is the parent recorded by the run).</span>
+    ${times ? html`<span class="eg-sep"><svg width="22" height="8" aria-hidden="true"><rect class="eg-bar" x="0" y="1" width="14" height="6" rx="3"/><rect class="eg-rev" x="17" y="1.5" width="5" height="5" rx="1"/></svg>time (h:mm since the run started): dispatch to end, then a later review; hovering a row marks its dispatch and fades rows not finished by then</span>` : ""}
+  </div>${m.families.length ? html`<div class="eg-legend eg-rel-key"><span>Families:</span>${m.families.map((f, i) => html`<span><i class="eg-sw" style="background:var(${i < 8 ? `--cat-${i + 1}` : "--ink-3"})"></i>${f}</span>`)}</div>` : ""}${types.length ? html`<div class="eg-legend eg-rel-key"><span class="eg-sep0">Chips: links written at closeout from the planner's records (the tree is the parent recorded by the run).</span>
     ${types.map(t => html`<span><span class="eg-chip">${EG_KEY[t] || `${t} N`}</span>${T.relation[t]?.[1] || ""}</span>`)}</div>` : ""}`;
 }
 
-function egDetail(e, m, g) {
+const egClock = s => `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}`;
+// Times relative to the run start; ticks at round steps, at most about four labels.
+function egTime(times) {
+  if (!times) return null;
+  const span = Math.max(60, times.end - times.start), at = t => (t - times.start) / span * 100;
+  const step = [5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 720, 1440, 2880].map(x => x * 60).find(x => span / x <= 4) || span;
+  const ticks = [];
+  for (let t = 0; t <= span; t += step) ticks.push(t);
+  return {span, at, ticks, rel: t => t - times.start, of: n => times.experiments[n]};
+}
+function egTimeCell(n, a) {
+  const parts = a.ticks.map(t => `<line class="eg-grid" x1="${t / a.span * 100}%" x2="${t / a.span * 100}%" y1="0" y2="${EG_ROW}"/>`);
+  const x = n ? a.of(n) : null;
+  if (x) {
+    const p0 = a.at(x.start), p1 = x.end == null ? 100 : a.at(x.end);
+    parts.push(`<rect class="eg-bar${x.end == null ? " eg-live" : ""}" x="${p0}%" y="${EG_ROW / 2 - 3}" width="${Math.max(.6, p1 - p0)}%" height="6" rx="3"/>`);
+    for (const [r0, r1] of x.reviews) parts.push(`<rect class="eg-rev" x="${a.at(r0)}%" y="${EG_ROW / 2 - 2.5}" width="${Math.max(.8, a.at(r1) - a.at(r0))}%" height="5" rx="1"/>`);
+  }
+  return unsafe(`<svg width="100%" height="${EG_ROW}" aria-hidden="true">${parts.join("")}</svg>`);
+}
+
+function egDetail(e, m, g, a) {
   const kids = m.kids.get(e.number), go = n => html`<button class="eg-link" data-gsel="${n}">${n}</button>`;
-  const rel = m.pairs.filter(p => p.from === e.number || p.to === e.number);
+  const rel = m.pairs.filter(p => p.from === e.number || p.to === e.number), x = a?.of(e.number);
   return html`<div class="eg-detail" data-key="d${e.number}">
     <dl class="kv">
       <dt>Experiment</dt><dd>${e.number} · ${T.kind[e.kind]}${e.family ? ` · ${e.family}` : ""}${e.status ? ` · ${T.review_status[e.status]}` : ""}</dd>
       <dt>Parent</dt><dd>${e.parent ? go(e.parent) : "baseline"}${kids.length ? html` · children ${kids.map((k, i) => html`${i ? ", " : ""}${go(k)}`)}` : ""}</dd>
+      ${x ? html`<dt>Time</dt><dd>dispatched ${egClock(a.rel(x.start))}, ${x.end == null ? "still running" : `ended ${egClock(a.rel(x.end))}`}${x.reviews.map(r => `, reviewed ${egClock(a.rel(r[0]))}`).join("")} (h:mm since the run started)</dd>` : ""}
       ${e.kind === "study" ? html`<dt>Conclusion</dt><dd>${e.conclusion ? T.conclusion[e.conclusion] : "—"}</dd>`
         : html`<dt>Score</dt><dd>${egScore(e.score)}${e.control ? ` · ${EG_VS[e.control]}` : ""}${e.control_gain != null ? ` (${egSigned(e.control_gain)} percentage points)` : ""}</dd>`}
       ${e.method ? html`<dt>Method</dt><dd>${e.method}</dd>` : ""}
@@ -162,24 +185,28 @@ function egDetail(e, m, g) {
 function GraphView(d, st) {
   if (!d.graph) return html`<div class="empty">${d.ended ? "No relationship graph has been written for this run." : "Run in progress: the relationship graph is written when the run is audited."}</div>`;
   const g = d.graph, m = egModel(g), sel = m.by.has(st.sel) ? st.sel : null, pinned = sel ? m.related.get(sel) : new Set();
-  const treeW = Math.max(egCx(m.depth) + 40, 76), a = m.axis;
-  const head = html`<div class="eg-head"><div>Experiment</div><div>${m.families.length ? "Family" : ""}</div><div>Method <span class="dim">· compared with</span></div>
+  const tm = egTime(d.times), treeW = Math.max(egCx(m.depth) + 40, 76), a = m.axis;
+  const head = html`<div class="eg-head"><div>Experiment</div><div class="eg-fam-h">${m.families.length ? "Family" : ""}</div><div>Method <span class="dim">· compared with</span></div>
+    ${tm ? html`<div class="eg-ticks">${tm.ticks.map(t => html`<span style="left:${t / tm.span * 100}%">${egClock(t)}</span>`)}</div>` : ""}
     <div class="eg-ticks">${a ? a.ticks.map(t => html`<span style="left:${a.x(t)}%">${a.label(t)}</span>`) : ""}</div></div>`;
   const rows = m.rows.map(r => {
-    const e = r.e, n = r.n, fam = e?.family ? m.families.indexOf(e.family) : -1;
+    const e = r.e, n = r.n, fam = e?.family ? m.families.indexOf(e.family) : -1, x = n && tm ? tm.of(n) : null;
     const cls = ["eg-row", m.chain.has(n) ? "chain" : "", pinned.has(n) ? "pin" : "", n === sel ? "open" : ""].join(" ");
     const badges = [n && n === g.selected ? html`<span class="badge sm t-run">Selected</span>` : "", n && n === g.best ? html`<span class="badge sm t-ok">Best score</span>` : ""];
-    const row = html`<div class="${cls}" data-key="r${n}" ${n ? unsafe(`data-gsel="${n}" tabindex="0" data-rel="${[...m.related.get(n)].join(" ")}"`) : ""}>
+    const attrs = n ? `data-gsel="${n}" tabindex="0" data-rel="${[...m.related.get(n)].join(" ")}"${x ? ` data-t0="${tm.rel(x.start)}" data-t1="${x.end == null ? "" : tm.rel(x.end)}"` : ""}` : "";
+    const row = html`<div class="${cls}" data-key="r${n}" ${unsafe(attrs)}>
       <div class="eg-c-tree">${egTree(r, m, treeW)}</div>
-      <div class="eg-c-fam">${fam >= 0 ? html`<i class="eg-sw" style="background:var(${fam < 8 ? `--cat-${fam + 1}` : "--ink-3"})"></i>${e.family}` : ""}</div>
+      <div class="eg-c-fam" title="${e?.family || ""}">${fam >= 0 ? html`<i class="eg-sw" style="background:var(${fam < 8 ? `--cat-${fam + 1}` : "--ink-3"})"></i><span class="eg-fam-name">${e.family}</span>` : ""}</div>
       <div class="eg-c-main">${n ? html`${badges}<span class="eg-method">${e.method || ""}</span>${egChips(n, m)}${e.versus ? html`<span class="eg-vs">${e.versus}</span>` : ""}` : html`<span class="dim">${plural(m.kids.get(0).length, "experiment")} start here</span>`}</div>
+      ${tm ? html`<div class="eg-c-time">${egTimeCell(n, tm)}</div>` : ""}
       <div class="eg-c-axis">${egAxisCell(r, m, g)}</div>
     </div>`;
-    return n === sel ? html`${row}${egDetail(e, m, g)}` : row;
+    return n === sel ? html`${row}${egDetail(e, m, g, tm)}` : row;
   });
-  return html`<p class="eg-sum">${egSummary(g)}</p>${egLegend(g)}
+  return html`<p class="eg-sum">${egSummary(g)}</p>
     ${d.warnings.length ? html`<p class="viewnote">File warnings: ${d.warnings.join("; ")}</p>` : ""}
-    <div class="eg-tree" style="--eg-tree:${treeW}px">${head}${rows}</div>
+    <div class="eg-tree ${tm ? "timed" : ""}" style="--eg-tree:${treeW}px" ${tm ? unsafe(`data-tspan="${tm.span}"`) : ""}>${head}${rows}<div class="eg-cursor" hidden></div></div>
+    ${egLegend(g, m, tm)}
     ${g.note ? html`<p class="foot">Note: ${g.note}</p>` : ""}`;
 }
 
@@ -189,14 +216,26 @@ function egFit() {
   for (const el of list) el.classList.remove("eg-gone");
   const narrow = [...list].filter(el => el.clientWidth < 64);
   for (const el of narrow) el.classList.add("eg-gone");
+  egHighlight(null);
 }
 
-// Hovering or focusing a row or chip lights up the rows it is related to; clicking pins it (app.js).
+// Hovering or focusing a row or chip lights up the rows it is related to and marks the row's dispatch time;
+// rows whose result was not in yet at that moment fade. Leaving restores the pinned row (clicked, app.js).
 function egHighlight(el) {
   const box = root.querySelector(".eg-tree");
   if (!box) return;
-  const want = new Set(el ? el.dataset.rel.split(" ") : []);
-  for (const row of box.querySelectorAll(".eg-row[data-gsel]")) row.classList.toggle("hl", want.has(row.dataset.gsel));
+  if (!el && A.gr.sel != null) el = box.querySelector(`.eg-row[data-gsel="${A.gr.sel}"]`);
+  const want = new Set(el ? el.dataset.rel.split(" ") : []), row = el?.closest(".eg-row");
+  const t = row?.dataset.t0 != null ? Number(row.dataset.t0) : null;
+  for (const r of box.querySelectorAll(".eg-row[data-gsel]")) {
+    r.classList.toggle("hl", want.has(r.dataset.gsel));
+    const later = t != null && r.dataset.t0 != null && !want.has(r.dataset.gsel) && (r.dataset.t1 === "" || Number(r.dataset.t1) > t);
+    r.classList.toggle("later", later);
+  }
+  const cursor = box.querySelector(".eg-cursor"), cell = row?.querySelector(".eg-c-time");
+  if (!cursor) return;
+  cursor.hidden = t == null || !cell;
+  if (!cursor.hidden) cursor.style.left = `${cell.offsetLeft + t / Number(box.dataset.tspan) * cell.clientWidth}px`;
 }
 document.addEventListener("mouseover", e => { if (e.target.closest?.(".eg-tree")) egHighlight(e.target.closest("[data-rel]")); });
 document.addEventListener("mouseleave", e => { if (e.target.classList?.contains("eg-tree")) egHighlight(null); }, true);

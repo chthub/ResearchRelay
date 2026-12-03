@@ -479,9 +479,14 @@ The view is a tree table: one row per experiment under its parent (children in n
 the selected experiment's parent chain drawn heavier. Each row shows the family, the method and what
 it was compared with, and on a score axis shared by all rows the candidate's score with its verdict
 against its own control (filled when accepted by review); a study shows its conclusion instead. The
-baseline is a reference line on the axis. Other relations are chips on the target row, each kind explained in the legend; hovering a row
-or chip highlights the related rows, and clicking a row opens its full text and relation notes.
-Text fields are shown as written.
+baseline is a reference line on the axis. A time column between the method and the score shows each
+experiment from dispatch to end on an axis shared by all rows, with a later review (review on use)
+as a separate mark. These times come from the run's own records (the whole-experiment and review
+spans the Timeline view reads, `graph_times`), not from the file; without usable times the column is
+left out. Other relations are chips on the target row, explained in the legend below the table.
+Hovering a row or chip highlights the related rows, draws a line at the row's dispatch time and fades
+rows whose results were not in by then; clicking a row pins this and opens its full text and relation
+notes. Text fields are shown as written.
 
 | Field | Required | Meaning |
 |---|---|---|
