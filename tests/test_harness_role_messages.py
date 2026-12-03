@@ -1,6 +1,11 @@
 """Examples of the text each role actually receives."""
 
+from pathlib import Path
+
+import pytest
+
 from researchrelay.harness.role_messages import role_message
+from researchrelay.harness.task import Evaluator, Task
 
 EVALUATION = {"valid": True, "passed": True, "score": 0.9616802575, "metrics": {"private": []}}
 PATH = "/work/worker_reviewer2/evaluation.json"
@@ -107,23 +112,38 @@ The assignment stays unchanged."""
     )
 
 
-def test_first_worker_message():
+@pytest.mark.parametrize(
+    "generate,finalize,timing,phase",
+    [
+        (True, False, "before scoring", "development"),
+        (False, True, "at delivery if your submission is selected", "delivery"),
+        (
+            True, True, "before scoring and again at delivery if your submission is selected",
+            "development before scoring and delivery when producing the delivery outputs",
+        ),
+    ],
+    ids=["before-scoring", "delivery", "both"],
+)
+def test_first_worker_message(generate, finalize, timing, phase):
+    task = Task(
+        "curve", "Fit a curve.", {}, ("predict.py",),
+        Evaluator(
+            Path("."), ("score.py",),
+            generate=("predict.py",) if generate else None,
+            finalize=("predict.py",) if finalize else None,
+            delivery_inputs={"query": Path("query.csv")},
+            parameters={"threshold": 0.95, "center": True},
+        ),
+        role_instructions={"worker": "# Worker guidance\n\nKeep the row order.\n"},
+    )
+    delivery_inputs = (
+        "\nAt delivery, these inputs are added or replaced: query at /inputs/data/query."
+        if finalize else ""
+    )
     message = role_message(
         "worker",
         {
-            "task": {
-                "instructions": "Fit a curve.",
-                "role_instruction": "# Worker guidance\n\nKeep the row order.\n",
-                "outputs": ["predict.py"],
-                "execution_contract": {
-                    "request": {
-                        "candidate": "/inputs/candidate",
-                        "phase": "development or delivery",
-                        "parameters": {"threshold": 0.95, "center": True},
-                    },
-                    "delivery_inputs": {"query": "/inputs/data/query"},
-                },
-            },
+            "task": task.public_view("worker"),
             "run_limits": LIMITS,
             "number": 2,
             "instruction": "Fit a polynomial.\nKeep the public interface.",
@@ -138,7 +158,7 @@ def test_first_worker_message():
     )
     assert (
         message
-        == """Task: Fit a curve.
+        == f"""Task: Fit a curve.
 
 # Worker guidance
 
@@ -146,14 +166,10 @@ Keep the row order.
 
 Required outputs: predict.py
 
-The host runs the task's configured command to produce outputs before scoring, \
-at delivery if your submission is selected, or both, depending on the task.
-During those runs, your submitted files are read-only at /inputs/candidate, \
-and new outputs go to /work/output.
-In the JSON passed to the command, request.phase is development before scoring \
-and delivery when producing the delivery outputs.
-The command receives request.parameters = {"threshold": 0.95, "center": true}.
-At delivery, these inputs are added or replaced: query at /inputs/data/query.
+The host runs the task's configured command to produce outputs {timing}.
+Your submitted files are read-only at /inputs/candidate, and new outputs go to /work/output.
+In the JSON passed to the command, request.phase is {phase}.
+The command receives request.parameters = {{"threshold": 0.95, "center": true}}.{delivery_inputs}
 
 CPUs assigned to this experiment: 2.
 

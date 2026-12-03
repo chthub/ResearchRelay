@@ -43,18 +43,27 @@ def _generator_context(contract: dict) -> str:
     if not contract:
         return ""
     request = contract["request"]
+    before_scoring = "development" in contract["phases"]
+    at_delivery = "delivery" in contract["phases"]
+    if before_scoring and at_delivery:
+        timing = "before scoring and again at delivery if your submission is selected"
+        phase = "development before scoring and delivery when producing the delivery outputs"
+    elif before_scoring:
+        timing = "before scoring"
+        phase = "development"
+    else:
+        timing = "at delivery if your submission is selected"
+        phase = "delivery"
     lines = [
-        "The host runs the task's configured command to produce outputs before scoring, "
-        "at delivery if your submission is selected, or both, depending on the task.",
-        f"During those runs, your submitted files are read-only at {request['candidate']}, "
+        f"The host runs the task's configured command to produce outputs {timing}.",
+        f"Your submitted files are read-only at {request['candidate']}, "
         "and new outputs go to /work/output.",
-        "In the JSON passed to the command, request.phase is development before scoring "
-        "and delivery when producing the delivery outputs.",
+        f"In the JSON passed to the command, request.phase is {phase}.",
     ]
     if parameters := request["parameters"]:
         parameters_json = json.dumps(parameters, ensure_ascii=False)
         lines.append(f"The command receives request.parameters = {parameters_json}.")
-    if inputs := contract.get("delivery_inputs"):
+    if at_delivery and (inputs := contract.get("delivery_inputs")):
         lines.append(
             f"At delivery, these inputs are added or replaced: {_input_locations(inputs)}."
         )

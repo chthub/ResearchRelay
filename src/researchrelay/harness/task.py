@@ -398,9 +398,14 @@ class Task:
                 "request": {
                     "candidate": "/inputs/candidate",
                     "inputs": {name: "/inputs/data/" + name for name in self.inputs},
-                    "phase": "development or delivery",
                     "parameters": self.evaluator.parameters,
                 },
+                "phases": [
+                    phase for phase, command in (
+                        ("development", self.evaluator.generate),
+                        ("delivery", self.evaluator.finalize),
+                    ) if command is not None
+                ],
                 "delivery_inputs": {
                     name: "/inputs/data/" + name for name in self.evaluator.delivery_inputs
                 },

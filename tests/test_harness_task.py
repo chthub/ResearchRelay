@@ -255,9 +255,9 @@ def test_program_contract_only_gives_worker_public_program_io(tmp_path):
         "request": {
             "candidate": "/inputs/candidate",
             "inputs": {"numbers": "/inputs/data/numbers"},
-            "phase": "development or delivery",
             "parameters": {"target": "a new domain", "seed": 7},
         },
+        "phases": ["development", "delivery"],
         "delivery_inputs": {"delivery_numbers": "/inputs/data/delivery_numbers"},
     }
     assert public["outputs"] == ["answer.txt"]
