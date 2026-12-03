@@ -16,7 +16,8 @@ and use `make test-vec` to run `tests/vec/` and the three baseline test files in
 
 - `researchrelay harness check` validates the task and its reported metrics. If there is a
   baseline, it runs the baseline in the usual evaluator sandboxes and checks that the
-  evaluation provides the declared metrics. With `--runtime`, it also validates runtime
+  evaluation provides the declared metrics. It validates any contribution declaration and its
+  command file without running that command. With `--runtime`, it also validates runtime
   and provider settings and uses the configured Python environment for evaluation.
 - `researchrelay harness prepare` requires a runtime file, validates the task and runtime
   configuration without running the evaluator, and prints a run plan: models and tools by
@@ -59,13 +60,14 @@ flowchart LR
    immediately; an approved study is `accepted`, and its finding goes to the planner.
    Batch mode reports once the submitted batch finishes. Rolling mode reports new results as
    experiments finish and groups arrivals while the planner is busy.
-3. **Review on use.** Naming a scored candidate as a parent or delivery selection triggers review.
+3. **Review on use.** Naming a scored candidate as a parent, delivery selection, or contribution
+   claim triggers review.
    `_dispatch_ready` runs one review for a parent even if several children are waiting. Independent
    work can use the other slots. The host verifies the scoring fingerprint before review. State
    records `scored`, `under_review`, `accepted`, or `not_accepted`. Children start after acceptance;
    if the parent cannot be accepted, the host drops them and tells the planner. Invalid evaluations
    still go to review immediately. The `review_start` and `review_end` events record the
-   `trigger`: `parent`, `selection`, `study`, or `invalid_evaluation`. The dashboard shows
+   `trigger`: `parent`, `selection`, `contribution`, `study`, or `invalid_evaluation`. The dashboard shows
    it in the Events list. A `revise` reopens the same worker and reviewer sessions, up to
    `max_worker_retries`. Candidate repairs only rescore if the fingerprint changed or the previous
    evaluation was invalid. Fingerprints cover relative paths, SHA-256 file digests and symlink
@@ -73,11 +75,23 @@ flowchart LR
 4. **Stop and select.** Delivery can use the baseline or a candidate; studies cannot be selected.
    If a selection cannot be accepted, the planner chooses again. The host never ranks candidates
    or stops on its own. In rolling mode a stop while work remains drains admitted experiments;
-   the planner then sees the remaining results and makes its final decision.
+   the planner then sees the remaining results and makes its final decision. Tasks can declare
+   contribution kinds and a command (`harness/plugins/contributions.py`). After the selection
+   is accepted, the plugin settles review-on-use for claimed candidates and sends a snapshot of
+   the claims, experiments, full evaluations and measured costs to the command. The command
+   decides task-specific merit; a claim cannot stand if its experiment was not accepted.
+   The planner can replace the list in one follow-up turn if any claims were rejected. Each
+   submitted batch of new claims runs the command once; unchanged claims retain their verdicts.
+   Command failures and malformed output leave affected claims unassessed without changing
+   the selection. Assessment runs are recorded by `contribution_assessment_start` and
+   `contribution_assessment_end`.
 5. **Deliver and finish review.** The host runs `evaluator.finalize` on the delivery inputs
    when configured; otherwise, it copies the declared outputs. The finish reviewer sees the
    candidate, delivery, execution facts and, for generated output, the generation request.
    It returns `verdict`, `feedback` and `goal_met` and may request an implementation repair.
+   It also sees the assessed claims and decides only those the command marked `needs_review`.
+   These decisions do not open a repair loop for claims. They describe the evidence available
+   at assessment; a delivery repair does not reopen that assessment.
    Only an approved delivery is published, with an atomic directory rename to `delivery/`.
 
 The budgets are run-wide: wall-clock seconds, experiment count (`candidates` counts both
@@ -184,6 +198,7 @@ composed by a model.
 |---|---|---|---|
 | Generation (`evaluator.generate`, `finalize`) | candidate, public inputs (finalization adds or replaces inputs via `delivery_inputs`), request | no `private_inputs`; finalization may see development targets explicitly supplied as `delivery_inputs` | no |
 | Scoring (`evaluator.command`) | candidate, public inputs, evaluator directory, generated outputs when present, `private_inputs`, request | **yes** | no |
+| Contribution assessment (`contributions.command`) | selected candidate, public inputs, evaluator directory, `private_inputs`, request | **yes** | no |
 | Research roles | public inputs, `/materials/baseline`, shared `/work` | never | model socket and optional logged proxy |
 
 The scorer receives `/inputs/request/request.json` and writes `/work/result.json`. Tasks that
@@ -193,7 +208,10 @@ An evaluation is a JSON object
 `{valid, score, passed, metrics, feedback}` (`task.Evaluation`). An invalid candidate scores
 `null`. Failed development generation and evaluator terminations by the memory guard return
 invalid evaluations. Sandbox startup errors, ordinary scorer crashes and malformed scorer
-results stop the run.
+results stop the run. The optional contribution command runs from `/inputs/evaluator`, with the
+same request and result file paths as scoring. Its argv and kind declaration are part of the
+saved evaluation contract, and its code is covered by the same evaluator directory digest.
+Assessment is optional and has no role in choosing or approving the delivery.
 
 Without a finalize command, delivery copies the selected candidate's declared outputs.
 A failed finalizer or missing finalizer output can use the final repair. Workers receive the
@@ -414,7 +432,8 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   `python -m researchrelay.harness audit --run RUN [--plugin FILE.py|module ...]` writes a new
   timestamped report directory and never runs candidates, scorers or models. The built-in
   audit reads each trajectory and native session once per segment. It reports per-experiment
-  scores and repairs, timing, model latency, provider errors, tool usage, literal writes
+  scores and repairs, contribution counts by kind and status, timing, model latency, provider
+  errors, tool usage, literal writes
   outside each role's workspace, and continuation accounting. Continuations sum counts
   and list interruption gaps; each segment keeps its own tool table. Missing measurements
   stay unavailable. The dashboard and audit share timing helpers in `harness/events.py` and
@@ -443,7 +462,7 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
 
 `python -m researchrelay.dashboard` serves a read-only page on `127.0.0.1` for live and
 finished runs: score and timeline per experiment, the experiment graph written at closeout,
-sessions, model usage and cost, events and
+contribution claims and their status, sessions, model usage and cost, events and
 the effective mounts of every role (`src/researchrelay/dashboard/`). The prompt view shows the
 sections stored in each role instance's session. The harness-bridge extension replaces Pi's preamble
 before sending the prompt. The session view labels each host message as a request, a worker
@@ -523,12 +542,12 @@ relation notes; a second click, a click elsewhere or Esc unpins it. Text fields 
 
 | Path | Contents |
 |---|---|
-| `state.json`, `result.json` | status, history, selection, budgets, quota waits |
+| `state.json`, `result.json` | status, history, selection, optional contributions, budgets, quota waits |
 | `events.jsonl` | typed lifecycle events |
 | `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
 | `evaluation-contract.json` | host-only evaluator settings, evaluator file digest, input paths, and baseline presence required for resume |
 | `work/` | the shared research tree above |
-| `evaluations/execution_N/` | each generation and scoring sandbox: request, outputs, logs |
+| `evaluations/execution_N/` | each generation, scoring and assessment sandbox: request, outputs, logs |
 | `gpu-jobs/<job-id>/` | optional host-only GPU launch spec and record; job logs and a reviewer copy inside the experiment directory |
 | `agents/<role>/` | per-role Pi home, logs, host bookkeeping, mount snapshot |
 | `sessions/` | native Pi sessions, kept outside the shared tree |

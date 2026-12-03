@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .events import event_intervals, intervals_summary, seconds
+from .plugins.contributions import counts as contribution_counts
 from .requests import read_request
 from .runfiles import (
     UsageCollector,
@@ -794,6 +795,12 @@ def _segment(run_dir: Path, out_dir: Path, private_paths: list[str]) -> dict:
                 f"  Conclusion: {e['conclusion']}. {e['statement']}",
                 f"  Summary and evidence paths: `{e['summary_path']}`",
             ]
+    if "contributions" in result:
+        report["contributions"] = contribution_counts(result["contributions"])
+        lines += ["", "## Contributions", "", "| Kind | Status | Count |", "|---|---|---:|"]
+        for kind, statuses in report["contributions"].items():
+            for status, total in statuses.items():
+                lines.append(f"| {kind} | {status} | {total} |")
     lines += ["", "| Stage | Sum s | Union s | Peak | Source |", "|---|---:|---:|---:|---|"]
     for name, s in stages.items():
         lines.append(

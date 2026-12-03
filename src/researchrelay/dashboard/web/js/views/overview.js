@@ -90,6 +90,10 @@ function OverviewView(s, t) {
       <section style="min-width:0">${ComboChart(s, t)}</section>
       <section>${side}</section>
     </div>
+    ${s.result.contributions?.length ? html`<section>
+      <div class="sec-h"><h2>Contributions</h2></div>
+      <ul>${s.result.contributions.map(c => html`<li><b>${c.kind}</b> · Experiment ${c.experiment} · ${c.status.replaceAll("_", " ")}: ${c.statement}</li>`)}</ul>
+    </section>` : ""}
     ${SegmentTable(s)}
     ${s.experiments.length ? ExperimentTable(s, sortExperiments(s.experiments)) : Empty("No experiments yet", "Each experiment is listed here once the planner submits it.")}
     <p class="foot">Order: in-progress first, then by score, highest first. The vs-baseline bar is scaled to this run’s largest difference; teal is above baseline, orange below; red is reserved for run failures. Click a row for experiment details.</p>`;

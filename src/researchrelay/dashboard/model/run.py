@@ -139,6 +139,10 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
     baseline = facts["baseline"]
     base_score = number(baseline.get("score")) if baseline.get("valid") is True else None
     running = set(facts["state"].get("running_experiments", []))
+    contributed = {
+        claim["experiment"] for claim in facts["state"].get("contributions", [])
+        if claim["status"] == "accepted"
+    }
     jobs = defaultdict(list)
     for job in gpu.view(facts["gpu_jobs"], now):
         jobs[job["experiment"]].append(job)
@@ -188,6 +192,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
                 "kind": e["kind"],
                 "review_status": e["review_status"],
                 "selected": e["n"] == selected,
+                **({"has_contribution": True} if e["n"] in contributed else {}),
                 "attempts": e["attempts"],
                 "repairs": e["repair_round"],
                 "start": start,
@@ -382,6 +387,10 @@ def summary(run, profiles) -> dict:
             "target": profile.get("target"),
             "goal_met": state.get("goal_met"),
             "delivered": state.get("delivered"),
+            **({"contributions": [
+                {key: claim[key] for key in ("kind", "experiment", "status", "statement")}
+                for claim in state["contributions"]
+            ]} if "contributions" in state else {}),
         },
         "budget": {
             "experiments": {

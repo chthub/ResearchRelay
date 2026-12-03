@@ -46,6 +46,7 @@ def run_audit(run_dir: Path, plugins: list[str], options: dict | None = None) ->
     builtin_out.mkdir()
     report = builtin_audit.audit(run_dir, builtin_out, private_paths=private_paths)
     write_json(builtin_out / "report.json", report)
+    contributions = {key: report[key] for key in ("contributions",) if key in report}
     # Preserve the manifest's ordered report list for existing consumers.
     results = [{"plugin": "builtin", "output": str(builtin_out)}]
     for index, (name, label, module) in enumerate(modules, 1):
@@ -59,6 +60,6 @@ def run_audit(run_dir: Path, plugins: list[str], options: dict | None = None) ->
             raise RelayError(f"Audit plugin must return a dict: {name}")
         write_json(plugin_out / "report.json", report)
         results.append({"plugin": name, "output": str(plugin_out)})
-    manifest = {"run": str(run_dir), "output": str(out), "plugins": results}
+    manifest = {"run": str(run_dir), "output": str(out), "plugins": results, **contributions}
     write_json(out / "manifest.json", manifest)
     return manifest
