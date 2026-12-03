@@ -4,6 +4,7 @@ from researchrelay.harness.role_messages import role_message
 
 EVALUATION = {"valid": True, "passed": True, "score": 0.9616802575, "metrics": {"private": []}}
 PATH = "/work/worker_reviewer2/evaluation.json"
+LIMITS = {"seconds": 2700, "experiments": 2, "calls": 200}
 
 
 def test_first_planning_message():
@@ -12,7 +13,7 @@ def test_first_planning_message():
         {
             "task": {
                 "instructions": "Fit a curve.\nKeep the inputs fixed.",
-                "role_instruction": "Choose a useful comparison.",
+                "role_instruction": "# Planning guidance\n\nChoose a useful comparison.\n",
                 "inputs": {"train": "/inputs/data/train", "query": "/inputs/data/query"},
                 "outputs": ["predict.py"],
                 "delivery_outputs": ["predict.py"],
@@ -21,7 +22,7 @@ def test_first_planning_message():
                 "evaluation": {"valid": True, "passed": False, "score": 0.579593},
                 "evaluation_path": "/work/baseline-evaluation.json",
             },
-            "run_limits": {"seconds": 2700, "experiments": 2, "calls": 200},
+            "run_limits": LIMITS,
             "remaining_wall_seconds": 2699,
             "remaining_candidates": 2,
             "remaining_model_calls": 200,
@@ -35,12 +36,19 @@ def test_first_planning_message():
         message
         == """Task: Fit a curve.
 Keep the inputs fixed.
-Role guidance: Choose a useful comparison.
+
+# Planning guidance
+
+Choose a useful comparison.
+
 Inputs: train at /inputs/data/train, query at /inputs/data/query
 Required outputs: predict.py
+
 Baseline: Score 0.5796 (valid, goal not met). Evaluation file: /work/baseline-evaluation.json
 Run limits: 45 min, 2 experiments, 200 model calls.
+
 Free worker slots: 2.
+
 Decide what to try next or select a candidate."""
     )
 
@@ -102,7 +110,12 @@ def test_first_worker_message():
     message = role_message(
         "worker",
         {
-            "task": {"instructions": "Fit a curve.", "outputs": ["predict.py"]},
+            "task": {
+                "instructions": "Fit a curve.",
+                "role_instruction": "# Worker guidance\n\nKeep the row order.\n",
+                "outputs": ["predict.py"],
+            },
+            "run_limits": LIMITS,
             "number": 2,
             "instruction": "Fit a polynomial.\nKeep the public interface.",
             "output_directory": "/work/worker_reviewer2/output",
@@ -117,13 +130,23 @@ def test_first_worker_message():
     assert (
         message
         == """Task: Fit a curve.
+
+# Worker guidance
+
+Keep the row order.
+
 Required outputs: predict.py
+
 CPUs assigned to this experiment: 2.
+
 Experiment 2.
 Assignment: Fit a polynomial.
 Keep the public interface.
 Starting source: baseline at /materials/baseline
 Your output directory: /work/worker_reviewer2/output
+
+The host scores your output after submission, and you see that score only if the review sends \
+the work back.
 Implement the assignment and save the required files."""
     )
 
@@ -155,6 +178,7 @@ def test_first_experiment_review_message():
     message = role_message(
         "experiment_reviewer",
         {
+            "run_limits": LIMITS,
             "number": 2,
             "instruction": "Fit a polynomial.",
             "summary": "Saved predict.py.",
@@ -172,6 +196,7 @@ Assignment: Fit a polynomial.
 Candidate: /work/worker_reviewer2/output
 Worker summary: Saved predict.py.
 Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+
 Review the implementation and saved evidence."""
     )
 
@@ -205,6 +230,7 @@ def test_finish_review_message():
     message = role_message(
         "finish_reviewer",
         {
+            "run_limits": LIMITS,
             "selection": {
                 "number": 2,
                 "candidate": "/work/worker_reviewer2/output",
@@ -228,6 +254,7 @@ Assignment: Fit a polynomial.
 Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
 The host generated the delivery to /materials/delivery.
 Generation request: /materials/generation_request/request.json
+
 Review the delivery and assess whether it meets the task goal."""
     )
 

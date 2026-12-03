@@ -227,15 +227,16 @@ in its own bubblewrap sandbox with fixed directories:
 
 Every role can read the shared `/work` tree. The experiment reviewer has read-only access
 to all of `/work` and inspects the candidate, checks and evaluation saved by the worker and
-host. It can use its existing private Pi home for scratch files; the host saves its
-accepted response in the experiment directory as `review.json` for the worker.
+host. The host saves the accepted review in the experiment directory as `review.json`
+for the worker.
 The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
 
 The engine composes plain-text messages in `harness/role_messages.py`. The structured journal
 stays read-only at `/materials/host/request.jsonl` (`harness/requests.py`). A fresh role gets
-its assignment, task guidance and limits; updates reuse the session context. A planning update includes new scores, review verdicts
-and findings with links to full evaluations, plus only the experiment numbers for active
+its assignment and task guidance; only the planner gets run-wide limits. Updates reuse the
+session context. A planning update includes new scores, review verdicts and findings with
+links to full evaluations, plus only the experiment numbers for active
 and queued work. Roles can look up earlier details in the request log. Host bookkeeping
 stays in `agents/<role>/host/` and is never mounted.
 

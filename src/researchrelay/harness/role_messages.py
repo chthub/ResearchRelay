@@ -29,30 +29,37 @@ def _source(number: int | None, path: str | None) -> str:
     return f"Starting source: {'baseline' if number == 0 else f'experiment {number}'} at {path}"
 
 
-def _task(request: dict) -> list[str]:
+def _lines(*parts: str) -> str:
+    return "\n".join(filter(None, parts))
+
+
+def _task_blocks(role: str, request: dict) -> list[str]:
     task = request.get("task", {})
     outputs = task.get("outputs", [])
     delivery = task.get("delivery_outputs", outputs)
     baseline = request.get("baseline") or {}
-    limits = request.get("run_limits", {})
+    limits = request.get("run_limits", {}) if role == "planner" else {}
+    inputs = ", ".join(f"{key} at {path}" for key, path in task.get("inputs", {}).items())
     return [
         _label("Task", task.get("instructions")),
-        _label("Role guidance", task.get("role_instruction")),
-        _label(
-            "Inputs", ", ".join(f"{key} at {path}" for key, path in task.get("inputs", {}).items())
+        (task.get("role_instruction") or "").strip(),
+        _lines(
+            _label("Inputs", inputs),
+            _label("Required outputs", ", ".join(outputs)),
+            _label("Delivery outputs", ", ".join(delivery)) if delivery != outputs else "",
+            _label("Documentation", ", ".join(task.get("documentation_files", []))),
         ),
-        _label("Required outputs", ", ".join(outputs)),
-        _label("Delivery outputs", ", ".join(delivery)) if delivery != outputs else "",
-        _label("Documentation", ", ".join(task.get("documentation_files", []))),
-        _label(
-            "Baseline", _evaluation(baseline.get("evaluation"), baseline.get("evaluation_path"))
+        _lines(
+            _label(
+                "Baseline", _evaluation(baseline.get("evaluation"), baseline.get("evaluation_path"))
+            ),
+            (
+                f"Run limits: {limits['seconds'] / 60:.0f} min, "
+                f"{limits['experiments']} experiments, {limits['calls']} model calls."
+            )
+            if limits
+            else "",
         ),
-        (
-            f"Run limits: {limits['seconds'] / 60:.0f} min, {limits['experiments']} experiments, "
-            f"{limits['calls']} model calls."
-        )
-        if limits
-        else "",
     ]
 
 
@@ -253,15 +260,14 @@ def role_message(
         if interrupted
         else ""
     )
-    question = builder is _question
-    return "\n".join(
-        filter(
-            None,
-            [
-                notice,
-                *(_task(request) if initial and not question else []),
-                resources if initial else "",
-                *builder(request, previous, initial),
-            ],
+    *context, ask = builder(request, previous, initial)
+    if not initial:
+        return _lines(notice, *context, ask)
+    blocks = _task_blocks(role, request) if builder is not _question else []
+    if role == "worker":
+        ask = _lines(
+            "The host scores your output after submission, and you see that score only if "
+            "the review sends the work back.",
+            ask,
         )
-    )
+    return "\n\n".join(filter(None, (notice, *blocks, resources, _lines(*context), ask)))

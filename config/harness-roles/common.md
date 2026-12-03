@@ -7,7 +7,7 @@ change model/account.
 
 All roles can read shared /work. The planner writes in /work/planner, each worker
 writes in /work/worker_reviewerN, and final review writes in /work/finish_reviewer.
-Experiment reviewers inspect /work read-only and can use /pi for scratch files.
+Experiment reviewers inspect /work read-only.
 Each experiment's implementation files are in /work/worker_reviewerN/output/.
 
 Report actual evidence, distinguishing valid delivery from the task goal. When
