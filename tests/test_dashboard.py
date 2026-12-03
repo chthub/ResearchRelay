@@ -1157,13 +1157,15 @@ def test_gpu_record_gives_scheduler_times_and_request(registry):
                 "ended": start + 24,
                 "exit_code": 1,
                 "message": "FAILED",
+                "script_sha256": "legacy digest",
+                "file_manifest": [{"path": "predict.py", "size": 7, "sha256": "legacy digest"}],
                 "stdout": str(run.path / "work/worker_reviewer1/gpu-jobs/aaaa/stdout.log"),
             }
         )
     )
     job = views.experiment_detail(run, Profiles(), 1)["gpu_jobs"][0]
     assert (job["queued_s"], job["run_s"], job["gpus"], job["minutes"]) == (20.0, 4.0, 2, 5)
-    assert "stdout" not in job
+    assert not {"stdout", "script_sha256", "file_manifest"} & job.keys()
     # Two GPUs for four seconds are eight GPU-seconds; the other job ran for sixty.
     assert views.summary(run, Profiles())["gpu"]["gpu_s"] == 68.0
 

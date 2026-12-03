@@ -1,6 +1,5 @@
 """GPU jobs without CUDA hardware, a real scheduler, or provider calls."""
 
-import hashlib
 import json
 import os
 import signal
@@ -153,10 +152,6 @@ def test_limits_evidence_and_cancellation(managed):
         ";",
         "x y",
     ]
-    assert (
-        record["script_sha256"]
-        == hashlib.sha256((workspace / "script.py").read_bytes()).hexdigest()
-    )
     assert record["backend_handle"] == identifier
     assert [entry["state"] for entry in record["transitions"]] == ["queued", "running", "succeeded"]
     assert (workspace / "gpu-jobs" / identifier / "record.json").is_file()
@@ -169,33 +164,6 @@ def test_limits_evidence_and_cancellation(managed):
     assert backend.cancelled == [second]
     with pytest.raises(RelayError, match="max_jobs_per_experiment=2"):
         manager.submit(1, workspace, (), command)
-
-
-def test_submission_records_small_experiment_files(managed):
-    manager, workspace, _ = managed
-    included = {
-        "script.py": b"print(42)\n",
-        "lib/helpers.py": b"VALUE = 1\n",
-        "settings": b"x=2\n",
-    }
-    ignored = ("gpu-jobs/previous/stdout.log", "lib/__pycache__/helper.pyc", ".cache/cache")
-    for name in (*included, *ignored):
-        path = workspace / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(included.get(name, b"ignored"))
-    with (workspace / "large.txt").open("wb") as stream:
-        stream.truncate(5 * 1024**2 + 1)
-    os.mkfifo(workspace / "pipe")
-    identifier = manager.submit(
-        1, workspace, (), {"interpreter": "python", "script": "script.py", "minutes": 1}
-    )["job_id"]
-    (workspace / "settings").write_text("x=3\n")
-    for directory in (manager.root, workspace / "gpu-jobs"):
-        record = json.loads((directory / identifier / "record.json").read_text())
-        assert record["file_manifest"] == [
-            {"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-            for name, data in sorted(included.items())
-        ]
 
 
 def test_poll_error_leaves_running_job_active(managed, monkeypatch):
@@ -734,7 +702,6 @@ def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
         "workspace": str(workspace),
         "runtime_env": sys.prefix,
         "command": command,
-        "script_sha256": hashlib.sha256((workspace / "script.py").read_bytes()).hexdigest(),
         "mounts": [(str(public), "/inputs/data/public")],
         "driver_library_dir": str(libs),
     }
@@ -771,10 +738,7 @@ def test_device_mapping_and_sandbox_argv(tmp_path, monkeypatch, selection):
     local_gpu = sandbox_commands[-1]
     assert "--new-session" in gpu and "--new-session" not in local_gpu
 
-    (workspace / "script.py").write_text("print(43)\n")
-    with pytest.raises(RelayError, match="entry script changed after submission"):
-        gpu_runner.run_job(spec)
-    assert sandbox_commands == [gpu, local_gpu]
+
 
 
 @pytest.mark.integration

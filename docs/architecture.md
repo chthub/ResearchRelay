@@ -137,12 +137,9 @@ admission caps are independently optional: `max_gpu_hours` for the whole run,
 leaves that cap unset. See [worker GPU jobs](writing-a-task.md#worker-gpu-jobs)
 for accounting details.
 
-At submission, `run_gpu` rejects NUL and unencodable argument text before reserving resources.
-`harness/gpu.py` records the entry script's SHA-256 and a manifest of
-regular experiment files up to 5 MiB, excluding `gpu-jobs/` and cache directories.
-The manifest lists relative paths, byte sizes and SHA-256 digests. At launch,
-`harness/gpu_runner.py` checks the entry script against its recorded digest; other
-files are read from the live workspace.
+GPU jobs read the live experiment directory. Their records describe execution: command,
+resources, timings, state, exit code and log paths. The scoring fingerprint identifies
+submitted work.
 
 On the compute node, `harness/gpu_runner.py` resolves `CUDA_VISIBLE_DEVICES` against the
 UUIDs and indices that `nvidia-smi` reports inside the job. It maps each UUID to its

@@ -257,7 +257,7 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
     assert runner.model_calls == 1
     records = [json.loads(p.read_text()) for p in (workspace / "gpu-jobs").glob("*/record.json")]
     assert sorted(record["state"] for record in records) == ["cancelled", "succeeded"]
-    assert all(record["cpus"] == 2 and record["script_sha256"] for record in records)
+    assert all(record["cpus"] == 2 for record in records)
     assert len(backend.cancelled) <= 1  # The second job might still be in the host queue.
 
 

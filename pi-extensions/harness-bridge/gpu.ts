@@ -11,7 +11,7 @@ export function installGpu(pi: ExtensionAPI, call: HostCall) {
 
   pi.registerTool({
     name: "run_gpu", label: "Run GPU job", exposure: "direct", executionMode: "sequential",
-    description: "Run a script in your experiment directory with NVIDIA GPUs. Returns a job ID immediately; the job runs in the background. GPU count, time, CPU, memory, job count and run GPU-time limits apply. Finish jobs you need before submitting your result; unfinished jobs are cancelled on submission.",
+    description: "Run a script in your experiment directory with NVIDIA GPUs. Returns a job ID immediately; the job runs in the background. The job reads the experiment directory's files as they are when it starts. GPU count, time, CPU, memory, job count and run GPU-time limits apply. Finish jobs you need before submitting your result; unfinished jobs are cancelled on submission.",
     parameters: Type.Object({
       interpreter: Type.String({ description: "Executable name (such as python), or an absolute path in /opt/venv/bin, /usr/bin or /bin." }),
       script: Type.String({ description: "Regular script file in your experiment directory, relative to that directory or an absolute /work path under it." }),

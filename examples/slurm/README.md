@@ -19,3 +19,6 @@ bundled template directory and adapt it. The optional helper scripts remain here
 `account` and `partition` have no defaults and must be given for your cluster. The
 `~/bin/glm-pi` command in `providers.json` is a site-specific helper; change it or drop the
 provider.
+
+For a task that requires GPU execution, the reviewer should check for a succeeded GPU
+job and a log that shows the device name and no error.
