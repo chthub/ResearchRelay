@@ -112,6 +112,21 @@ def test_local_admission_uses_manager_affinity(tmp_path, monkeypatch):
         manager.close()
 
 
+@pytest.mark.parametrize("argument", ["one\ntwo", "one\0two"])
+def test_submit_rejects_newline_or_nul_in_launch_arguments(managed, argument):
+    manager, workspace, backend = managed
+    request = {
+        "interpreter": "python",
+        "script": "script.py",
+        "minutes": 1,
+        "args": ["--value", argument],
+    }
+    with pytest.raises(RelayError, match=r"args\[1\].*newline or NUL.*pass a file path"):
+        manager.submit(1, workspace, (), request)
+    assert not manager.jobs
+    assert not backend.specs
+
+
 def test_limits_evidence_and_cancellation(managed):
     manager, workspace, backend = managed
     command = {"interpreter": "python", "script": "script.py", "minutes": 3, "args": [";", "x y"]}

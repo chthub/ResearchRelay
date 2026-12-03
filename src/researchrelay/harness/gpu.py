@@ -209,6 +209,12 @@ class GPUJobs:
         argv = args.get("args", [])
         if not isinstance(argv, list) or any(not isinstance(a, str) for a in argv):
             raise RelayError("args must be an argv list of strings")
+        for index, argument in enumerate(argv):
+            if "\n" in argument or "\0" in argument:
+                raise RelayError(
+                    f"args[{index}] contains a newline or NUL. "
+                    "Remove it or pass a file path instead."
+                )
         interpreter = _interpreter(self.runtime_env, args.get("interpreter"))
         script = _script(workspace, args.get("script"))
         with self.changed:
