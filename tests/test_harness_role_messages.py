@@ -102,7 +102,8 @@ def test_planner_question():
         == """The worker on experiment 2 asks:
 Can I use ridge?
 What about the intercept?
-Answer with the respond tool to reply to the worker without changing the assignment."""
+Answer with the respond tool; your answer is returned to that worker. \
+The assignment stays unchanged."""
     )
 
 

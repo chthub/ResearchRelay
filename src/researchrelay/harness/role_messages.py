@@ -127,7 +127,8 @@ def _question(request: dict, previous: dict, initial: bool) -> list[str]:
     return [
         f"The worker on experiment {request['experiment']} asks:",
         request["question"],
-        "Answer with the respond tool to reply to the worker without changing the assignment.",
+        "Answer with the respond tool; your answer is returned to that worker. "
+        "The assignment stays unchanged.",
     ]
 
 
