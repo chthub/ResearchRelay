@@ -1254,3 +1254,56 @@ def test_snapshot_keeps_gpu_jobs_without_host_paths(tmp_path):
     text = target.read_text()
     assert '"gpu_jobs"' in text and "sbatch: cannot open" in text
     assert str(tmp_path) not in text
+
+
+def session_lines(*entries):
+    """Native session lines with one-second timestamps."""
+    lines = [{"type": "session", "id": "planner", "timestamp": "2026-12-01T00:00:00Z"}]
+    for second, entry in enumerate(entries, 1):
+        lines.append({"timestamp": f"2026-12-01T00:00:{second:02d}Z", **entry})
+    return "".join(json.dumps(line) + "\n" for line in lines)
+
+
+def user(text):
+    return {"type": "message", "message": {"role": "user", "content": text}}
+
+
+def call(name, stop="toolUse", **arguments):
+    content = [{"type": "toolCall", "id": f"c-{name}", "name": name, "arguments": arguments}]
+    return {
+        "type": "message",
+        "message": {"role": "assistant", "stopReason": stop, "content": content},
+    }
+
+
+def result(name, text, error=False):
+    message = {"role": "toolResult", "toolCallId": f"c-{name}", "toolName": name}
+    return {"type": "message", "message": {**message, "isError": error, "content": text}}
+
+
+def test_accepted_respond_closes_the_turn(tmp_path):
+    from researchrelay.dashboard.model.sessions import SessionFile
+
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        session_lines(
+            user("Task: plan."),
+            call("bash", command="ls"),
+            result("bash", "ok"),
+            call("respond", response="plan"),
+            result("respond", "Invalid arguments", error=True),
+            call("respond", response={"stop": False}),
+            result("respond", "Accepted."),
+            {"type": "custom", "customType": "harness_ready", "data": {}},
+            user("Experiment 1 finished."),
+            call("respond", response={"stop": True}),
+            result("respond", "Accepted."),
+            user("Experiment 2 finished."),
+            call("bash", command="ls"),
+        )
+    )
+    handle = SessionFile(path)
+    handle.update()
+    turns = handle.stats["turns"]
+    assert [open_ for *_, open_ in turns] == [False, False, True]
+    assert [end - start for start, end, _ in turns] == [6, 2, 1]

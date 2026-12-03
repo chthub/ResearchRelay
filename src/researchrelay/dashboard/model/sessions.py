@@ -104,6 +104,15 @@ def _tool_output(text: str) -> str:
     return "".join(chunk_text(chunk) for chunk in re.split(r"(?m)(^==> text \d+/\d+ <==\n)", text))
 
 
+def accepted_respond(message: dict) -> bool:
+    """A role handed in its result and the host accepted it."""
+    return (
+        message.get("role") == "toolResult"
+        and message.get("toolName") == "respond"
+        and not message.get("isError")
+    )
+
+
 def view_entry(index: int, entry: dict) -> dict | None:
     kind = entry.get("type")
     message = as_dict(entry.get("message"))
@@ -245,9 +254,11 @@ class SessionFile:
             "thinking": None,
             "tools_avail": None,
             # working turns: [start, end, open]; a turn opens on a user/notice message
-            # and closes on an assistant reply that does not call tools
+            # and closes on an assistant reply that does not call tools or on an
+            # accepted respond result
             "turns": [],
         }
+        self.responded = False
         self.lock = threading.Lock()
 
     def update(self) -> None:
@@ -333,11 +344,21 @@ class SessionFile:
         is_open = bool(turns) and turns[-1][2]
         if is_open:
             turns[-1][1] = stamp
+        elif role == "assistant" and self.responded:
+            # The model kept going after an accepted respond: still the same turn.
+            turns[-1][1:] = [stamp, True]
+            is_open = True
         elif role == "user" or entry.get("type") == "custom_message" or role == "assistant":
             turns.append([stamp, stamp, True])
             is_open = True
+        if role in {"user", "assistant"} or entry.get("type") == "custom_message":
+            self.responded = False
         if is_open and role == "assistant" and message.get("stopReason") != "toolUse":
             turns[-1][2] = False
+        if is_open and accepted_respond(message):
+            # The current protocol ends a turn with the accepted respond result, not a reply.
+            turns[-1][2] = False
+            self.responded = True
 
     def full_text(self, index: int, block: int | None) -> str:
         with self.path.open("rb") as handle:
