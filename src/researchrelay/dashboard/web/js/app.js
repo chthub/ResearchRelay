@@ -1,7 +1,7 @@
 const root = document.querySelector("#app"), drawer = document.querySelector("#drawer");
 const A = {route: {}, cards: [], summary: null, error: null, tabData: null, loadedFor: null, filter: "all", usageScope: "including_sources",
   ev: {before: null, showModel: false, open: new Set(), details: new Map()}, cfg: {picks: {}, paths: null},
-  se: {inst: null, pane: "log", think: true, meta: true, outs: false, follow: true, file: null, next: 0, list: [], docFor: null}};
+  se: {inst: null, pane: "log", think: true, meta: true, outs: false, follow: true, outline: true, file: null, next: 0, list: [], docFor: null, ol: {items: [], calls: new Map()}}};
 document.title = T.product;
 
 const THEMES = ["auto", "light", "dark"];
@@ -118,18 +118,40 @@ async function loadSession(reset) {
     if (!file) box.innerHTML = html`<div class="meta">This instance has no session file yet</div>`;
     return;
   }
-  if (!file) box.innerHTML = "";
+  if (!file) { box.innerHTML = ""; se.ol = {items: [], calls: new Map()}; }
   se.file = r.file;
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const results = [], parts = [];
   for (const e of r.entries) (e.k === "result" ? results : parts).push(e);
   box.insertAdjacentHTML("beforeend", parts.map(e => String(entryHtml(e))).join(""));
   results.forEach(e => attachResult(box, e, se.outs));
+  outlineAdd(se.ol, r.entries);
+  const nav = root.querySelector("#outline");
+  if (nav && (r.entries.length || !file)) { nav.innerHTML = OutlineHtml(se.ol); anchors = null; }
   se.next = r.next;
   const st = r.stats || {}, stats = root.querySelector("#vStats");
   if (stats) stats.textContent = `Model replies ${st.calls ?? 0} · tokens ${fmtTok(st.tokens)} · errors ${st.errors ?? 0}`;
   if ((reset || atEnd) && se.follow && r.entries.length) box.scrollTop = box.scrollHeight;
+  markHere();
 }
+// The outline marks the last item that starts above the top of the log; anchors are in log order, so a binary search finds it.
+let anchors = null;
+function markHere() {
+  const box = log(), nav = root.querySelector("#outline");
+  if (!box || !nav || !A.se.outline) return;
+  anchors ||= A.se.ol.items.map((it, n) => ({n, el: box.querySelector(it.sel)})).filter(a => a.el);
+  const y = box.scrollTop + 8;
+  let lo = 0, hi = anchors.length - 1, at = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (anchors[mid].el.offsetTop <= y) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+  if (box.scrollTop + box.clientHeight >= box.scrollHeight - 2) at = anchors.length - 1;  // at the end, the last item is the one in view
+  nav.querySelector(".ol.here")?.classList.remove("here");
+  const line = at < 0 ? null : nav.querySelector(`[data-go="${anchors[at].n}"]`);
+  if (!line) return;
+  line.classList.add("here");
+  if (line.offsetTop < nav.scrollTop || line.offsetTop + line.offsetHeight > nav.scrollTop + nav.clientHeight) nav.scrollTop = line.offsetTop - nav.clientHeight / 3;
+}
+let marking = false;
+document.addEventListener("scroll", e => { if (e.target.id === "log" && !marking) { marking = true; requestAnimationFrame(() => { marking = false; markHere(); }); } }, true);
 async function loadDoc() {
   const se = A.se, doc = root.querySelector("#doc"), route = A.route, {inst, pane} = se;
   if (!doc || !inst || pane === "log") return;
@@ -219,6 +241,12 @@ document.addEventListener("click", async e => {
   const pane = t.closest("[data-pane]");
   if (pane) { A.se.pane = pane.dataset.pane; draw(); await loadDoc(); return; }
   if (t.closest("[data-goprompt]")) { A.se.pane = "prompt"; draw(); await loadDoc(); return; }
+  const goto = t.closest("[data-go]");
+  if (goto) {
+    const box = log(), el = box?.querySelector(A.se.ol.items[goto.dataset.go]?.sel);
+    if (el) { box.scrollTop = el.offsetTop - 8; markHere(); }
+    return;
+  }
   const more = t.closest("[data-full]");
   if (more) {
     more.textContent = "Loading…";
@@ -235,7 +263,9 @@ document.addEventListener("change", async e => {
   if (opt) {
     A.se[opt] = e.target.checked;
     if (opt === "outs") setOutputs(log(), e.target.checked);
-    draw(); return;
+    draw();
+    if (opt === "outline") markHere();
+    return;
   }
   if (e.target.matches("[data-path-role]")) {
     A.cfg.picks[e.target.dataset.pathRole] = e.target.value;

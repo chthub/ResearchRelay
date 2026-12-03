@@ -1267,3 +1267,80 @@ def test_snapshot_keeps_gpu_jobs_without_host_paths(tmp_path):
     text = target.read_text()
     assert '"gpu_jobs"' in text and "sbatch: cannot open" in text
     assert str(tmp_path) not in text
+
+
+def session_lines(*entries):
+    """Native session lines with one-second timestamps."""
+    lines = [{"type": "session", "id": "planner", "timestamp": "2026-12-01T00:00:00Z"}]
+    for second, entry in enumerate(entries, 1):
+        lines.append({"timestamp": f"2026-12-01T00:00:{second:02d}Z", **entry})
+    return "".join(json.dumps(line) + "\n" for line in lines)
+
+
+def user(text):
+    return {"type": "message", "message": {"role": "user", "content": text}}
+
+
+def call(name, stop="toolUse", **arguments):
+    content = [{"type": "toolCall", "id": f"c-{name}", "name": name, "arguments": arguments}]
+    return {
+        "type": "message",
+        "message": {"role": "assistant", "stopReason": stop, "content": content},
+    }
+
+
+def result(name, text, error=False):
+    message = {"role": "toolResult", "toolCallId": f"c-{name}", "toolName": name}
+    return {"type": "message", "message": {**message, "isError": error, "content": text}}
+
+
+def test_accepted_respond_closes_the_turn(tmp_path):
+    from researchrelay.dashboard.model.sessions import SessionFile
+
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        session_lines(
+            user("Task: plan."),
+            call("bash", command="ls"),
+            result("bash", "ok"),
+            call("respond", response="plan"),
+            result("respond", "Invalid arguments", error=True),
+            call("respond", response={"stop": False}),
+            result("respond", "Accepted."),
+            {"type": "custom", "customType": "harness_ready", "data": {}},
+            user("Experiment 1 finished."),
+            call("respond", response={"stop": True}),
+            result("respond", "Accepted."),
+            user("Experiment 2 finished."),
+            call("bash", command="ls"),
+        )
+    )
+    handle = SessionFile(path)
+    handle.update()
+    turns = handle.stats["turns"]
+    assert [open_ for *_, open_ in turns] == [False, False, True]
+    assert [end - start for start, end, _ in turns] == [6, 2, 1]
+
+
+def test_session_entries_name_host_messages_and_hide_bridge_bookkeeping():
+    from researchrelay.dashboard.model.sessions import view_entry
+
+    def view(entry):
+        return view_entry(0, {"timestamp": "2026-12-01T00:00:00Z", **entry})
+
+    for ctype in ("harness_ready", "harness_call_request", "harness_tool_request"):
+        assert view({"type": "custom", "customType": ctype, "data": {"id": "1"}}) is None
+    question = view(user("The worker on experiment 2 asks:\nWhich seed?\n\nAnswer with respond."))
+    reminder = view(user("Your turn ended without an accepted response. Submit it."))
+    old_question = view(user("Experiment 1's worker has asked one question. Read the log."))
+    assert (question["src"], question["hint"]) == ("question", "Which seed?")
+    assert (reminder["src"], old_question["src"]) == ("reminder", "question")
+    assert view(user("Experiment 1 finished."))["src"] == "request"
+    reply = view(call("respond", response={"verdict": "revise", "feedback": "x"}))
+    assert reply["blocks"][0]["hint"] == "revise"
+    assert view(call("bash", command="ls -la\necho done"))["blocks"][0]["hint"] == "ls -la"
+    nested = result("codemode", "Script failed")
+    nested["message"]["details"] = {
+        "calls": [{"name": "read", "args": '{"path":"a.py","limit":5', "status": "error"}]
+    }
+    assert view(nested)["calls"] == [{"name": "read", "hint": "a.py", "err": True}]

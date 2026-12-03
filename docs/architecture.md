@@ -433,8 +433,11 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
 `python -m researchrelay.dashboard` serves a read-only page on `127.0.0.1` for live and
 finished runs: score and timeline per experiment, sessions, model usage and cost, events and
 the effective mounts of every role (`src/researchrelay/dashboard/`). The prompt view shows the
-sections stored in each role instance's session. The accounting extension replaces Pi's preamble
-before sending the prompt. Role settings and limits come from the run directory's
+sections stored in each role instance's session. The harness-bridge extension replaces Pi's preamble
+before sending the prompt. The session view labels each host message as a request, a worker
+question or the reminder, and shows the host's verdict on each `respond`; a role's turn ends at
+an accepted `respond` (older runs: at a reply without tool calls). An outline beside the log lists
+the host messages and tool calls, with codemode's own calls from its result details. Role settings and limits come from the run directory's
 `runtime-config.json`, with the wrapper's `runtime.json` as a fallback for finished older runs.
 Relative model catalog paths are resolved next to the runtime file that declares them. The
 session reader looks inside the run itself for planner and finish-review sessions, so an

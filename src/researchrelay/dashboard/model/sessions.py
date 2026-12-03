@@ -104,6 +104,66 @@ def _tool_output(text: str) -> str:
     return "".join(chunk_text(chunk) for chunk in re.split(r"(?m)(^==> text \d+/\d+ <==\n)", text))
 
 
+# Arguments that best say what a call does, in order of preference.
+HINT_KEYS = ("command", "path", "file_path", "filePath", "question", "job_id", "script", "code")
+# Host messages that are not a new request; the reminder text comes from harness/engine.py.
+REMINDER = "Your turn ended without an accepted response."
+QUESTION = re.compile(r"The worker on experiment \d+ asks:|Experiment \d+'s worker has asked")
+
+
+def _line(text: str, size: int = 80) -> str:
+    first = next((line.strip() for line in str(text).splitlines() if line.strip()), "")
+    return first[:size]
+
+
+def _hint(name: Any, args: Any) -> str:
+    """A few words for the session outline: the command, the file or the question."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            # Codemode stores shortened argument text that may not parse.
+            keys = "|".join(HINT_KEYS)
+            match = re.search(rf'"(?:{keys})"\s*:\s*"((?:[^"\\]|\\.)*)', args)
+            return _line(match[1].replace("\\n", "\n")) if match else ""
+    args = as_dict(args)
+    if name == "respond":
+        response = args.get("response")
+        if not isinstance(response, dict):
+            return _line(response or "")
+        if "verdict" in response:
+            return str(response["verdict"])
+        if "stop" in response:
+            if response["stop"]:
+                return f"stop, select {response.get('selection')}"
+            return f"{len(response.get('experiments') or [])} experiments"
+        return _line(next(iter(response.values()), ""))
+    for key in HINT_KEYS:
+        if isinstance(args.get(key), str) and args[key].strip():
+            return _line(args[key])
+    return _line(next((v for v in args.values() if isinstance(v, str)), ""))
+
+
+def host_message(text: str) -> dict:
+    """Name the kind of host message and pick its line for the outline."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if text.startswith(REMINDER):
+        return {"src": "reminder", "hint": _line(text)}
+    if QUESTION.match(text):
+        asked = lines[1] if len(lines) > 1 and lines[0].endswith("asks:") else _line(text)
+        return {"src": "question", "hint": asked[:80]}
+    return {"src": "request", "hint": _line(text)}
+
+
+def accepted_respond(message: dict) -> bool:
+    """A role handed in its result and the host accepted it."""
+    return (
+        message.get("role") == "toolResult"
+        and message.get("toolName") == "respond"
+        and not message.get("isError")
+    )
+
+
 def view_entry(index: int, entry: dict) -> dict | None:
     kind = entry.get("type")
     message = as_dict(entry.get("message"))
@@ -139,10 +199,9 @@ def view_entry(index: int, entry: dict) -> dict | None:
                 "k": "meta",
                 "text": f"Host ready, {len(tools)} tools: {', '.join(map(str, tools))}",
             }
-        if ctype == "harness_tool_request":
-            arguments = json.dumps(as_dict(data.get("args")), ensure_ascii=False)
-            text = f"Tool sent to host: {data.get('name')} {arguments}"
-            return {**base, "k": "meta", **_cap(text)}
+        if ctype in {"harness_ready", "harness_call_request", "harness_tool_request"}:
+            # Bridge bookkeeping: the tool call and its result already show the exchange.
+            return None
         if ctype == "harness_gpu_request":
             # The tool's hand-off to the host, which runs the job outside the sandbox.
             arguments = json.dumps(as_dict(data.get("args")), ensure_ascii=False)
@@ -171,9 +230,10 @@ def view_entry(index: int, entry: dict) -> dict | None:
     if role == "system":
         return {**base, "k": "system", "sections": len(message.get("sections") or [])}
     if role == "user":
-        return {**base, "k": "user", **_cap(_texts(message.get("content")))}
+        text = _texts(message.get("content"))
+        return {**base, "k": "user", **host_message(text), **_cap(text)}
     if role == "toolResult":
-        return {
+        view = {
             **base,
             "k": "result",
             "call": message.get("toolCallId"),
@@ -181,6 +241,18 @@ def view_entry(index: int, entry: dict) -> dict | None:
             "err": bool(message.get("isError")),
             **_cap(_tool_output(_texts(message.get("content")))),
         }
+        calls = get(message, "details", "calls")
+        if isinstance(calls, list):
+            # Codemode lists the tools its script called.
+            view["calls"] = [
+                {
+                    "name": get(c, "name"),
+                    "hint": _hint(get(c, "name"), get(c, "args")),
+                    "err": get(c, "status") == "error",
+                }
+                for c in calls
+            ]
+        return view
     if role == "assistant":
         blocks = []
         content = message.get("content")
@@ -201,6 +273,7 @@ def view_entry(index: int, entry: dict) -> dict | None:
                         "t": "call",
                         "id": get(part, "id"),
                         "name": get(part, "name"),
+                        "hint": _hint(get(part, "name"), get(part, "arguments")),
                         **_cap(args),
                     }
                 )
@@ -245,9 +318,11 @@ class SessionFile:
             "thinking": None,
             "tools_avail": None,
             # working turns: [start, end, open]; a turn opens on a user/notice message
-            # and closes on an assistant reply that does not call tools
+            # and closes on an assistant reply that does not call tools or on an
+            # accepted respond result
             "turns": [],
         }
+        self.responded = False
         self.lock = threading.Lock()
 
     def update(self) -> None:
@@ -333,11 +408,21 @@ class SessionFile:
         is_open = bool(turns) and turns[-1][2]
         if is_open:
             turns[-1][1] = stamp
+        elif role == "assistant" and self.responded:
+            # The model kept going after an accepted respond: still the same turn.
+            turns[-1][1:] = [stamp, True]
+            is_open = True
         elif role == "user" or entry.get("type") == "custom_message" or role == "assistant":
             turns.append([stamp, stamp, True])
             is_open = True
+        if role in {"user", "assistant"} or entry.get("type") == "custom_message":
+            self.responded = False
         if is_open and role == "assistant" and message.get("stopReason") != "toolUse":
             turns[-1][2] = False
+        if is_open and accepted_respond(message):
+            # The current protocol ends a turn with the accepted respond result, not a reply.
+            turns[-1][2] = False
+            self.responded = True
 
     def full_text(self, index: int, block: int | None) -> str:
         with self.path.open("rb") as handle:
