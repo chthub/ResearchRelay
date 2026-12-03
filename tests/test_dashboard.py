@@ -1549,3 +1549,44 @@ def test_graph_route_and_snapshot(server, tmp_path):
     assert json.loads(body)["graph"]["selected"] == 2
     page_path = write_snapshot(tmp_path / "snap", Registry([runs], []).scan(), Profiles())
     assert '"relations"' in page_path.read_text()
+
+
+def test_graph_relation_chips_use_plain_wording(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to test the page script")
+    graph = {
+        "selected": None,
+        "experiments": [
+            {"number": 1, "parent": 0, "kind": "study"},
+            {"number": 2, "parent": 0, "kind": "candidate"},
+            {"number": 3, "parent": 2, "kind": "candidate"},
+        ],
+        "relations": [
+            {"from": 1, "to": [3], "type": "finding"},
+            {"from": 2, "to": [3], "type": "finding"},
+            {"from": 1, "to": [3], "type": "study_to_candidate"},
+            {"from": 1, "to": [3], "type": "member"},
+            {"from": 2, "to": [3], "type": "member"},
+            {"from": 2, "to": [3], "type": "recipe"},
+        ],
+    }
+    sources = ["js/core/strings.js", "js/core/format.js", "js/core/html.js", "js/views/graph.js"]
+    script = tmp_path / "chips.cjs"
+    script.write_text(
+        "const vm = require('vm'), fs = require('fs');\n"
+        "const ctx = vm.createContext({document: {addEventListener() {}}});\n"
+        f"for (const f of {json.dumps([str(page.WEB / s) for s in sources])}) "
+        "vm.runInContext(fs.readFileSync(f, 'utf8'), ctx);\n"
+        f"ctx.g = {json.dumps(graph)};\n"
+        "const out = vm.runInContext('egChips(3, egModel(g)).map(String)', ctx);\n"
+        "console.log(JSON.stringify(out.map(s => s.replace(/<[^>]+>/g, ''))));\n"
+    )
+    result = subprocess.run([node, str(script)], check=True, capture_output=True, text=True)
+    assert json.loads(result.stdout) == [
+        "after study 1",
+        "after result 2",
+        "full run of study 1",
+        "blends 1, 2",
+        "same recipe as 2",
+    ]

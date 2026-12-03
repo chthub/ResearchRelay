@@ -479,7 +479,7 @@ The view is a tree table: one row per experiment under its parent (children in n
 the selected experiment's parent chain drawn heavier. Each row shows the family, the method and what
 it was compared with, and on a score axis shared by all rows the candidate's score with its verdict
 against its own control (filled when accepted by review); a study shows its conclusion instead. The
-baseline is a reference line on the axis. Other relations are chips on the target row; hovering a row
+baseline is a reference line on the axis. Other relations are chips on the target row, each kind explained in the legend; hovering a row
 or chip highlights the related rows, and clicking a row opens its full text and relation notes.
 Text fields are shown as written.
 
@@ -494,7 +494,7 @@ Text fields are shown as written.
 | `.control`, `.control_gain` | no | paired comparison with the experiment's own control: `better`, `indistinguishable` or `worse`; gain in percentage points |
 | `.conclusion` | no | study result: `supported`, `refuted` or `inconclusive` |
 | `.family`, `.method`, `.versus` | no | method family (the column); short description of what was tried; what it was compared with or started from |
-| `relations[].from`, `.to`, `.type`, `.note` | `from`, `to`, `type` | links the parent field does not carry; `to` is a list, shown as chips on the target rows. Types with their own wording: `study_to_candidate`, `transfer` (idea moved to another family), `starts_from` (reused code or settings), `finding` (a result informed later assignments), `member` (member of a blend), `recipe` (same blending rule) |
+| `relations[].from`, `.to`, `.type`, `.note` | `from`, `to`, `type` | links the parent field does not carry, from the planner's records; `to` is a list, shown as a chip on each target row. Chip per type: `finding` "after study N" or "after result N" (its result shaped the experiment or when it was sent), `study_to_candidate` "full run of study N", `transfer` "method from N" (method taken from another line), `starts_from` "code from N" (reuses code or settings), `member` "blends N" (other members of a blend), `recipe` "same recipe as N" |
 
 ```json
 {

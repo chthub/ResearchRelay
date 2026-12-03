@@ -4,7 +4,6 @@
 const EG_VS = {better: "better than its control", indistinguishable: "no clear difference from its control", worse: "worse than its control"};
 const EG_UNREVIEWED = {scored: "not reviewed", under_review: "under review", not_accepted: "not accepted"};
 const EG_ROW = 28, EG_STEP = 14;
-const EG_CHIP = {study_to_candidate: "from study", transfer: "idea from", starts_from: "starts from", finding: "informed by", member: "members", recipe: "same rule as"};
 const egScore = v => v == null ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(3);
 const egSigned = v => v == null ? "" : (v < 0 ? "−" : "+") + Math.abs(v).toFixed(2);
 
@@ -95,10 +94,19 @@ function egAxisCell(r, m, g) {
   return unsafe(`<svg class="eg-axis" width="100%" height="${EG_ROW}" aria-hidden="true">${parts.join("")}</svg>`);
 }
 
+// Chip text: "after" names its source as a study or a result; other types have a fixed lead-in.
+function egChipText(type, from, m) {
+  const [lead] = T.relation[type] || [type];
+  if (type !== "finding") return `${lead} ${from.join(", ")}`;
+  return `${lead} ${m.by.get(from[0]).kind === "study" ? "study" : "result"} ${from.join(", ")}`;
+}
 function egChips(n, m) {
   const groups = new Map();
-  for (const p of m.pairs) if (p.to === n) (groups.get(p.type) || groups.set(p.type, []).get(p.type)).push(p.from);
-  return [...groups].map(([type, from]) => html`<span class="eg-chip" tabindex="0" data-rel="${[n, ...from].join(" ")}" title="${T.relation[type] || type}">${EG_CHIP[type] || type} ${from.sort((a, b) => a - b).join(", ")}</span>`);
+  for (const p of m.pairs) if (p.to === n) {
+    const key = p.type === "finding" ? `finding:${m.by.get(p.from).kind === "study"}` : p.type;
+    (groups.get(key) || groups.set(key, {type: p.type, from: []}).get(key)).from.push(p.from);
+  }
+  return [...groups.values()].map(({type, from}) => html`<span class="eg-chip" tabindex="0" data-rel="${[n, ...from].join(" ")}" title="${T.relation[type]?.[1] || type}">${egChipText(type, from.sort((a, b) => a - b), m)}</span>`);
 }
 
 function egSummary(g) {
@@ -113,7 +121,10 @@ function egSummary(g) {
   return bits.join(" · ");
 }
 
+const EG_KEY = {finding: "after study / result N", study_to_candidate: "full run of study N", transfer: "method from N", starts_from: "code from N", member: "blends N", recipe: "same recipe as N"};
 function egLegend(g) {
+  const rank = t => { const i = Object.keys(EG_KEY).indexOf(t); return i < 0 ? 99 : i; };
+  const types = [...new Set(g.relations.map(r => r.type))].sort((a, b) => rank(a) - rank(b));
   const ico = inner => unsafe(`<svg width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true">${inner}</svg>`);
   return html`<div class="eg-legend">
     <span>${ico('<rect class="eg-mk" x="-4" y="-4" width="8" height="8"/>')}candidate</span>
@@ -126,7 +137,8 @@ function egLegend(g) {
     <span>${ico(egDot({control: "better"}))}hollow: not reviewed</span>
     ${g.experiments.some(e => e.status === "not_accepted" && e.kind !== "study") ? html`<span>✗ score not accepted by review</span>` : ""}
     <span><svg width="10" height="12" aria-hidden="true"><path class="eg-base" d="M5 0V12"/></svg>baseline · higher is better</span>
-  </div>`;
+  </div>${types.length ? html`<div class="eg-legend eg-rel-key"><span class="eg-sep0">Chips: links written at closeout from the planner's records (the tree is the parent recorded by the run).</span>
+    ${types.map(t => html`<span><span class="eg-chip">${EG_KEY[t] || `${t} N`}</span>${T.relation[t]?.[1] || ""}</span>`)}</div>` : ""}`;
 }
 
 function egDetail(e, m, g) {
@@ -140,7 +152,7 @@ function egDetail(e, m, g) {
         : html`<dt>Score</dt><dd>${egScore(e.score)}${e.control ? ` · ${EG_VS[e.control]}` : ""}${e.control_gain != null ? ` (${egSigned(e.control_gain)} percentage points)` : ""}</dd>`}
       ${e.method ? html`<dt>Method</dt><dd>${e.method}</dd>` : ""}
       ${e.versus ? html`<dt>Compared with</dt><dd>${e.versus}</dd>` : ""}
-      ${rel.length ? html`<dt>Relations</dt><dd>${rel.map(p => html`<div>${go(p.from)} → ${go(p.to)} · ${T.relation[p.type] || p.type}${p.note ? html` <span class="dim">— ${p.note}</span>` : ""}</div>`)}</dd>` : ""}
+      ${rel.length ? html`<dt>Relations</dt><dd>${rel.map(p => html`<div>${go(p.from)} → ${go(p.to)} · ${T.relation[p.type]?.[1] || p.type}${p.note ? html` <span class="dim">— ${p.note}</span>` : ""}</div>`)}</dd>` : ""}
     </dl>
     ${SNAP ? "" : html`<div class="chips" style="margin-bottom:0"><button class="btn" data-exp="${e.number}">Experiment details</button></div>`}
   </div>`;

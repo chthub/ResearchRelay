@@ -11,7 +11,8 @@ const T = {
   kind: {candidate: "Candidate", study: "Study"},
   conclusion: {supported: "supported", refuted: "refuted", inconclusive: "inconclusive"},
   control: {better: "better", indistinguishable: "no clear difference", worse: "worse"},
-  relation: {study_to_candidate: "Study turned into a candidate", transfer: "Idea moved to another family", starts_from: "Reuses code or settings", finding: "Result informed the next experiments", member: "Member of a blend", recipe: "Same blending rule"},
+  // Graph view relation chips: [chip text before the numbers, plain explanation].
+  relation: {finding: ["after", "its result shaped this one or when it was sent"], study_to_candidate: ["full run of study", "study redone as a scored candidate"], transfer: ["method from", "method taken from another line"], starts_from: ["code from", "reuses its code or settings"], member: ["blends", "other members of this blend"], recipe: ["same recipe as", "made with the same recipe"]},
   review_status: {scored: "Scored", under_review: "Under review", accepted: "Accepted", not_accepted: "Not accepted"},
   stage: {worker: "Implementing", eval: "Evaluating", review: "Reviewing", design: "Design review"},
   stage_code: {waiting: "Waiting", waiting_repair: "Waiting for repair", repairing: "Repairing", modifying: "Revising", accepted: "Done", rejected: "Rejected", design_rejected: "Design returned", stopped: "Unfinished"},
