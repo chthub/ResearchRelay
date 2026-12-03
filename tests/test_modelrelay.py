@@ -1,6 +1,8 @@
 import http.client
 import json
 import socket
+import ssl
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -12,7 +14,7 @@ from threading import Event, Thread, current_thread
 import pytest
 
 from researchrelay import modelrelay
-from researchrelay.common import write_json
+from researchrelay.common import RelayError, write_json
 from researchrelay.modelrelay import ModelRelay
 from researchrelay.providers import claude, codex, glm
 from researchrelay.runtime.providers import provider_runtime
@@ -27,6 +29,94 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(str(self.path))
+
+
+@pytest.mark.integration
+def test_relay_failures_log_the_step_and_preserve_pi_retry_classification(tmp_path, monkeypatch):
+    marker = "synthetic detail that must stay private"
+    cases = [
+        ("websocket", 426, None, None, None),
+        ("path", 404, None, None, None),
+        ("length", 400, "request", ValueError, "could not process the model request"),
+        ("denied", 403, None, None, "Request denied"),
+        ("allow", 503, "check_allow", OSError, "(503)"),
+        ("credential", 403, "credential", RelayError, "has no usable credential"),
+        ("connect", 502, "connect", TimeoutError, "temporarily unavailable"),
+        ("certificate", 403, "connect", ssl.SSLCertVerificationError, "TLS certificate"),
+        ("send", 502, "send_body", BrokenPipeError, "temporarily unavailable"),
+        ("response", 502, "await_response", http.client.RemoteDisconnected, "(502)"),
+    ]
+    log = tmp_path / "network.jsonl"
+    replies = []
+    for case, status, step, error_type, expected in cases:
+        def credential():
+            if case == "credential":
+                raise RelayError(marker)
+            return "test-secret"
+
+        def allow():
+            if case == "allow":
+                raise OSError(marker)
+            return case != "denied"
+
+        class Upstream(http.client.HTTPConnection):
+            def connect(self) -> None:
+                if case == "connect":
+                    raise TimeoutError(marker)
+                if case == "certificate":
+                    raise ssl.SSLCertVerificationError(marker)
+                self.sock = peer
+
+            def send(self, data) -> None:
+                if case == "send" and data == b"{}":
+                    raise BrokenPipeError(marker)
+
+            def getresponse(self):
+                raise http.client.RemoteDisconnected(marker)
+
+        local_socket = tmp_path / "r.sock"
+        with closing(socket.socket()) as peer, ModelRelay(
+            local_socket, log, "provider.invalid", "/model", credential, allow=allow,
+        ):
+            monkeypatch.setattr(ModelRelay, "connect", lambda _: Upstream("provider.invalid"))
+            with closing(UnixHTTPConnection(local_socket)) as client:
+                headers = {"X-Test": marker}
+                if case == "websocket":
+                    headers["Upgrade"] = "websocket"
+                if case == "length":
+                    headers["Content-Length"] = marker
+                client.request("POST", "/wrong" if case == "path" else "/model", b"{}", headers)
+                with client.getresponse() as response:
+                    assert response.status == status
+                    body = response.read().decode()
+                    assert marker not in body and "test-secret" not in body
+                    if expected:
+                        assert response.headers["Content-Type"] == "application/json"
+                        assert expected in json.loads(body)["error"]["message"]
+                    else:
+                        assert not body
+                    replies.append({
+                        "status": status, "reason": response.reason, "body": body,
+                        "retryable": status in {502, 503},
+                    })
+        local_socket.unlink()
+        raw = log.read_text()
+        assert marker not in raw and "test-secret" not in raw
+        entry = json.loads(raw.splitlines()[-1])
+        assert entry["http_status"] == status
+        assert entry.get("failed_step") == step
+        assert entry.get("error_class") == (error_type.__name__ if error_type else None)
+        if step is not None:
+            assert entry["status"] == "error"
+        assert entry["bytes_up"] == (2 if case == "response" else 0)
+        assert entry["bytes_down"] == 0
+
+    probe = Path(__file__).parent / "fixtures/harness_agents/relay_retry.mjs"
+    result = subprocess.run(
+        ["node", str(probe)], input=json.dumps(replies), text=True,
+        capture_output=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_codex_relay_streams_to_fixed_endpoint_with_current_host_credential(tmp_path, monkeypatch):

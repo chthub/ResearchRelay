@@ -6,6 +6,7 @@ import http.client
 import json
 import socket
 import socketserver
+import ssl
 import threading
 import time
 from collections.abc import Callable
@@ -97,7 +98,7 @@ class _Handler(BaseHTTPRequestHandler):
             "bytes_up": 0,
             "bytes_down": 0,
         }
-        responded = False
+        step = "request"
         upstream = peer = None
         try:
             if self.headers.get("Upgrade", "").lower() == "websocket":
@@ -114,12 +115,8 @@ class _Handler(BaseHTTPRequestHandler):
                 entry["http_status"] = 400
                 self._reply(400)
                 return
-            try:
-                allowed = relay.allow is None or relay.allow()
-            except OSError:
-                entry["http_status"] = 503
-                self._reply(503, "The local relay could not check whether the request is allowed.")
-                return
+            step = "check_allow"
+            allowed = relay.allow is None or relay.allow()
             if not allowed:
                 entry["http_status"] = 403
                 self._reply(403, relay.deny_message)
@@ -132,16 +129,20 @@ class _Handler(BaseHTTPRequestHandler):
                 "content-length",
                 "expect",
             }
+            step = "connect"
             upstream = relay.connect()
+            step = "request"
             upstream.putrequest("POST", self.path, skip_accept_encoding=True)
             for name, value in self.headers.items():
                 if name.lower() not in headers_to_drop:
                     upstream.putheader(name, value)
+            step = "credential"
             credential = relay.credential()
             if relay.credential_header == "Authorization":
                 credential = "Bearer " + credential
             upstream.putheader(relay.credential_header, credential)
             upstream.putheader("Content-Length", str(remaining))
+            step = "connect"
             upstream.connect()
             # Keep the socket even if getresponse() hands ownership to HTTPResponse.
             peer = upstream.sock
@@ -149,19 +150,23 @@ class _Handler(BaseHTTPRequestHandler):
             relay.track(peer)
             # Limit TCP/TLS setup; relay shutdown bounds the stream's lifetime.
             peer.settimeout(None)
+            step = "send_body"
             upstream.endheaders()
             while remaining:
+                step = "read_body"
                 chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
                 if not chunk:
                     raise ConnectionError
+                step = "send_body"
                 upstream.send(chunk)
                 remaining -= len(chunk)
                 entry["bytes_up"] += len(chunk)
 
             # Keep the sandbox request-read timeout out of the response path.
             self.connection.settimeout(None)
+            step = "await_response"
             with upstream.getresponse() as response:
-                responded = True
+                step = "stream_response"
                 entry["http_status"] = response.status
                 # Use standard reason phrases. HTTPException and upstream status text may
                 # contain raw headers; never print either or pass them to the role.
@@ -183,10 +188,24 @@ class _Handler(BaseHTTPRequestHandler):
                         raise ConnectionError
                     self.wfile.write(b"0\r\n\r\n")
             entry["status"] = "ok"
-        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
-            if not responded:
-                entry["http_status"] = 502
-                self._reply(502)
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
+            # Exception text may contain credentials or upstream headers.
+            entry.update(status="error", failed_step=step, error_class=type(error).__name__)
+            if "http_status" not in entry:
+                if step == "credential":
+                    status, message = 403, "The local relay has no usable credential."
+                elif step == "check_allow" and isinstance(error, OSError):
+                    status, message = 503, "The local relay could not check request access (503)."
+                elif isinstance(error, ssl.SSLCertVerificationError):
+                    status, message = 403, "The provider's TLS certificate could not be verified."
+                elif step in {"connect", "send_body", "await_response"} and isinstance(
+                    error, (OSError, http.client.HTTPException)
+                ):
+                    status, message = 502, "The model provider is temporarily unavailable (502)."
+                else:
+                    status, message = 400, "The local relay could not process the model request."
+                entry["http_status"] = status
+                self._reply(status, message)
         finally:
             if upstream is not None:
                 upstream.close()
