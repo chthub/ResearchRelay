@@ -1,6 +1,6 @@
 # T1 implementation
 
-Use request.parent and request.parent_output_directory for the exact starting source;
+Use the supplied parent number and starting source path for the exact starting source;
 copy predict.py and the complete supporting source set from that directory. Copy supplied METHOD.md and sources.json as needed, updating the
 evidence for the actual candidate.
 

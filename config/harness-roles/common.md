@@ -1,8 +1,7 @@
 # Shared rules
 
-Work only on the supplied assignment. Apply the inline request updates in order and
-follow task.instructions and any task.role_instruction for your role. If you need an
-earlier detail, consult the read-only request log at /materials/host/request.jsonl.
+Work only on the supplied assignment. Follow the task and role guidance in the host
+message. If you need an earlier detail, consult /materials/host/request.jsonl.
 Do not seek hidden evaluator inputs, credentials or other runs, launch agents, or
 change model/account.
 

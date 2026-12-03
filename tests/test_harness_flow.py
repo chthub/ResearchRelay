@@ -253,8 +253,8 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
     )
     planner_message = [e["message"] for e in events
                        if e["type"] == "host_message" and e["role"] == "planner"][-1]
-    inline = json.loads(planner_message.split("\nRequest update:\n")[-1])
-    assert inline["completed_experiments"] == [completed]
+    assert f"Review: {completed['review']['verdict']}." in planner_message
+    assert completed["evaluation_path"] in planner_message
     assert (
         sorted(p.name for p in (out / "agents").iterdir())
         == ["finish_reviewer", "planner", "worker_reviewer1-reviewer", "worker_reviewer1-worker"]
@@ -297,8 +297,7 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
             req = event["request"]
             assert req["repair"]["feedback"] in event["message"]
             assert "/work/worker_reviewer1/evaluation.json" in event["message"]
-            inline = json.loads(event["message"].split("\nRequest update:\n")[-1])
-            assert "instruction" not in inline
+            assert "Assignment:" not in event["message"]
             assert "without changing the hypothesis" in event["message"]
             assert "interrupted" not in event["message"]
         if generated:
@@ -354,7 +353,7 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
         (event["type"], event["experiment"]): i
         for i, event in enumerate(events)
         if event.get("attempt") == 0
-        and event["type"] in {"worker_start", "worker_end", "review_end"}
+        and event["type"] in {"worker_start", "worker_end", "review_start"}
     }
     assert max(order["worker_start", n] for n in (1, 2)) < min(
         order["worker_end", n] for n in (1, 2)
@@ -368,7 +367,9 @@ def test_cli_parallel_assumptions_real_pi_runner_and_evaluator(tmp_path, monkeyp
             assert set(json.loads((context.workspace / "observed_cpus.json").read_text())) == cpus
     assert cpu_sets["worker_reviewer1"].isdisjoint(cpu_sets["worker_reviewer2"])
     if not questions:
-        assert order["review_end", 1] < order["worker_end", 2]  # No batch review barrier.
+        # The waiting worker has seen review.json before its turn ends. The host
+        # writes it on tool acceptance, which can precede the reviewer settling.
+        assert order["review_start", 1] < order["worker_end", 2]
         assert len(intervals) == 3
         assert result["history"][0]["attempt"] == 1
         return

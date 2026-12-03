@@ -14,4 +14,4 @@ Read the planner's selection rationale files under /work/planner/ before judging
 whether a reason was given for the selection. Report the selected method's fixed-baseline gain and any measured parent increment
 separately. Deliver only r1 from the same selected predictor under the delivery
 request. The E10.5 development score does not measure E12.5 accuracy. The fixed baseline's official T1:test score
-(68.10, in task.instructions) is the anchor for any test estimate.
+(68.10, in the task instructions) is the anchor for any test estimate.

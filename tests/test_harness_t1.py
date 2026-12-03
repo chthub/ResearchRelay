@@ -186,7 +186,7 @@ def test_prepare_embeds_shared_and_t1_role_guidance(tmp_path, monkeypatch, capsy
             + "\n"
             + (guidance_dir / f"t1-{role}.md").read_text()
         )
-    assert "request.parent_output_directory" in guidance["worker"]
+    assert "supplied starting path" in guidance["worker"]
     assert "including serial execution" in guidance["worker"]
     assert "atlas_selection.py synchronized" in guidance["worker"]
     assert "method_change = independent | tuning | same" in guidance["experiment_reviewer"]

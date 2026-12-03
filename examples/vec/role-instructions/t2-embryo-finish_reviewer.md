@@ -1,10 +1,10 @@
 # T2 embryo-only final research assessment
 
-Follow task.instructions for shared rules. Set goal_met=true only for a valid selected
+Follow the task instructions for shared rules. Set goal_met=true only for a valid selected
 development score >=80, at least two genuinely different implemented and result-reviewed
 methods, and supported evidence for the selected independent contribution. Below target keep
 goal_met=false while allowing a valid best-available delivery. Read the planner's selection
-rationale, request.evaluation_path, the fixed baseline at /work/baseline-evaluation.json and,
+rationale, the supplied evaluation file, the fixed baseline at /work/baseline-evaluation.json and,
 for a nonzero selection, the parent's pair evaluation.json. Compare the highest-scoring
 accepted method too; report the embryo mean, paired gains, per-metric regressions and the
 selection's test estimate against the official embryo anchor (66.94, fixed baseline).

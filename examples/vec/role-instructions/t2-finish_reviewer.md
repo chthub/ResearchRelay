@@ -1,13 +1,13 @@
 # T2 final research assessment
 
-Follow task.instructions for shared rules. Set goal_met=true only for a valid selected
+Follow the task instructions for shared rules. Set goal_met=true only for a valid selected
 development score >=80, at least two genuinely different implemented and result-reviewed
 methods, and supported evidence for the selected independent contribution.
 Valid negative methods count; tuning and combinations do not automatically count.
 Below target keep goal_met=false while allowing a valid best-available delivery.
-Read the planner's selection rationale, request.evaluation_path for the current evaluation,
+Read the planner's selection rationale, the supplied evaluation file for the current evaluation,
 fixed baseline at /work/baseline-evaluation.json, and, for a nonzero selection,
-the parent selected by request.selection.parent at request.selection.parent_output_directory.
+the parent selected by the selected experiment's parent at the supplied starting source path.
 Read its pair's evaluation.json (baseline file when parent=0); a baseline selection
 uses only the fixed comparator. Compare the highest-scoring accepted
 method too; report three board means, paired gains, regressions and selection tradeoffs.

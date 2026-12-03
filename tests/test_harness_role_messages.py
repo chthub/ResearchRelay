@@ -1,0 +1,261 @@
+"""Examples of the text each role actually receives."""
+
+from researchrelay.harness.role_messages import role_message
+
+EVALUATION = {"valid": True, "passed": True, "score": 0.9616802575, "metrics": {"private": []}}
+PATH = "/work/worker_reviewer2/evaluation.json"
+
+
+def test_first_planning_message():
+    message = role_message(
+        "planner",
+        {
+            "task": {
+                "instructions": "Fit a curve.\nKeep the inputs fixed.",
+                "role_instruction": "Choose a useful comparison.",
+                "inputs": {"train": "/inputs/data/train", "query": "/inputs/data/query"},
+                "outputs": ["predict.py"],
+                "delivery_outputs": ["predict.py"],
+            },
+            "baseline": {
+                "evaluation": {"valid": True, "passed": False, "score": 0.579593},
+                "evaluation_path": "/work/baseline-evaluation.json",
+            },
+            "run_limits": {"seconds": 2700, "experiments": 2, "calls": 200},
+            "remaining_wall_seconds": 2699,
+            "remaining_candidates": 2,
+            "remaining_model_calls": 200,
+            "available_model_calls": 200,
+            "free_worker_slots": 2,
+        },
+        {},
+        initial=True,
+    )
+    assert (
+        message
+        == """Task: Fit a curve.
+Keep the inputs fixed.
+Role guidance: Choose a useful comparison.
+Inputs: train at /inputs/data/train, query at /inputs/data/query
+Required outputs: predict.py
+Baseline: Score 0.5796 (valid, goal not met). Evaluation file: /work/baseline-evaluation.json
+Run limits: 45 min, 2 experiments, 200 model calls.
+Free worker slots: 2.
+Decide what to try next or select a candidate."""
+    )
+
+
+def test_planner_receives_results_and_active_numbers():
+    message = role_message(
+        "planner",
+        {
+            "completed_experiments": [
+                {
+                    "number": 2,
+                    "evaluation_path": PATH,
+                    "review": {"verdict": "approve", "feedback": "Checks passed."},
+                }
+            ],
+            "history": [{"number": 2, "evaluation": EVALUATION}],
+            "running_experiments": [{"number": 1, "instruction": "Do not repeat this assignment"}],
+            "free_worker_slots": 1,
+            "remaining_candidates": 0,
+            "remaining_wall_seconds": 2423.68,
+            "remaining_model_calls": 158,
+            "available_model_calls": 158,
+            "task": {"instructions": "Already known"},
+        },
+        {},
+        initial=False,
+    )
+    assert message == (
+        "Experiment 2 finished. Score 0.9617 (valid, goal met). Review: approve. Checks passed.\n"
+        "Evaluation file: /work/worker_reviewer2/evaluation.json\n"
+        "Still running: experiment 1. Free worker slots: 1. Experiments left: 0. "
+        "Time left: 40 min. Model calls left: 158.\n"
+        "Decide what to try next or select a candidate."
+    )
+
+
+def test_planner_question():
+    message = role_message(
+        "planner",
+        {
+            "mode": "answer_question",
+            "experiment": 2,
+            "question": "Can I use ridge?\nWhat about the intercept?",
+            "instruction": "Already known",
+        },
+        {},
+        initial=False,
+    )
+    assert (
+        message
+        == """The worker on experiment 2 asks:
+Can I use ridge?
+What about the intercept?
+Answer the worker's question without changing the assignment."""
+    )
+
+
+def test_first_worker_message():
+    message = role_message(
+        "worker",
+        {
+            "task": {"instructions": "Fit a curve.", "outputs": ["predict.py"]},
+            "number": 2,
+            "instruction": "Fit a polynomial.\nKeep the public interface.",
+            "output_directory": "/work/worker_reviewer2/output",
+            "parent": 0,
+            "parent_output_directory": "/materials/baseline",
+            "evaluation": None,
+        },
+        {},
+        initial=True,
+        resources="CPUs assigned to this experiment: 2.",
+    )
+    assert (
+        message
+        == """Task: Fit a curve.
+Required outputs: predict.py
+CPUs assigned to this experiment: 2.
+Experiment 2.
+Assignment: Fit a polynomial.
+Keep the public interface.
+Starting source: baseline at /materials/baseline
+Your output directory: /work/worker_reviewer2/output
+Implement the assignment and save the required files."""
+    )
+
+
+def test_worker_repair_message():
+    message = role_message(
+        "worker",
+        {
+            "number": 2,
+            "instruction": "Fit a polynomial.",
+            "evaluation": EVALUATION,
+            "evaluation_path": PATH,
+            "repair": {"feedback": "Fix the CSV header.\nKeep the row order."},
+        },
+        {"instruction": "Fit a polynomial."},
+        initial=False,
+    )
+    assert (
+        message
+        == """Experiment 2 needs an implementation repair.
+Review findings: Fix the CSV header.
+Keep the row order.
+Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Repair the implementation in place without changing the hypothesis."""
+    )
+
+
+def test_first_experiment_review_message():
+    message = role_message(
+        "experiment_reviewer",
+        {
+            "number": 2,
+            "instruction": "Fit a polynomial.",
+            "summary": "Saved predict.py.",
+            "current_candidate": "/work/worker_reviewer2/output",
+            "evaluation": EVALUATION,
+            "evaluation_path": PATH,
+        },
+        {},
+        initial=True,
+    )
+    assert (
+        message
+        == """Experiment 2 is ready for review.
+Assignment: Fit a polynomial.
+Candidate: /work/worker_reviewer2/output
+Worker summary: Saved predict.py.
+Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Review the implementation and saved evidence."""
+    )
+
+
+def test_incremental_experiment_review_message():
+    message = role_message(
+        "experiment_reviewer",
+        {
+            "number": 2,
+            "incremental": True,
+            "summary": "Fixed the header.\nRe-ran the fixture.",
+            "instruction": "Fit a polynomial.",
+            "prior_findings": {"feedback": "Old reviewer text"},
+            "evaluation": EVALUATION,
+            "evaluation_path": PATH,
+        },
+        {"summary": "Saved predict.py."},
+        initial=False,
+    )
+    assert (
+        message
+        == """Experiment 2 has been repaired.
+Worker summary: Fixed the header.
+Re-ran the fixture.
+Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Re-check the earlier findings against the repaired files."""
+    )
+
+
+def test_finish_review_message():
+    message = role_message(
+        "finish_reviewer",
+        {
+            "selection": {
+                "number": 2,
+                "candidate": "/work/worker_reviewer2/output",
+                "instruction": "Fit a polynomial.",
+                "evaluation": EVALUATION,
+            },
+            "evaluation_path": PATH,
+            "delivery_execution": {
+                "kind": "generated",
+                "request": "/materials/generation_request/request.json",
+            },
+        },
+        {},
+        initial=True,
+    )
+    assert (
+        message
+        == """The selected delivery is ready.
+Selection: Experiment 2 at /work/worker_reviewer2/output
+Assignment: Fit a polynomial.
+Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+The host generated the delivery to /materials/delivery.
+Generation request: /materials/generation_request/request.json
+Review the delivery and assess whether it meets the task goal."""
+    )
+
+
+def test_finish_review_message_after_repair():
+    execution = {"kind": "generated", "request": "/materials/generation_request/request.json"}
+    selected = {
+        "number": 2,
+        "candidate": "/work/worker_reviewer2/output",
+        "instruction": "Fit a polynomial.",
+        "evaluation": EVALUATION,
+    }
+    message = role_message(
+        "finish_reviewer",
+        {
+            "selection": selected,
+            "evaluation_path": PATH,
+            "delivery_execution": execution,
+            "repair_round": 1,
+            "prior_findings": {"feedback": "Earlier delivery findings"},
+        },
+        {"selection": selected, "delivery_execution": execution},
+        initial=False,
+    )
+    assert (
+        message
+        == """The repaired delivery is ready.
+Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+The host generated the delivery to /materials/delivery.
+Re-check your earlier findings against the repaired delivery."""
+    )

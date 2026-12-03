@@ -2,8 +2,8 @@
 
 This run has one case: embryo interpolation (development T2:embryo:val_interp; delivery
 T2:embryo:test_interp). Write only embryo.h5ad. Read /inputs/data/task_materials and
-/inputs/data/share; follow task.instructions for format, preprocessing and access rules.
-Start from request.parent_output_directory, selected by request.parent, copying the complete
+/inputs/data/share; follow the task instructions for format, preprocessing and access rules.
+Start from the supplied starting source path, identified by the parent number, copying the complete
 source set before the assigned change; heart code may stay in the source but is not run.
 Resolve the board and reference from the case and phase; do not locate the reference by
 globbing training alone. State source stages and the interpolation bracket; recompute them

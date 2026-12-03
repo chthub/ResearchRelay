@@ -32,8 +32,8 @@ from .evaluator import (
     verify_evaluation,
 )
 from .events import emit, span
+from .role_messages import role_message
 from .task import (
-    IMPLEMENTATION_STATES,
     RESPONSE_FIELDS,
     Evaluation,
     Task,
@@ -70,7 +70,7 @@ class Agents(Protocol):
         workspace: Path,
         deadline: float,
         experiment: int | None,
-        message: Callable[[bool, bool, str], str],
+        message: Callable[[bool, bool, dict, str], str],
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
     ) -> str | None: ...
@@ -98,53 +98,12 @@ def run_role(
     answering = role == "planner" and request.get("mode") == "answer_question"
     required = ["answer"] if answering else RESPONSE_FIELDS[role]
 
-    def message(
-        interrupted: bool, resume_worker: bool, worker_resources: str,
-    ) -> str:
-        if answering:
-            message = (
-                "Answer only this worker's question without changing the hypothesis. "
-                'Submit {"answer":"your full reply"}; it will be returned to that worker.'
-            )
-        elif role == "planner":
-            message = (
-                'Submit {"stop":false,"experiments":[{"instruction":"assignment","parent":0}]}. '
-                "Each parent is an integer: 0 for baseline or a completed experiment. "
-                'To wait while work is running or queued, submit {"stop":false,"experiments":[]}. '
-                'To stop, submit {"stop":true,"experiments":[],"selection":N}; '
-                "select 0 for baseline or an accepted experiment."
-            )
-        elif role == "worker":
-            message = (
-                "Repair the implementation in place without changing the hypothesis. "
-                if request.get("repair")
-                else "Implement the assigned experiment. "
-            ) + (
-                "Create every task.outputs file under request.output_directory before submitting "
-                '{"summary":"changed files, checks performed, unresolved assumptions"}.'
-            )
-        elif role == "experiment_reviewer":
-            message = (
-                'Submit {"verdict":"approve or revise","feedback":"reasons or fixes",'
-                f'"implementation":"{" or ".join(IMPLEMENTATION_STATES)}"}}.'
-            )
-        else:
-            message = (
-                "Review the repaired delivery. " if request.get("repair_round")
-                else "Review the selected candidate's delivery. "
-            ) + (
-                'Submit verdict (approve or revise), feedback (reasons or fixes), '
-                'and goal_met (a JSON boolean).'
-            )
-        if interrupted:
-            message = (
-                "The run was interrupted and background shell commands were terminated. "
-                + resume_note
-                + "Check existing files for completeness before continuing.\n\n" + message
-            )
-        if worker_resources and not resume_worker:
-            message += "\n\n" + worker_resources + (" " + resource_note if resource_note else "")
-        return message
+    def message(initial: bool, interrupted: bool, previous: dict, worker_resources: str) -> str:
+        return role_message(
+            role, request, previous, initial=initial, interrupted=interrupted,
+            resources=" ".join(filter(None, (worker_resources, resource_note))),
+            resume_note=resume_note,
+        )
 
     def validate(value: dict) -> None:
         if role == "worker":
@@ -434,6 +393,8 @@ class Harness:
             request = dict(request)
             if "history" in request:
                 request["history"] = [self._role_result(item) for item in request["history"]]
+            if self.baseline is not None:
+                request.setdefault("baseline", self.baseline)
             for key in ("baseline", "selection"):
                 if key in request:
                     request[key] = self._role_result(request[key])
@@ -444,6 +405,10 @@ class Harness:
             public_workspace = self._shared_path(workspace)
             request = {
                 "task": self.task.public_view(role),
+                "run_limits": {
+                    "seconds": self.limits.seconds, "experiments": self.limits.candidates,
+                    "calls": self.limits.model_calls,
+                },
                 **request,
                 "workspace": public_workspace,
                 "output_directory": public_workspace + "/output",
@@ -886,8 +851,6 @@ class Harness:
                             item for item in self.pending if item["number"] not in self.running
                         ],
                         "free_worker_slots": self.limits.max_workers - len(self.running),
-                        "remaining_wall_seconds": max(0, self.deadline - time.monotonic()),
-                        "remaining_model_calls": remaining_calls,
                         "available_model_calls": min(
                             remaining_calls,
                             self.agents.available_model_calls,
@@ -929,6 +892,8 @@ class Harness:
                         "baseline": self.baseline,
                         "experiment_limit": self.limits.candidates,
                         "remaining_candidates": self.limits.candidates - self.admitted,
+                        "remaining_wall_seconds": max(0, self.deadline - time.monotonic()),
+                        "remaining_model_calls": remaining_calls,
                         "completed_experiments": completed,
                         **scheduling,
                     },

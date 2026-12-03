@@ -1,8 +1,8 @@
 # T2 implementation
 
-Read /inputs/data/task_materials and /inputs/data/share; follow task.instructions for
-format, preprocessing and access rules. Start from request.parent_output_directory,
-selected by request.parent, copying the complete source set before the assigned change.
+Read /inputs/data/task_materials and /inputs/data/share; follow the task instructions for
+format, preprocessing and access rules. Start from the supplied starting source path,
+identified by the parent number, copying the complete source set before the assigned change.
 Resolve the current board and reference from each case and phase.
 Do not locate the latest reference by globbing training alone.
 State source stages and horizon for the assigned model; recompute them when delivery
@@ -11,7 +11,7 @@ If assigned, freeze a Sol-inspired analogue's unknown fitting, sampling and geom
 in METHOD.md before scoring; it does not inherit 65.1132.
 Change only assigned boards and phases. For development, generate parent and candidate
 once with the same public request and save byte-comparison results for unchanged boards
-under request.workspace/checks/. Reuse a matching saved parent generation.
+under the experiment's checks/ directory. Reuse a matching saved parent generation.
 For delivery, inspect the unchanged branch as well.
 Do not request real delivery-only inputs or claim their file identity before final generation.
 Record the changed component, exact parent, controls and actual sources beside predict.py.

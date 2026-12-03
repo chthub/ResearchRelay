@@ -182,8 +182,8 @@ def test_research_preparation(tmp_path, monkeypatch, capsys, cli, custom_guidanc
                 "without development scores; the host scores after submission",
                 "During repair discuss only scores already supplied",
                 "same public request to generate parent and candidate",
-                "request.workspace/checks/",
-                "request.evaluation_path",
+                "the experiment's checks/ directory",
+                "the supplied evaluation file",
                 "parent's corresponding pair evaluation.json",
                 "a compound gain alone does not isolate individual components",
                 "not by globbing training",
@@ -201,7 +201,7 @@ def test_research_preparation(tmp_path, monkeypatch, capsys, cli, custom_guidanc
             "worker",
             [
                 "same public request",
-                "request.workspace/checks/",
+                "the experiment's checks/ directory",
                 "Do not request real delivery-only inputs",
                 "without development scores",
                 "During repair, discuss only scores already supplied",
@@ -213,7 +213,7 @@ def test_research_preparation(tmp_path, monkeypatch, capsys, cli, custom_guidanc
             "experiment_reviewer",
             [
                 "/work/baseline-evaluation.json",
-                "request.evaluation_path",
+                "the supplied evaluation file",
                 "corresponding pair's evaluation.json",
                 "supported component or whole-method claim",
                 "gain does not isolate individual components",

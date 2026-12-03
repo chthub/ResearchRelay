@@ -620,11 +620,10 @@ def test_cli_resume_unanswered_planner_replays_completed_notifications(tmp_path,
     assert current["mode"] == "plan"
     resumed = [json.loads(line) for line in (args.out / "events.jsonl").read_text().splitlines()]
     message = next(e for e in resumed if e["type"] == "host_message" and e["role"] == "planner")
-    notice, inline = message["message"].split("\n\nRequest update:\n")
-    assert notice.startswith("The run was interrupted")
-    assert "completed_experiments" in json.loads(inline)
-    assert notice.split("\n\n", 1)[1] == failed_notice.split("\n\nRequest update:\n", 1)[0]
-    assert "You are the planner" not in message["message"]
+    assert message["message"].startswith("The run was interrupted")
+    assert "Experiment 1 finished; see the earlier result." in message["message"]
+    assert "Experiment 1 finished." in failed_notice
+    assert "Task:" not in message["message"]
     assert message["request"] == current and message["request_line"] == 3
     observed = [
         json.loads(line)

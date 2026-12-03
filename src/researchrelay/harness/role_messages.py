@@ -1,0 +1,267 @@
+"""Plain-text messages for the engine's role turns."""
+
+from __future__ import annotations
+
+
+def _label(label: str, value) -> str:
+    return f"{label}: {value}" if value else ""
+
+
+def _score(evaluation: dict) -> str:
+    if not evaluation:
+        return ""
+    score = evaluation.get("score")
+    status = (
+        "invalid"
+        if not evaluation.get("valid")
+        else ("valid, goal met" if evaluation.get("passed") else "valid, goal not met")
+    )
+    return f"Score {score:.4g} ({status})." if score is not None else f"Evaluation {status}."
+
+
+def _evaluation(evaluation: dict | None, path: str | None) -> str:
+    return " ".join(filter(None, (_score(evaluation or {}), _label("Evaluation file", path))))
+
+
+def _source(number: int | None, path: str | None) -> str:
+    if not path:
+        return ""
+    return f"Starting source: {'baseline' if number == 0 else f'experiment {number}'} at {path}"
+
+
+def _task(request: dict) -> list[str]:
+    task = request.get("task", {})
+    outputs = task.get("outputs", [])
+    delivery = task.get("delivery_outputs", outputs)
+    baseline = request.get("baseline") or {}
+    limits = request.get("run_limits", {})
+    return [
+        _label("Task", task.get("instructions")),
+        _label("Role guidance", task.get("role_instruction")),
+        _label(
+            "Inputs", ", ".join(f"{key} at {path}" for key, path in task.get("inputs", {}).items())
+        ),
+        _label("Required outputs", ", ".join(outputs)),
+        _label("Delivery outputs", ", ".join(delivery)) if delivery != outputs else "",
+        _label("Documentation", ", ".join(task.get("documentation_files", []))),
+        _label(
+            "Baseline", _evaluation(baseline.get("evaluation"), baseline.get("evaluation_path"))
+        ),
+        (
+            f"Run limits: {limits['seconds'] / 60:.0f} min, {limits['experiments']} experiments, "
+            f"{limits['calls']} model calls."
+        )
+        if limits
+        else "",
+    ]
+
+
+def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
+    lines = []
+    scored = {item["number"]: item.get("evaluation") for item in request.get("history", [])}
+    reported = {item["number"]: item for item in previous.get("completed_experiments", [])}
+    for result in request.get("completed_experiments", []):
+        number = result["number"]
+        if result == reported.get(number):
+            lines.append(f"Experiment {number} finished; see the earlier result.")
+            continue
+        evaluation = scored.get(number)
+        review = result.get("review", {})
+        score = (
+            _score(evaluation)
+            if evaluation
+            else (f"Score {result['score']:.4g}." if result.get("score") is not None else "")
+        )
+        verdict = f"Review: {review['verdict']}." if review.get("verdict") else ""
+        implementation = result.get("implementation")
+        lines.append(
+            " ".join(
+                filter(
+                    None,
+                    (
+                        f"Experiment {number} finished.",
+                        score,
+                        verdict,
+                        f"Implementation: {implementation}." if implementation else "",
+                        review.get("feedback"),
+                    ),
+                )
+            )
+        )
+        lines.append(_label("Evaluation file", result.get("evaluation_path")))
+    status = []
+    for key, label in (("running_experiments", "Still running"), ("queued_experiments", "Queued")):
+        if items := request.get(key):
+            status.append(
+                f"{label}: " + ", ".join(f"experiment {item['number']}" for item in items) + "."
+            )
+    limits = request.get("run_limits", {}) if initial else {}
+    if "free_worker_slots" in request:
+        status.append(f"Free worker slots: {request['free_worker_slots']}.")
+    if (
+        request.get("remaining_candidates") != limits.get("experiments")
+        and "remaining_candidates" in request
+    ):
+        status.append(f"Experiments left: {request['remaining_candidates']}.")
+    if "remaining_wall_seconds" in request and (
+        round(request["remaining_wall_seconds"] / 60) != round(limits.get("seconds", -60) / 60)
+    ):
+        status.append(f"Time left: {request['remaining_wall_seconds'] / 60:.0f} min.")
+    if "remaining_model_calls" in request:
+        if request["remaining_model_calls"] != limits.get("calls"):
+            status.append(f"Model calls left: {request['remaining_model_calls']}.")
+        available = request.get("available_model_calls", request["remaining_model_calls"])
+        if available != request["remaining_model_calls"]:
+            status.append(f"Calls available now: {available}.")
+    return [*lines, " ".join(status), "Decide what to try next or select a candidate."]
+
+
+def _question(request: dict, previous: dict, initial: bool) -> list[str]:
+    return [
+        f"The worker on experiment {request['experiment']} asks:",
+        request["question"],
+        "Answer the worker's question without changing the assignment.",
+    ]
+
+
+def _assignment(request: dict) -> list[str]:
+    return [
+        _label("Assignment", request.get("instruction")),
+        _source(request.get("parent"), request.get("parent_output_directory")),
+        _label("Your output directory", request.get("output_directory")),
+    ]
+
+
+def _worker(request: dict, previous: dict, initial: bool) -> list[str]:
+    number = request.get("number")
+    new_assignment = initial or request.get("instruction") != previous.get("instruction")
+    return [
+        f"Experiment {number}." if number is not None else "",
+        *(_assignment(request) if new_assignment else []),
+        "Implement the assignment and save the required files.",
+    ]
+
+
+def _repair(request: dict, previous: dict, initial: bool) -> list[str]:
+    feedback = request["repair"].get("feedback")
+    already_sent = (previous.get("repair") or {}).get("feedback")
+    return [
+        f"Experiment {request.get('number', 0)} needs an implementation repair.",
+        *(_assignment(request) if initial else []),
+        _label("Review findings", feedback)
+        if feedback != already_sent
+        else "The review findings still apply.",
+        _evaluation(request.get("evaluation"), request.get("evaluation_path")),
+        "Repair the implementation in place without changing the hypothesis.",
+    ]
+
+
+def _review(request: dict, previous: dict, initial: bool) -> list[str]:
+    incremental = request.get("incremental")
+    subject = f"Experiment {request['number']}" if "number" in request else "The experiment"
+    stage = "has been repaired" if incremental else "is ready for review"
+    return [
+        f"{subject} {stage}.",
+        *(
+            [
+                _label("Assignment", request.get("instruction")),
+                _source(request.get("parent"), request.get("parent_output_directory")),
+                _label("Candidate", request.get("current_candidate")),
+                _label("Earlier findings", (request.get("prior_findings") or {}).get("feedback")),
+            ]
+            if initial
+            else []
+        ),
+        _label("Worker summary", request.get("summary"))
+        if request.get("summary") != previous.get("summary")
+        else "",
+        _evaluation(request.get("evaluation"), request.get("evaluation_path")),
+        "Re-check the earlier findings against the repaired files."
+        if incremental
+        else "Review the implementation and saved evidence.",
+    ]
+
+
+def _finish(request: dict, previous: dict, initial: bool) -> list[str]:
+    selected = request.get("selection") or {}
+    before = previous.get("selection") or {}
+    updated = bool(request.get("repair_round"))
+    execution = request.get("delivery_execution") or {}
+    label = "Baseline" if selected.get("number") == 0 else f"Experiment {selected.get('number')}"
+    return [
+        "The repaired delivery is ready." if updated else "The selected delivery is ready.",
+        f"Selection: {label} at {selected['candidate']}"
+        if selected.get("candidate")
+        and (initial or selected.get("candidate") != before.get("candidate"))
+        else "",
+        _label("Assignment", selected.get("instruction"))
+        if initial and selected.get("number")
+        else "",
+        _source(selected.get("parent"), selected.get("parent_output_directory")) if initial else "",
+        _evaluation(selected.get("evaluation"), request.get("evaluation_path")),
+        _label("Experiment review", (selected.get("review") or {}).get("feedback"))
+        if selected.get("review") != before.get("review")
+        else "",
+        _label("Earlier delivery findings", (request.get("prior_findings") or {}).get("feedback"))
+        if initial
+        else "",
+        (
+            "The host generated the delivery"
+            if execution.get("kind") == "generated"
+            else "The host copied the declared outputs"
+        )
+        + " to /materials/delivery."
+        if execution
+        else "",
+        _label("Generation request", execution.get("request"))
+        if initial
+        or execution.get("request") != (previous.get("delivery_execution") or {}).get("request")
+        else "",
+        "Re-check your earlier findings against the repaired delivery."
+        if updated and not initial
+        else "Review the delivery and assess whether it meets the task goal.",
+    ]
+
+
+def role_message(
+    role: str,
+    request: dict,
+    previous: dict,
+    *,
+    initial: bool,
+    interrupted: bool = False,
+    resources: str = "",
+    resume_note: str = "",
+) -> str:
+    """Render the turn without exposing the journal's field names or serialization."""
+    if initial:
+        previous = {}
+    if role == "planner":
+        builder = _question if request.get("mode") == "answer_question" else _planning
+    elif role == "worker":
+        builder = _repair if request.get("repair") else _worker
+    elif role == "experiment_reviewer":
+        builder = _review
+    else:
+        builder = _finish
+    notice = (
+        (
+            "The run was interrupted; background shell commands stopped. "
+            + resume_note
+            + "Check existing files for completeness."
+        )
+        if interrupted
+        else ""
+    )
+    question = builder is _question
+    return "\n".join(
+        filter(
+            None,
+            [
+                notice,
+                *(_task(request) if initial and not question else []),
+                resources if initial else "",
+                *builder(request, previous, initial),
+            ],
+        )
+    )

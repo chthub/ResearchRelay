@@ -1,13 +1,13 @@
 # T2 research planning
 
 Read /inputs/data/task_materials and /inputs/data/share through this run's input map;
-follow task.instructions for format, preprocessing and access rules.
+follow the task instructions for format, preprocessing and access rules.
 Aim for 80 within the experiment allowance and at least two genuinely different reviewed methods.
 First read notes/T2-research-directions.md under task_materials, prioritize its untried directions, and report two-day backtests separately without replacing formal scoring.
 For each assignment set parent and name the changed assumption, permitted inputs,
 expected metric change and a result that would contradict it. Name changed boards and phases.
 Require same-public-request development byte comparisons for unchanged boards, saved in
-request.workspace/checks/; reuse a matching parent generation. Delivery evidence is branch
+the experiment's checks/ directory; reuse a matching parent generation. Delivery evidence is branch
 inspection, optionally labelled public stand-ins, without real delivery-only inputs.
 Use a frozen Sol-inspired heart-interpolation control when it answers a planned comparison.
 It has no delivery board; a heart-interpolation-only gain changes development calibration only.

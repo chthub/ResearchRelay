@@ -3,7 +3,7 @@
 This run studies only embryo interpolation (development T2:embryo:val_interp, delivery
 T2:embryo:test_interp). Heart has no board here and no remaining test submission; do not
 plan heart work. Read /inputs/data/task_materials and /inputs/data/share through this run's
-input map; follow task.instructions for format, preprocessing and access rules.
+input map; follow the task instructions for format, preprocessing and access rules.
 Aim for 80 within the experiment allowance and at least two genuinely different reviewed methods.
 
 ## Official test feedback

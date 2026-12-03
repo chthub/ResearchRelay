@@ -1,7 +1,7 @@
 # Research implementation and evidence
 
-Copy the complete source set from request.parent_output_directory, selected by
-request.parent, and implement only the assigned change; do not rebuild an available predictor. If a copied file is read-only, add user write permission
+Copy the complete source set from the supplied starting path and implement only the
+assigned change. Do not rebuild an available predictor. If a copied file is read-only, add user write permission
 only to your own copy. If the parent is unavailable, clarify before reconstructing.
 
 Preserve input preprocessing: official expression is already log-normalized.

@@ -14,7 +14,7 @@ export default async function (pi: ExtensionAPI) {
     },
   });
   await install(api, {
-    instance_id: "native_worker_1", tools: ["ask_planner", "respond", "run_gpu", "gpu_status", "gpu_cancel"],
+    instance_id: "native_worker_1", role: "worker", tools: ["ask_planner", "respond", "run_gpu", "gpu_status", "gpu_cancel"],
     provider: "openai-codex", model: "gpt-6.1-sol", api: "openai-codex-responses",
   }, () => ({ max_calls: 0, deadline_ms: Date.now() + 60_000 }), () => {
     throw Error("Probe must never enter a provider");

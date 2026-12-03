@@ -34,7 +34,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   if (command.type !== 'prompt') { reply({}); return; }
   reply({disposition:'started'});
   out({type:'agent_start'});
-  const request = JSON.parse(command.message.split('\nRequest update:\n').at(-1));
+  const request = JSON.parse(fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').at(-1));
   fs.writeFileSync(request.workspace + '/parallel-started',request.instruction);
   if (request.parallel_mode === 'hang') return;
   const finish = () => {

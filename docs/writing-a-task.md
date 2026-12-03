@@ -145,8 +145,8 @@ scorer sees the truth. One pattern, from
 ## Role guidance
 
 The generic role prompts in [`config/harness-roles/`](../config/harness-roles/) define
-role boundaries and permissions. The host sends each assignment or update inline and
-specifies the fields to submit with `respond`. The host records accepted responses;
+role boundaries and permissions. The host sends each assignment or update in plain text.
+The role's `respond` tool describes and validates the submission fields. The host records accepted responses;
 workers still create the declared task outputs in their experiment's `output/` directory.
 Domain knowledge belongs in
 `role_instructions`: what good experiments look like, which controls matter, what reviewers

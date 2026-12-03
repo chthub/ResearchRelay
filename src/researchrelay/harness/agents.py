@@ -971,7 +971,7 @@ class PiAgents:
         workspace: Path,
         deadline: float,
         experiment: int | None,
-        message: Callable[[bool, bool, str], str],
+        message: Callable[[bool, bool, dict, str], str],
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
     ) -> str | None:
@@ -991,12 +991,6 @@ class PiAgents:
                 (workspace / "output").mkdir(exist_ok=True)
             mounts = self._mounts(inputs, materials) + extra_mounts
             signature = (str(workspace), mounts, tuple(tools))
-            resume_worker = (
-                role == "worker"
-                and (
-                    self.root.parent / "sessions" / f"{workspace.name}-worker" / "worker.jsonl"
-                ).is_file()
-            )
             session = self._planner if role == "planner" else None
             restart_note = (
                 session.provider_run.restart_note(session.provider)
@@ -1031,7 +1025,7 @@ class PiAgents:
             try:
                 if role == "planner":
                     request.setdefault("mode", "plan")
-                delta, line, inline = append_request(
+                delta, line, previous = append_request(
                     session.host / "request.jsonl", request,
                     full=session.interrupted or session.fresh,
                 )
@@ -1056,9 +1050,8 @@ class PiAgents:
                 )
                 session.prompt = (session.host / "prompt.md").read_text()
                 self._prepare_session(session, effective)
-                prompt = message(session.interrupted, resume_worker, session.worker_resources)
-                prompt += "\n\nRequest update:\n" + json.dumps(
-                    inline, ensure_ascii=False, separators=(",", ":")
+                prompt = message(
+                    session.fresh, session.interrupted, previous, session.worker_resources,
                 )
                 retries: set[str] = set()
                 while True:

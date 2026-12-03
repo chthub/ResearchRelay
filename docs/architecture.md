@@ -235,9 +235,9 @@ accepted response in the experiment directory as `review.json` for the worker.
 The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
 
-The host sends requests inline and records them in append-only JSON Lines mounted read-only
-at `/materials/host/request.jsonl` (`harness/requests.py`). A fresh role gets its assignment;
-updates reuse the session context. A planning update includes new scores, review verdicts
+The engine composes plain-text messages in `harness/role_messages.py`. The structured journal
+stays read-only at `/materials/host/request.jsonl` (`harness/requests.py`). A fresh role gets
+its assignment, task guidance and limits; updates reuse the session context. A planning update includes new scores, review verdicts
 and findings with links to full evaluations, plus only the experiment numbers for active
 and queued work. Roles can look up earlier details in the request log. Host bookkeeping
 stays in `agents/<role>/host/` and is never mounted.
@@ -251,7 +251,7 @@ only its own directory from `sessions/worker_reviewerN-worker/` or
 `sessions/worker_reviewerN-reviewer/` at `/pi/shared-sessions`. Resume copies the sessions
 into the new run except for experiments restarting with empty workspaces (`resume.Resume.copy_to`).
 The engine supplies the message, response validator and host tool handlers for each turn.
-`respond` validates and saves the response on the host. Rejection returns the validation
+The `respond` tool registers a schema for the role and the host validates and saves each response. Rejection returns the validation
 error to the same model turn for correction; formal review repairs are separate. An accepted
 standalone `respond` ends the turn using Pi's native tool termination flag. A turn without
 an accepted submission produces no response. The evaluator receives the experiment number

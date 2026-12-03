@@ -50,7 +50,7 @@ const {session} = await api.createAgentSession({cwd,agentDir,settingsManager,res
 await session.bindExtensions({});
 // Slash commands are consumed before model dispatch. This is the actual host-control handler.
 await session.prompt('/__harness_ready '+JSON.stringify({
-  config:{instance_id:'offline_worker',provider:model.provider,model:model.id,tools:['ask_planner','respond']},
+  config:{instance_id:'offline_worker',role:'worker',provider:model.provider,model:model.id,tools:['ask_planner','respond']},
   budget:{max_calls:0,deadline_ms:0},
 }));
 assert(session.getActiveToolNames().includes('ask_planner'));

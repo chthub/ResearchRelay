@@ -48,6 +48,7 @@ def setup(tmp_path, monkeypatch):
         "pi-extensions/harness-bridge/index.ts",
         "pi-extensions/harness-bridge/gpu.ts",
         "pi-extensions/harness-bridge/host.ts",
+        "pi-extensions/harness-bridge/respond.ts",
         "pi-extensions/harness-bridge/accounting.ts",
         "pi-extensions/no-detach/index.ts",
     ):
@@ -283,7 +284,8 @@ def test_prompt_response_and_readonly_mounts(setup, tmp_path):
     assert result["summary"] == "done"
     prompts = (tmp_path / "shared/work/fake.prompts.jsonl").read_text().splitlines()
     message = json.loads(prompts[0])["message"]
-    assert "Request update:" in message and "worker-response.json" not in message
+    assert "Your output directory: /work/work/output" in message
+    assert "worker-response.json" not in message
     assert result["system_prompt"] == "Shared harness instructions\n\nYou are worker"
     assert result["readonly"] and result["host_hidden"] and result["output_exists"]
     assert result["data"] == "public train" and result["candidate"] == "candidate output"
@@ -355,7 +357,7 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
     assert result["session_prompts"] == 2
     prompts = prompt_rows(workspace)
     assert len(prompts) == 1 and prompts[0]["message"].startswith("The run was interrupted")
-    assert prompts[0]["delta"]["task"] == {"outputs": ["answer.txt"]}
+    assert "Implement the assignment" in prompts[0]["message"]
     if fake:
         assert "Response must be a JSON object" in tool_replies(workspace)[0]["error"]
     assert (workspace / "checks.txt").read_text() == "previous check"
@@ -385,12 +387,12 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
         (
             "experiment_reviewer",
             {"number": 1, "incremental": True, "prior_findings": {"feedback": "check repair"}},
-            "implementation",
+            "Re-check the earlier findings",
         ),
         (
             "finish_reviewer",
             {"selection": {"number": 1, "candidate": "/work/shared/output"}},
-            "Review the selected candidate's delivery.",
+            "Review the delivery and assess whether it meets the task goal.",
         ),
         (
             "planner",
@@ -400,7 +402,7 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
                 "question": "Which input?",
                 "response": {"answer": "Use the public input."},
             },
-            "Answer only this worker's question",
+            "Answer the worker's question",
         ),
     ],
 )
@@ -473,13 +475,12 @@ def test_worker_repair_reopens_original_session_or_starts_fresh(
     assert result["session_prompts"] == (2 if keep_session else 1)
     turn = prompt_rows(workspace)[-1]
     assert "without changing the hypothesis" in turn["message"]
-    assert turn["delta"]["repair"] == feedback
-    assert turn["delta"]["evaluation_path"] == evaluation_path
+    assert feedback["feedback"] in turn["message"] and evaluation_path in turn["message"]
     if keep_session:
         assert session.read_text().startswith(original)
-        assert "instruction" not in turn["delta"] and "task" not in turn["delta"]
+        assert "Assignment:" not in turn["message"] and "Task:" not in turn["message"]
     else:
-        assert "instruction" in turn["delta"] or "output_directory" in turn["delta"]
+        assert "Your output directory:" in turn["message"]
     assert len(released) == 2 and not runner._sessions
     folders = list(runner.root.glob("*-worker"))
     assert [folder.name for folder in folders] == ["worker_reviewer1-worker"]
@@ -869,7 +870,7 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     prompts = runner.root / "review-reviewer/pi-home/fake.prompts.jsonl"
     message = json.loads(prompts.read_text().splitlines()[0])["message"]
     assert result["verdict"] == "approve"
-    assert "implementation" in message and "current_candidate" in message
+    assert "Candidate: /work/worker_reviewer1/output" in message
     saved_request = next(runner.root.glob("*-reviewer/host/request.jsonl"))
     assert (
         json.loads(saved_request.read_text())["current_candidate"]
@@ -1167,12 +1168,11 @@ def test_planner_reuses_session_and_budget_is_run_wide(setup, tmp_path):
             {"number": 2, "evaluation_path": "/materials/evaluations/002-worker.json"},
         ],
     )
-    first_request, second_request = [row["delta"] for row in prompt_rows(work)]
-    assert first_request["remaining_candidates"] == 10
-    assert second_request["remaining_candidates"] == 8
-    assert [item["evaluation_path"] for item in second_request["completed_experiments"]] == [
-        "/materials/evaluations/001-worker.json", "/materials/evaluations/002-worker.json",
-    ]
+    first_request, second_request = [row["message"] for row in prompt_rows(work)]
+    assert "Experiments left: 10." in first_request
+    assert "Experiments left: 8." in second_request
+    assert "Evaluation file: /materials/evaluations/001-worker.json" in second_request
+    assert "Evaluation file: /materials/evaluations/002-worker.json" in second_request
     assert first["pid"] == second["pid"] and second["prompts"] == 2
     assert runner._planner.handle is handle and not released
     assert runner.model_calls == 2
@@ -1259,10 +1259,10 @@ def test_planner_jsonl_keeps_questions_and_only_new_scientific_content(setup, tm
     assert rows[-1]["completed_experiments"][0]["implementation"] == "deviated"
     prompts = (workspace / "fake.prompts.jsonl").read_text().splitlines()
     for line in prompts[1:3]:
-        assert json.loads(line)["delta"] == {"experiment": 1, "question": "Which input?"}
-    inline = json.loads(prompts[-1])["delta"]
-    assert inline["completed_experiments"] == rows[-1]["completed_experiments"]
-    assert inline["running_experiments"] == [2] and inline["queued_experiments"] == [3]
+        question = json.loads(line)["message"]
+        assert "Which input?" in question and "Compute sum" not in question
+    inline = json.loads(prompts[-1])["message"]
+    assert "Score 42." in inline and "Still running: experiment 2. Queued: experiment 3." in inline
     running = rows[-1]["running_experiments"][0]
     assert running["instruction"] == "Already assigned running work"
     assert rows[0]["experiment_limit"] == 3 and rows[0]["remaining_candidates"] == 3
@@ -1534,8 +1534,8 @@ def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
     assert (reviewer / "pi-home/sessions").resolve() == sessions.resolve()
     assert not list(workspace.rglob("*.fake.json"))
     update = prompt_rows(scratch)[-1]
-    assert update["delta"]["incremental"]
-    assert update["delta"]["prior_findings"]["feedback"] == "Repair the output"
+    assert "Re-check the earlier findings" in update["message"]
+    assert "Repair the output" not in update["message"]
     assert "/materials/original" not in update["message"]
     assert "/materials/candidate" not in update["message"]
 
@@ -2174,11 +2174,11 @@ def test_concurrent_assumptions_hold_reservations_through_review_and_repair(
         assert set(resources["cpu_ids"]) == cpus
         assert resources["cpus"] == len(cpus)
         opening = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[0])
-        assert opening["message"].split("\n\nRequest update:\n")[0].endswith(
+        assert (
             f"CPUs assigned to this experiment: {resources['cpus']}. "
             "Memory limit: 32.0 GB, shared by all roles and evaluations in this run. "
             "Configured parallel workers: 2."
-        )
+        ) in opening["message"]
     assert os.sched_getaffinity(0) == original_affinity
     assert runner.model_calls == 11
     runner.begin_worker_batch(1)

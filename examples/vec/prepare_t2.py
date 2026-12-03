@@ -97,7 +97,7 @@ or independent refits. Workers submit implementation and public-check evidence w
 scores; the host scores after submission. During repair discuss only scores already supplied
 and mark the edited candidate's score as pending.
 Planner and reviewers compare identical board/seed rows against fixed baseline and exact parent.
-Reviewers read /work/baseline-evaluation.json, request.evaluation_path and the parent's
+Reviewers read /work/baseline-evaluation.json, the supplied evaluation file and the parent's
 corresponding pair evaluation.json (baseline file when parent=fixed baseline).
 Name the supported component or whole-method
 claim; a compound gain alone does not isolate individual components.
@@ -107,9 +107,10 @@ Planner and reviewers report all three board means and paired gains separately, 
 equal-weight overall mean; explain each board's tradeoffs, including regressions hidden by the mean.
 Assignments name changed boards and phases. For unchanged development boards, use the same public
 request to generate parent and candidate once and save byte-comparison results in
-request.workspace/checks/; reuse matching parent generation. Delivery checks inspect branch logic;
-when delivery differs from development in input scale or code branch, save results from the same
-program's complete phase=delivery path on labelled public stand-ins at a scale close to delivery.
+the experiment's checks/ directory; reuse matching parent generation. Delivery checks inspect
+branch logic; when delivery differs from development in input scale or code branch, save results
+from the same program's complete phase=delivery path on labelled public stand-ins at a scale close
+to delivery.
 Do not request real delivery-only inputs or claim file identity before final generation.
 
 Treat interpolation and extrapolation separately. Stage coordinates are independent local
@@ -174,7 +175,7 @@ protocol as all candidates. Workers submit implementation and public-check evide
 development scores; the host scores after submission. During repair discuss only scores already
 supplied and mark the edited candidate's score as pending.
 Planner and reviewers compare identical seed rows against fixed baseline and exact parent.
-Reviewers read /work/baseline-evaluation.json, request.evaluation_path and the parent's
+Reviewers read /work/baseline-evaluation.json, the supplied evaluation file and the parent's
 corresponding pair evaluation.json (baseline file when parent=fixed baseline).
 metrics.board_summary gives the board's mean score, raw and skill means and weighted skill
 contributions; metrics.rows keeps the per-seed values. Delivery checks inspect branch logic;

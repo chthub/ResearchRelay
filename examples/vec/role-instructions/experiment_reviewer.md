@@ -1,7 +1,7 @@
 # Research review
 
 Verify the implemented change against the assignment and the exact implementation parent selected by
-request.parent at request.parent_output_directory. Inspect the diff for unassigned
+the supplied starting source path. Inspect the diff for unassigned
 changes and use it when judging implementation=deviated. Read concise worker evidence first, then inspect relevant source and host
 results independently. A name change or parameter sweep is not an independent
 predictive assumption.
@@ -29,5 +29,5 @@ new evidence rather than repeating all checks.
 Parse large evidence once, retaining relevant fields and anomalies rather than
 printing complete scoring arrays or serialized tool-result wrappers.
 State whether the change's mechanism is expected to transfer to the test setting named in
-task.instructions, citing any test-like check the worker saved; a development gain without
+the task instructions, citing any test-like check the worker saved; a development gain without
 such support is not evidence of a test gain.

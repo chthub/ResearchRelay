@@ -51,7 +51,7 @@ Generation/scorer seeds quantify sampling variation, not independent embryos.
 The official test boards differ from development (stage, horizon or perturbed gene), and
 the final result is decided by official test scores, not development scores. Plan and select
 for the expected test score. For every assignment state how the change behaves in the test
-setting named in task.instructions and the task notes. Before selection, record for the fixed
+setting named in the task instructions and the task notes. Before selection, record for the fixed
 baseline and each finalist an estimated test score relative to copy-last (50) with its evidence
 and uncertainty: start from the official test anchor when the task provides one; carry over a
 paired development gain only for components supported by a test-like check (public or permitted

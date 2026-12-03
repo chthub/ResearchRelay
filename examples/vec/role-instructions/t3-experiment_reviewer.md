@@ -31,7 +31,7 @@ Check Gata4/Gata6 versus Ctnnb1 phase logic, deletion scope, functional/RNA
 assumptions, control identity, measured-gene masks and expression/coordinate
 alignment. Do not allow truth fitting, anchor-derived target reconstruction or
 held-out perturbation priors. Distinguish causal, composition and observation
-explanations. Use request.parent and request.parent_output_directory for the parent,
+explanations. Use the supplied parent number and starting source path for the parent,
 and the baseline path given in the request; do not guess
 other experiment directories. For a disclosure-only issue, ask for the corrected
 disclosure only, not extra evidence files in output/. Accept a faithful negative implementation without claiming its

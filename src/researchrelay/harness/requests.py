@@ -98,30 +98,4 @@ def append_request(path: Path, request: dict, *, full: bool = False) -> tuple[di
     }
     with path.open("a", encoding="utf-8", errors="replace") as stream:
         stream.write(json.dumps(delta, ensure_ascii=False, allow_nan=False) + "\n")
-    return delta, len(records) + 1, inline_request(delta, request, {} if full else previous)
-
-
-def inline_request(delta: dict, request: dict, previous: dict) -> dict:
-    """Project the logged update onto what this turn needs to tell the role."""
-    if request.get("mode") == "answer_question":
-        return {key: request[key] for key in ("experiment", "question")}
-    inline = dict(delta)
-    if "number" in request:
-        inline["number"] = request["number"]
-    if request.get("evaluation_path") and any(
-        key in inline for key in ("evaluation", "selection", "repair", "prior_findings")
-    ):
-        inline["evaluation_path"] = request["evaluation_path"]
-    selection, earlier = inline.get("selection"), previous.get("selection")
-    if isinstance(selection, dict) and isinstance(earlier, dict) and (
-        "number" in selection and selection["number"] == earlier.get("number")
-    ):
-        inline["selection"] = {
-            key: value for key, value in selection.items()
-            if key == "number" or value != earlier.get(key)
-        }
-    # Membership conveys the status; assignments are already in the planner session.
-    for key in ("running_experiments", "queued_experiments"):
-        if key in inline:
-            inline[key] = [item["number"] for item in inline[key]]
-    return inline
+    return delta, len(records) + 1, previous

@@ -1,11 +1,11 @@
 # T2 embryo-only method and contribution review
 
-This run has one board: embryo interpolation. Read task materials and follow task.instructions
+This run has one board: embryo interpolation. Read task materials and follow the task instructions
 for shared format and access rules. Add method_change = independent | tuning | same and
 contribution = supported | unsupported. An independent method changes an implemented
 predictive assumption; tuning and combinations do not automatically count. Valid negative
 results count. Read fixed baseline scores at /work/baseline-evaluation.json and this candidate
-at request.evaluation_path; the parent's score is its pair's evaluation.json, or the baseline
+at the supplied evaluation file; the parent's score is its pair's evaluation.json, or the baseline
 file for the fixed baseline. Join by seed; report the embryo mean, paired gains and
 per-metric regressions, especially occupancy_dice versus the other metrics. Read saved
 evidence and source without executing candidate code; do not ask the worker to recreate host

@@ -71,11 +71,8 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   reply({disposition: 'started'}); emit({type: 'agent_start'});
   let call_id = 'flow_call_' + (++used);
   entry('research_model_call', {phase: 'start', call_id});
-  const history = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').slice(0, -1).map(line => JSON.parse(line));
-  const delta = JSON.parse(command.message.split('\nRequest update:\n').at(-1));
-  const requests = [...history, delta];
-  const questionTurn = role === 'planner' && Object.hasOwn(delta, 'question');
-  const request = Object.assign({}, ...requests, questionTurn ? {mode: 'answer_question'} : {});
+  const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(JSON.parse);
+  const request = Object.assign({}, ...requests);
   const scratch = role === 'experiment_reviewer' ? '/pi' : request.workspace;
   const save = (name, value) => fs.writeFileSync(path.join(scratch, name), JSON.stringify(value));
   const affinity = fs.readFileSync('/proc/self/status', 'utf8').match(/^Cpus_allowed_list:\s+(.+)$/m)[1];
@@ -100,8 +97,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     if (fs.readFileSync(`/work/worker_reviewer${request.experiment}/question.md`, 'utf8').trim() !== request.question)
       throw Error('Shared question does not match notification');
     trace('planner_answer_start', {experiment: request.experiment, question: request.question, affinity});
-    if (Object.keys(delta).sort().join(',') !== 'experiment,question') throw Error('Question repeated its assignment');
-    response = {answer: plannerAnswer(delta.experiment, delta.question.replace('Which input should I use for ', ''), delta.question)};
+    response = {answer: plannerAnswer(request.experiment, request.instruction, request.question)};
   } else if (role === 'planner' && request.fake_planner_response) {
     response = request.fake_planner_response;
   } else if (role === 'planner') {

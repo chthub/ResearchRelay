@@ -25,4 +25,4 @@ context weighting or cross-gene transfer. Gene-specific structure alone is not
 performance evidence. Keep unsupported parts of the selection rationale explicit.
 Preserve the distinction between one-embryo Gata4 validation and unmeasured
 Ctnnb1 accuracy. There is no beta-catenin truth here; the fixed baseline's official test
-score (46.49) is in task.instructions and is the anchor for the selection's test estimate.
+score (46.49) is in the task instructions and is the anchor for the selection's test estimate.

@@ -72,9 +72,8 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   if (command.type !== 'prompt') { reply({}); return; }
   ++prompts;
   const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  const delta = JSON.parse(command.message.split('\nRequest update:\n').at(-1));
-  // Tests can set synthetic provider behavior in the log even for question-only messages.
-  const request = Object.assign({}, ...requests, delta);
+  // Use the journal as fixture input; wording is asserted separately in Python.
+  const request = Object.assign({}, ...requests);
   const workspace = request.workspace || process.cwd();
   const outputDirectory = request.output_directory || path.join(workspace, 'output');
   const reviewer = config.role === 'experiment_reviewer';
@@ -83,7 +82,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     : config.role === 'worker' ? 'worker-response.json' : 'response.json');
   const responseBefore = fs.existsSync(responsePath) ? fs.readFileSync(responsePath,'utf8') : null;
   fs.appendFileSync(path.join(scratch, 'fake.prompts.jsonl'),
-    JSON.stringify({...command,delta,response_before:responseBefore})+'\n');
+    JSON.stringify({...command,response_before:responseBefore})+'\n');
   if (sessionFile) {
     fs.mkdirSync(sessionDirectory, {recursive:true});
     ++sessionPrompts;

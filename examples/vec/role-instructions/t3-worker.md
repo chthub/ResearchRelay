@@ -1,7 +1,7 @@
 # T3 implementation
 
-Copy predict.py and the complete support source set from request.parent_output_directory,
-selected by request.parent. Preserve the generic REQUEST_JSON OUTPUT_DIRECTORY interface.
+Copy predict.py and the complete support source set from the supplied starting source path,
+identified by the parent number. Preserve the generic REQUEST_JSON OUTPUT_DIRECTORY interface.
 Read request.phase and the case's board/delivery_board: development is Gata4 with
 Gata6 heterozygosity; delivery is Ctnnb1. The same source must implement the stated
 transfer rule, not a stored Gata4 forecast reused for another perturbation.
