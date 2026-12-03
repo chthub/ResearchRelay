@@ -1956,7 +1956,7 @@ def test_role_sandbox_only_sees_model_placeholder(setup, tmp_path, monkeypatch, 
     saved = visible["models"]["providers"][provider]
     base_url = f"http://127.0.0.1:{agents.MODEL_PORT}"
     if provider == codex.NAME:
-        base_url += codex.BASE_PATH
+        base_url += codex.RESPONSES_PATH
         auth = visible["auth"][provider]
         assert auth["access"].endswith(".placeholder") and not auth["refresh"]
         assert result["account_id"] == "fake-account"
