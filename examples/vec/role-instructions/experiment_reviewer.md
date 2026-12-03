@@ -24,10 +24,8 @@ may be used with citation and disclosure; do not require the worker to manufactu
 missing evidence.
 
 For repairs, inspect affected code and direct callers using prior findings.
-Read source at its supplied path; do not copy a candidate merely to start LSP.
-Sources in another role's shared directory or /materials are outside your LSP
-workspace; use direct inspection and their existing diagnostics. Reuse unchanged
-parent checks and inspect the new evidence rather than repeating all checks.
+Inspect source at its supplied path. Reuse unchanged parent checks and inspect
+new evidence rather than repeating all checks.
 Parse large evidence once, retaining relevant fields and anomalies rather than
 printing complete scoring arrays or serialized tool-result wrappers.
 State whether the change's mechanism is expected to transfer to the test setting named in

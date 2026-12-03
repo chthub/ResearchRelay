@@ -163,8 +163,10 @@ which reviewed result to promote to the next baseline.
 Models and resources live in a separate runtime file, reusable across tasks. Start from the
 [minimal runtime](../config/harness-runtime.minimal.example.json) for a checkout with Pi alone.
 The [runtime with extensions](../config/harness-runtime.example.json) shows how to enable
-codemode, web access, LSP, and asynchronous bash. Install the extensions separately and edit
+codemode, web access, and asynchronous bash. Install the extensions separately and edit
 their mount paths, the skill path, model settings, and budgets for your environment.
+For Python source checks, install command-line tools such as `ruff` and `basedpyright`
+in the task's runtime environment.
 
 | Field | Meaning |
 |---|---|
@@ -177,7 +179,7 @@ their mount paths, the skill path, model settings, and budgets for your environm
 | `max_worker_retries` | formal repairs per experiment after the first attempt (default 1) |
 | `default_tools` | list of Pi tool names, or a list of incremental `+tool` / `-tool` entries; can be set per role |
 | `extensions`, `skills` | per-role extension entries `{ "mount": "HOST_DIR", "load": "RELATIVE_ENTRY" }` and paths to skill directories containing `SKILL.md` |
-| `compaction`, `lsp_dir` | per-role Pi compaction settings object and adapter directory with `lsp.lock.json`, `bin/` and `packages/` |
+| `compaction` | per-role Pi compaction settings object |
 | `web_search_config` | web-search settings JSON seeded into each role's private Pi profile. The role can read this file; provide only settings intended for that role. |
 | `auth_file`, `auth_fallbacks` | account file (can be set per role) and run-wide list of fallback account files, for providers that support accounts |
 | `network`, `network_allowlist` | per-role network mode, default `logged_proxy`, and optional host allowlist |

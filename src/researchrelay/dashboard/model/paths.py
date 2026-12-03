@@ -109,10 +109,6 @@ def role_paths(run, row: dict, config: dict) -> dict:
     for skill in effective.get("skills", []):
         source = Path(skill).expanduser()
         add("/opt/skills/" + source.name, source)
-    lsp = effective.get("lsp_dir")
-    if lsp:
-        source = Path(lsp).expanduser()
-        add(str(source), source)
     add("/task.md", base / "host/prompt.md")
     add("/work", row.get("workspace"), "rw")
     add("/pi", base / "pi-home", "rw")

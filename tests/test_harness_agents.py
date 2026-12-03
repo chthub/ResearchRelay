@@ -841,39 +841,6 @@ def test_auth_failure_after_relaunch_is_not_retried_again(codex_setup, tmp_path)
     assert not runner._sessions
 
 
-def test_finish_reviewer_keeps_selected_lsp_root_on_restart(setup, tmp_path):
-    make, _ = setup
-    runner = make()
-    lsp = tmp_path / "lsp"
-    (lsp / "bin").mkdir(parents=True)
-    write_json(lsp / "lsp.lock.json", {})
-    runner.config["roles"] = {"finish_reviewer": {"lsp_dir": str(lsp)}}
-    workspace = tmp_path / "shared/finish_reviewer"
-    workspace.mkdir(parents=True)
-    (workspace.parent / "worker_reviewer1/output").mkdir(parents=True)
-    candidate = "/work/worker_reviewer1/output"
-    deadline = min(runner.deadline, time.monotonic() + 15)
-    reservation = runner._claim("finish_reviewer", deadline)
-    session = runner._launch(
-        "finish_reviewer", workspace, (), (), deadline, reservation,
-        mode="finish_reviewer", experiment=1, current_candidate=candidate,
-    )
-    try:
-        session.request = {"mode": "finish_reviewer", "current_candidate": candidate}
-        config = workspace / "home/.pi/agent/lsp.json"
-        assert json.loads(config.read_text())["additionalWorkspaceRoots"] == [
-            "/work/worker_reviewer1"
-        ]
-        session = runner._restart(session, workspace, (), deadline)
-        assert session.request["current_candidate"] == candidate
-        assert json.loads(config.read_text())["additionalWorkspaceRoots"] == [
-            "/work/worker_reviewer1"
-        ]
-    finally:
-        runner._shutdown(session)
-        runner._release(reservation)
-
-
 def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     make, _ = setup
     runner = make()
@@ -882,13 +849,7 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     candidate.mkdir(parents=True)
     web = tmp_path / "web-search.json"
     web.write_text("{}")
-    lsp = tmp_path / "lsp"
-    (lsp / "bin").mkdir(parents=True)
-    (lsp / "lsp.lock.json").write_text("{}")
-    runner.config["roles"] = {
-        "experiment_reviewer": {"web_search_config": str(web), "lsp_dir": str(lsp)}
-    }
-    agent_home = "/pi/home/.pi/agent"
+    runner.config["roles"] = {"experiment_reviewer": {"web_search_config": str(web)}}
     result = act(
         runner,
         workspace,
@@ -896,19 +857,14 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
         scope="result",
         current_candidate="/work/worker_reviewer1/output",
         shared_probe={
-            "read": [
-                "/pi/web-search.json",
-                f"{agent_home}/lsp/lsp.lock.json",
-            ],
-            "write": [f"{agent_home}/lsp/logs/probe", "/pi/web-search.json"],
+            "read": ["/pi/web-search.json"],
+            "write": ["/pi/web-search.json"],
             "hidden": [],
         },
     )
     reads = result["shared_reads"]
     assert json.loads(reads["/pi/web-search.json"])
     assert result["shared_writes"]["/pi/web-search.json"] == "EROFS"
-    assert reads[f"{agent_home}/lsp/lsp.lock.json"] == "{}"
-    assert result["shared_writes"][f"{agent_home}/lsp/logs/probe"] is True
     assert not (workspace / "home").exists()
     prompts = runner.root / "review-reviewer/pi-home/fake.prompts.jsonl"
     message = json.loads(prompts.read_text().splitlines()[0])["message"]
@@ -926,8 +882,7 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     assert "DESIGN REVIEW" not in message
 
 
-@pytest.mark.parametrize("remove_extra", [False, True], ids=["intact", "incomplete"])
-def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remove_extra):
+def test_each_role_reopens_with_its_own_web_config(setup, tmp_path):
     make, released = setup
     runner = make()
     shared = tmp_path / "shared"
@@ -940,41 +895,25 @@ def test_each_role_reopens_with_its_own_web_and_lsp_config(setup, tmp_path, remo
     runner.config["roles"] = {}
     for role in workspaces:
         web = tmp_path / f"{role}-web.json"
-        web.write_text(json.dumps({"searxng": {"headers": {"User-Agent": role}}}))
-        lsp = tmp_path / f"{role}-lsp"
-        (lsp / "bin").mkdir(parents=True)
-        (lsp / "lsp.lock.json").write_text(role)
-        server = lsp / "server"
-        server.write_text(role)
-        (lsp / "bin/server").symlink_to(server)
-        runner.config["roles"][role] = {"web_search_config": str(web), "lsp_dir": str(lsp)}
+        runner.config["roles"][role] = {"web_search_config": str(web)}
 
     for attempt in range(2):
         for role, workspace in workspaces.items():
-            reviewer = role == "experiment_reviewer"
-            home = runner.root / "worker_reviewer1-reviewer/pi-home" if reviewer else workspace
-            agent_home = home / "home/.pi/agent"
-            inside = ("/pi/home" if reviewer else f"/work/{workspace.name}/home") + "/.pi/agent"
-            if attempt and remove_extra:
-                shutil.rmtree(agent_home / "lsp/bin")
+            path = Path(runner.config["roles"][role]["web_search_config"])
+            user_agent = f"{role} attempt {attempt}"
+            path.write_text(json.dumps({"searxng": {"headers": {"User-Agent": user_agent}}}))
             reads = act(
                 runner,
                 workspace,
                 role,
                 shared_probe={
-                    "read": [
-                        "/pi/web-search.json",
-                        f"{inside}/lsp/lsp.lock.json",
-                        f"{inside}/lsp/bin/server",
-                    ],
+                    "read": ["/pi/web-search.json"],
                     "write": [],
                     "hidden": [],
                 },
             )["shared_reads"]
             web = json.loads(reads["/pi/web-search.json"])
-            assert web["searxng"]["headers"] == {"User-Agent": role}
-            assert not (agent_home / "web-search.json").exists()
-            assert reads[f"{inside}/lsp/lsp.lock.json"] == reads[f"{inside}/lsp/bin/server"] == role
+            assert web["searxng"]["headers"] == {"User-Agent": user_agent}
         runner.begin_worker_batch(1)  # Force the next planner turn to reopen Pi too.
     assert len(released) == 2 * len(workspaces)
 

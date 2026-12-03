@@ -235,15 +235,6 @@ accepted response in the experiment directory as `review.json` for the worker.
 The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
 
-When `lsp_dir` is configured, `harness/pi_launch.py` stages LSP state and writes
-`additionalWorkspaceRoots` in each role's `$HOME/.pi/agent/lsp.json`. The list uses the
-sandbox paths of directory mounts for task inputs and materials. Experiment reviewers
-also get their read-only experiment directory; finish reviewers get the selected
-experiment directory from the read-only shared `/work` mount, including after a provider
-restart. Single-file mounts and other experiments are not added. The mounts stay read-only,
-and runtime state is kept in the role's writable home. This requires an LSP adapter that supports
-`additionalWorkspaceRoots`.
-
 The host sends requests inline and records them in append-only JSON Lines mounted read-only
 at `/materials/host/request.jsonl` (`harness/requests.py`). A fresh role gets its assignment;
 updates reuse the session context. A planning update includes new scores, review verdicts

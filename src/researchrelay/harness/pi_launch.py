@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 
 from .. import providers
-from ..agentbox import PROXY_URL, RestrictedMount
+from ..agentbox import PROXY_URL
 from ..common import RelayError, load_json, write_json
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -58,41 +58,21 @@ def _extension_mounts(config: dict) -> list[tuple[Path, str, str]]:
     mounts = []
     for index, item in enumerate(config["extensions"]):
         host = Path(item["mount"]).expanduser().resolve()
+        if not host.is_dir():
+            raise RelayError(f"Extension directory missing: {host}")
         inside = f"/opt/ext/{index}"
         mounts.append((host, inside, f"{inside}/{item['load']}".rstrip("/.")))
     return mounts
 
 
-def install_pi_home_extras(
-    pi_home: Path, agent_home: Path, config: dict, mounts: tuple[RestrictedMount, ...]
-) -> None:
-    """Seed a private web config and a writable LSP root over read-only servers."""
-    for host, _, load in _extension_mounts(config):
-        if not host.is_dir():
-            raise RelayError(f"Extension directory missing: {host}")
+def install_web_config(pi_home: Path, config: dict) -> None:
     if config["web_search_config"]:
         web = load_json(Path(config["web_search_config"]).expanduser())
         if config["network"] == "logged_proxy":
-            # The sandbox has no DNS: route fetches through the logging proxy explicitly and let
-            # it resolve names (it only connects to public addresses).
+            # The sandbox has no DNS: let the logging proxy resolve public hosts.
             web["proxy"] = PROXY_URL
             web["ssrf"] = {**web.get("ssrf", {}), "trustEnvProxy": True}
         write_json(pi_home / "web-search.json", web, exclusive=False)
-    if config["lsp_dir"]:
-        agent_home.mkdir(parents=True, exist_ok=True)
-        lsp = Path(config["lsp_dir"]).expanduser().resolve()
-        local = agent_home / "lsp"
-        for folder in ("logs", "pids", "cache", "registry"):
-            (local / folder).mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(lsp / "lsp.lock.json", local / "lsp.lock.json")
-        # bin/ holds absolute symlinks into lsp/packages, mounted read-only at its host path.
-        if not (local / "bin").exists():
-            shutil.copytree(lsp / "bin", local / "bin", symlinks=True)
-        # The adapter reads lsp.json next to its state directory. Use sandbox paths only.
-        roots = sorted({mount.target for mount in mounts if mount.source.is_dir()})
-        lsp_config = agent_home / "lsp.json"
-        lsp_config.unlink(missing_ok=True)
-        write_json(lsp_config, {"additionalWorkspaceRoots": roots})
 
 
 def skill_mounts(config: dict) -> list[tuple[Path, str]]:
@@ -115,9 +95,6 @@ def read_only_mounts(config: dict) -> list[tuple[Path, str]]:
         raise RelayError("Missing agent prerequisite: rg (ripgrep)")
     mounts.append((Path(rg).resolve(strict=True), "/opt/relay/bin/rg"))
     mounts += skill_mounts(config)
-    if config["lsp_dir"]:
-        lsp = Path(config["lsp_dir"]).expanduser().resolve()
-        mounts.append((lsp, str(lsp)))
     return mounts
 
 

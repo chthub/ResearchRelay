@@ -31,15 +31,15 @@ Run the smallest public check that exercises the change. Use tolerances for
 derived floating-point values; require bit identity only for explicitly unchanged
 behavior. Reuse prior public checks for the same unchanged parent, inputs, horizon
 and seeds; rerun only the part needed to test the new change or a missing comparison.
-Source checks must target the actual output_directory. Shared parent sources
-outside your own workspace are readable but outside LSP's workspace; inspect them
-directly and reuse their recorded diagnostics. Locate symbols before using line numbers.
+Source checks must target the actual output_directory. Inspect shared parent
+sources at their supplied paths and reuse their recorded checks. Locate symbols
+before using line numbers.
 Do not inventory packages, disks or host memory without a relevant error.
 Reuse unchanged diagnostics and report new findings; print selected text/fields
 rather than whole sources, scoring arrays or serialized tool-result wrappers.
-Run LSP diagnostics on files you changed; cite inherited diagnostics from the
-parent instead of listing them again. Read an unchanged file once and keep the
-parts you need.
+For changed Python files, run `ruff check` and `basedpyright --level error` if
+available. Cite inherited diagnostics without listing them again. Read an
+unchanged file once and keep the parts you need.
 Avoid repeated bash_jobs status calls while an experiment check is running;
 check progress only when it can change your next action, and otherwise wait for
 its completion notification.

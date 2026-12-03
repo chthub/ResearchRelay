@@ -95,7 +95,6 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
             "network",
             "runtime_env",
             "node_modules",
-            "lsp_dir",
         )
         config["roles"] = {}
         for role in RESPONSE_FIELDS:

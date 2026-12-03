@@ -134,13 +134,11 @@ def default_runtime(root: Path) -> dict:
         "default_tools": ["+codemode"],
         "extensions": [
             {"mount": "~/.pi/agent/npm", "load": "node_modules/pi-web-access"},
-            {"mount": "~/pi_development/pi-lsp-adapter", "load": "."},
             {"mount": "~/pi_development/pi-async-bash", "load": "."},
         ],
         "skills": [str(root / "vec-agent/agent-skills/paper-lookup")],
         "network": "logged_proxy",
         "web_search_config": "~/.pi/agent/web-search.json",
-        "lsp_dir": "~/.pi/agent/lsp",
         "roles": {role: {"thinking": "high"} for role in RESPONSE_FIELDS},
         "compaction": {"enabled": True, "reserveTokens": 50000, "keepRecentTokens": 20000},
     }

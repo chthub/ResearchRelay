@@ -34,7 +34,7 @@ from .pi_launch import (
     DEFAULT_TOOLS,
     PACKAGE_ROOT,
     descriptor_model,
-    install_pi_home_extras,
+    install_web_config,
     pi_args,
     read_only_mounts,
     resource_path,
@@ -141,7 +141,7 @@ class _Session:
     exhausted: bool = False
     last_provider_error: str | None = None
     tools: ToolHandlers = field(default_factory=dict)
-    request: dict = field(default_factory=dict)
+    mode: str = ""
     request_delta: dict = field(default_factory=dict)
     request_line: int = 0
     prompt: str = ""
@@ -350,7 +350,6 @@ class PiAgents:
             "extensions": [],
             "skills": [],
             "web_search_config": None,
-            "lsp_dir": None,
             **role_config(self.config, role),
         }
         provider = providers.harness_provider(role, value)
@@ -643,7 +642,6 @@ class PiAgents:
         *,
         mode: str,
         experiment: int | None,
-        current_candidate: str | None = None,
         tool_names: tuple[str, ...] = (),
     ) -> _Session:
         config = self._config(role, tool_names)
@@ -707,18 +705,9 @@ class PiAgents:
             },
         )
         reviewer = role == "experiment_reviewer"
-        writable = home if reviewer else workspace
         if reviewer:
-            (writable / "home").mkdir(parents=True, exist_ok=True)
-        if config["web_search_config"] or config["lsp_dir"]:
-            lsp_mounts = mounts
-            if reviewer:
-                lsp_mounts += (RestrictedMount(workspace, f"/work/{workspace.name}"),)
-            elif role == "finish_reviewer" and current_candidate:
-                if current_candidate.startswith("/work/"):
-                    name = Path(current_candidate).parts[2]
-                    lsp_mounts += (RestrictedMount(workspace.parent / name, f"/work/{name}"),)
-            install_pi_home_extras(home, writable / "home/.pi/agent", config, lsp_mounts)
+            (home / "home").mkdir(parents=True, exist_ok=True)
+        install_web_config(home, config)
         model = descriptor_model(snapshot, config | {"node_modules": self.node_modules})
         _json(
             host / "role.json",
@@ -855,6 +844,7 @@ class PiAgents:
                 interrupted=interrupted,
                 fresh=fresh,
                 worker_resources=worker_resources,
+                mode=mode,
             )
             with self._lock:
                 self._sessions.append(session)
@@ -900,14 +890,12 @@ class PiAgents:
             previous.signature,
             deadline,
             previous.reservation,
-            mode=previous.request.get("mode", previous.role),
+            mode=previous.mode,
             experiment=previous.experiment,
-            current_candidate=previous.request.get("current_candidate"),
             tool_names=tuple(previous.tools),
         )
         try:
             session.tools = previous.tools
-            session.request = previous.request
             session.request_delta, session.request_line = (
                 previous.request_delta,
                 previous.request_line,
@@ -1021,6 +1009,9 @@ class PiAgents:
             ):
                 self._shutdown(session)
                 session = None
+            mode = request.get(
+                "mode", "plan" if role == "planner" else "repair" if request.get("repair") else role
+            )
             if session is None:
                 session = self._launch(
                     role,
@@ -1030,20 +1021,13 @@ class PiAgents:
                     effective,
                     reservation,
                     experiment=experiment,
-                    current_candidate=request.get("current_candidate"),
                     tool_names=tuple(tools),
-                    mode=request.get(
-                        "mode",
-                        "plan"
-                        if role == "planner"
-                        else "repair"
-                        if request.get("repair")
-                        else role,
-                    ),
+                    mode=mode,
                 )
             else:
                 session.reservation = reservation
             session.tools = tools
+            session.mode = mode
             try:
                 if role == "planner":
                     request.setdefault("mode", "plan")
@@ -1059,7 +1043,6 @@ class PiAgents:
                         if key in HOST_FIELDS | {"number"} and key != "history"
                     },
                 )
-                session.request = request
                 session.experiment = experiment
                 session.request_delta, session.request_line = delta, line
                 emit(

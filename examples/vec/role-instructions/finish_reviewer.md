@@ -15,8 +15,7 @@ recorded generation request, host completion facts and delivered output.
 Prior notes need not contain this run; inspect current source and reviews rather
 than searching old notes to prove a new implementation exists. Read only relevant
 evidence and summarize large diagnostics without repeating full records.
-The selected source is in another role's shared directory, outside your LSP
-workspace; inspect it directly without copying it or repeating recorded checks.
+Inspect the selected source at its supplied path and reuse recorded checks.
 
 Check that the selection rationale gives an expected test score for the selection and the fixed
 baseline relative to copy-last, with evidence, and that a selection whose estimate is below the

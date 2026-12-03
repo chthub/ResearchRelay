@@ -78,6 +78,9 @@ def test_smoke_public_stages_and_no_launch(tmp_path, monkeypatch):
     assert "-val" not in str(task["evaluator"])
     config = read_json(out / "runtime.json")
     assert config["provider"] == "glm-local" and config["candidates"] == 1
+    assert [Path(extension["mount"]).name for extension in config["extensions"]] == [
+        "npm", "pi-async-bash",
+    ]
     assert "taskset -c" in result["run_command"] and "nohup" in result["run_command"]
     assert " audit --run " in result["audit_command"]
     assert not (out / "run").exists()
