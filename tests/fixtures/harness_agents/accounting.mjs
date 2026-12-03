@@ -7,7 +7,7 @@ const {createJiti} = require('jiti');
 const jiti = createJiti(import.meta.url, {moduleCache:false, alias:{
   '@earendil-works/pi-ai': modules + '/@earendil-works/pi-ai/dist/index.js',
 }});
-const {installControl, RESEARCH_AGENT_PREAMBLE} = await jiti.import(root + '/pi-extensions/harness-accounting/index.ts');
+const {installControl, RESEARCH_AGENT_PREAMBLE} = await jiti.import(root + '/pi-extensions/harness-bridge/index.ts');
 const ai = await jiti.import(modules + '/@earendil-works/pi-ai/dist/index.js');
 const entries = [], commands = new Map(), hooks = new Map();
 let provider, attempts = 0;

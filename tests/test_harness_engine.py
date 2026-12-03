@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from harness_role_helpers import ScriptedRole
 
 from researchrelay.harness.engine import Harness
 from researchrelay.harness.evaluator import _ExecutionFailure
@@ -20,10 +21,9 @@ from researchrelay.harness.task import Evaluation, Limits, Task
 EXAMPLE = Path(__file__).parents[1] / "tests/fixtures/sum/task.json"
 
 
-class ScriptedAgents:
+class ScriptedAgents(ScriptedRole):
     available_model_calls = sys.maxsize
     provider_quota: dict = {}
-    gpu_shutdown_pending = False
 
     def __init__(self, answers=(42,), reviews=(), *, selection=None, proposals=()):
         self.answers = iter(answers)
@@ -40,7 +40,7 @@ class ScriptedAgents:
     def begin_worker_batch(self, count, *, rolling=False):
         assert count == 1
 
-    def act(self, role, request, *, inputs, materials, workspace, validate, on_question=None, **_):
+    def reply(self, role, request, *, inputs, materials, workspace, **_):
         self.model_calls += 1
         self.calls[role].append(
             {"request": request, "materials": materials, "workspace": workspace}
@@ -52,11 +52,7 @@ class ScriptedAgents:
         assert all("private" not in str(path) for path in materials.values())
         assert request["workspace"] == "/work/" + workspace.name
         assert request["output_directory"] == request["workspace"] + "/output"
-        if role == "experiment_reviewer":
-            assert request["response_path"] == "/pi/review.json"
-        else:
-            filename = "worker-response.json" if role == "worker" else "response.json"
-            assert request["response_path"] == request["workspace"] + "/" + filename
+        assert "response_path" not in request
         assert str(workspace.parent.parent) not in json.dumps(request)
         if role == "planner":
             if self.proposals:
@@ -74,7 +70,6 @@ class ScriptedAgents:
                     else (accepted[-1] if accepted else 0)
                 )
                 response = {"stop": True, "experiments": [], "selection": number}
-            validate(response)
             return response
         if role == "worker":
             assert request["current_candidate"] == request["output_directory"]
@@ -91,7 +86,8 @@ class ScriptedAgents:
         verdict = self.reviews.popleft() if self.reviews else "approve"
         return {
             "verdict": verdict,
-            **({"implementation": "as_planned"} if role == "experiment_reviewer" else {}),
+            **({"implementation": "as_planned"} if role == "experiment_reviewer"
+               else {"goal_met": request["selection"]["evaluation"]["passed"]}),
             "feedback": "Correct the implementation" if verdict == "revise" else "Checked",
             "findings": [{"location": request.get("current_candidate"), "detail": "Full feedback"}],
         }
@@ -198,8 +194,8 @@ def events(root):
 @pytest.mark.parametrize("implementation", ["as_planned", "deviated", "incomplete", "error"])
 def test_implementation_recorded_and_sent_to_planner(tmp_path, implementation):
     class Reviewer(ScriptedAgents):
-        def act(self, role, request, **kwargs):
-            result = super().act(role, request, **kwargs)
+        def reply(self, role, request, **kwargs):
+            result = super().reply(role, request, **kwargs)
             if role == "experiment_reviewer":
                 result["implementation"] = implementation
             return result
@@ -225,25 +221,19 @@ def test_implementation_recorded_and_sent_to_planner(tmp_path, implementation):
         agents.calls["planner"][-1]["request"]["history"][0]["review"]["implementation"]
         == implementation
     )
-    assert (
-        "implementation" in agents.calls["experiment_reviewer"][0]["request"]["response_required"]
-    )
-    assert (
-        "implementation" not in agents.calls["finish_reviewer"][0]["request"]["response_required"]
-    )
+
 
 
 @pytest.mark.parametrize("implementation", ["missing", "unknown", None, []])
 def test_engine_supplies_implementation_validation_to_custom_agents(tmp_path, implementation):
     class Reviewer(ScriptedAgents):
-        def act(self, role, request, **kwargs):
-            result = super().act(role, request, **kwargs)
+        def reply(self, role, request, **kwargs):
+            result = super().reply(role, request, **kwargs)
             if role == "experiment_reviewer":
                 if implementation == "missing":
                     result.pop("implementation")
                 else:
                     result["implementation"] = implementation
-                kwargs["validate"](result)
             return result
 
     result, _, _, _ = run(tmp_path, agents=Reviewer())
@@ -307,7 +297,7 @@ def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_
     written = "?" if suffix else ""
 
     class QuestioningAgents(ScriptedAgents):
-        def act(self, role, request, **kwargs):
+        def reply(self, role, request, **kwargs):
             if role == "planner" and request.get("mode") == "answer_question":
                 self.model_calls += 1
                 self.calls[role].append({"request": request, **kwargs})
@@ -318,18 +308,18 @@ def test_worker_question_persists_shared_files_and_returns_through_callback(tmp_
                 assert request["question"] == question + suffix
                 assert request["question_path"] == "/work/worker_reviewer1/question.md"
                 assert request["reply_path"] == "/work/planner/worker1_reply.md"
-                assert request["response_path"] == "/work/planner/response.json"
-                assert request["response_required"] == ["answer"]
                 assert (
                     kwargs["workspace"].parent / "worker_reviewer1/question.md"
                 ).read_text().strip() == question + written
                 return {"answer": answer + suffix}
             if role == "worker" and not self.calls["worker"]:
-                assert kwargs["on_question"](question + suffix) == answer + suffix
+                assert kwargs["call_tool"]("ask_planner", {"question": question + suffix}) == {
+                    "answer": answer + suffix
+                }
                 assert (
                     kwargs["workspace"].parent / "planner/worker1_reply.md"
                 ).read_text().strip() == answer + written
-            return super().act(role, request, **kwargs)
+            return super().reply(role, request, **kwargs)
 
     result, agents, evaluator, root = run(
         tmp_path, agents=QuestioningAgents(answers=(41, 42)), candidates=2
@@ -476,8 +466,8 @@ def test_result_repair_overwrites_same_output_and_persists_only_latest_history(t
 @pytest.mark.parametrize("retarget", [False, True], ids=["add", "retarget"])
 def test_repair_rescores_when_symlink_changes(tmp_path, retarget):
     class RepairLink(ScriptedAgents):
-        def act(self, role, request, **kwargs):
-            response = super().act(role, request, **kwargs)
+        def reply(self, role, request, **kwargs):
+            response = super().reply(role, request, **kwargs)
             if role == "worker":
                 link = kwargs["workspace"] / "output/optional.txt"
                 if request["attempt"] == 1:
@@ -521,8 +511,8 @@ def test_repair_reuses_only_valid_scores_with_unchanged_evaluation_files(
     tmp_path, changed, documentation_files, expected_calls
 ):
     class RepairFiles(ScriptedAgents):
-        def act(self, role, request, **kwargs):
-            response = super().act(role, request, **kwargs)
+        def reply(self, role, request, **kwargs):
+            response = super().reply(role, request, **kwargs)
             if role == "worker":
                 output = kwargs["workspace"] / "output"
                 (output / "predict.py").write_text("# unchanged predictor\n")
@@ -588,8 +578,8 @@ def test_repair_rescores_changed_declared_outputs(
     tmp_path, name, documentation_files, delivery_only
 ):
     class ChangeOutput(ScriptedAgents):
-        def act(self, role, request, **kwargs):
-            response = super().act(role, request, **kwargs)
+        def reply(self, role, request, **kwargs):
+            response = super().reply(role, request, **kwargs)
             if role == "worker":
                 path = kwargs["workspace"] / "output" / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -628,7 +618,7 @@ def test_repair_does_not_reuse_invalid_evaluation(tmp_path):
 
 def test_previous_score_invalidated_before_repair_worker_starts(tmp_path):
     class InspectRepair(ScriptedAgents):
-        def act(self, role, request, **kwargs):
+        def reply(self, role, request, **kwargs):
             if role == "worker" and request["attempt"]:
                 pair = kwargs["workspace"]
                 invalid = json.loads((pair / "evaluation.json").read_text())
@@ -642,7 +632,7 @@ def test_previous_score_invalidated_before_repair_worker_starts(tmp_path):
                 assert json.loads((pair / "review.json").read_text()) == request["repair"]
                 assert (pair / "task.md").read_text().strip() == request["instruction"]
                 assert (pair / "output/answer.txt").read_text() == "41"
-            return super().act(role, request, **kwargs)
+            return super().reply(role, request, **kwargs)
 
     result, _, _, _ = run(tmp_path, agents=InspectRepair((41, 42), ("revise", "approve")))
     assert result["status"] == "completed"
@@ -688,7 +678,7 @@ def test_repeated_result_repair_stops_at_limit_and_returns_latest_to_planner(tmp
 
 def test_final_review_repairs_same_experiment_and_regenerates_once(tmp_path):
     class InspectFinalRepair(ScriptedAgents):
-        def act(self, role, request, **kwargs):
+        def reply(self, role, request, **kwargs):
             if role == "worker" and request["repair"] is not None:
                 pair = kwargs["workspace"]
                 feedback = json.loads((pair / "review.json").read_text())
@@ -699,7 +689,7 @@ def test_final_review_repairs_same_experiment_and_regenerates_once(tmp_path):
                 assert state["selection"]["evaluation_stale"]
                 assert not state["selection"]["accepted"]
                 assert state["selection"]["evaluation"]["score"] is None
-            return super().act(role, request, **kwargs)
+            return super().reply(role, request, **kwargs)
 
     class InspectDelivery(FakeEvaluator):
         def deliver(self, candidate, destination, *, experiment):
@@ -738,7 +728,7 @@ def test_baseline_final_repair_seeds_worker_zero_without_changing_baseline(tmp_p
     (baseline / "undeclared.txt").write_text("Do not copy")
 
     class InspectBaseline(ScriptedAgents):
-        def act(self, role, request, **kwargs):
+        def reply(self, role, request, **kwargs):
             if role == "worker":
                 pair = kwargs["workspace"]
                 assert request["number"] == 0
@@ -765,7 +755,7 @@ def test_baseline_final_repair_seeds_worker_zero_without_changing_baseline(tmp_p
                 assert state["selection"]["candidate"].endswith("/worker_reviewer0/output")
                 assert state["selection"]["accepted"]
                 assert state["selection"]["evaluation"]["score"] == 0
-            return super().act(role, request, **kwargs)
+            return super().reply(role, request, **kwargs)
 
     agents = InspectBaseline(reviews=("revise", "approve", "approve"), selection=0)
     result, agents, evaluator, root = run(
@@ -878,8 +868,8 @@ def test_large_evaluation_details_point_to_shared_file_and_history_keeps_all_exp
 @pytest.mark.parametrize("goal", [True, False])
 def test_task_can_have_reviewed_goal_beyond_numeric_score(tmp_path, goal):
     class ReviewedGoal(ScriptedAgents):
-        def act(self, role, request, **kwargs):
-            response = super().act(role, request, **kwargs)
+        def reply(self, role, request, **kwargs):
+            response = super().reply(role, request, **kwargs)
             if role == "finish_reviewer":
                 assert len(request["history"]) == 1
                 response["goal_met"] = goal

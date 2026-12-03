@@ -24,8 +24,12 @@ let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
         try { return JSON.parse(line).message?.role === 'user'; } catch { return false; }
       }).length
     : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
-let used = 0, prompts = 0, pendingQuestion;
-const pendingGpu = new Map();
+let used = 0, prompts = 0;
+const pendingTools = new Map();
+const tool = (name, args, call_id = `${name}_${++callSequence}`) => new Promise(resolve => {
+  pendingTools.set(call_id, {name, resolve});
+  entry('harness_tool_request', {call_id, name, args});
+});
 const pendingCalls = new Map();
 let callSequence = 0;
 fs.writeFileSync(path.join(sessionId === 'reviewer' ? '/pi' : process.cwd(), 'fake.pid'), String(process.pid));
@@ -37,13 +41,8 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     return;
   }
   if (command.type === 'get_commands') {
-    if (config.gpu_tools) {
-      reply({commands:['__harness_ready', '__harness_gpu_reply'].map(name => ({name,source:'extension',
-        sourceInfo:{path:'/opt/harness/harness-accounting/index.ts'}}))});
-      return;
-    }
     reply({commands:[{name:'__harness_ready',source:'extension',
-      sourceInfo:{path:'/opt/harness/harness-accounting/index.ts'}}]});
+      sourceInfo:{path:'/opt/harness/harness-bridge/index.ts'}}]});
     return;
   }
   if (command.message?.startsWith('/__harness_ready ')) {
@@ -58,35 +57,33 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     pendingCalls.delete(id);
     return;
   }
-  if (command.message?.startsWith('/__harness_gpu_reply ')) {
-    const answer = JSON.parse(command.message.slice('/__harness_gpu_reply '.length));
+  if (command.message?.startsWith('/__harness_tool_reply ')) {
+    const answer = JSON.parse(command.message.slice('/__harness_tool_reply '.length));
+    const {name, resolve} = pendingTools.get(answer.call_id);
     reply({disposition:'handled'});
-    pendingGpu.get(answer.call_id)(answer);
-    pendingGpu.delete(answer.call_id);
-    return;
-  }
-  if (command.message?.startsWith('/__harness_answer ')) {
-    const answer = JSON.parse(command.message.slice('/__harness_answer '.length));
-    if (answer.call_id !== pendingQuestion.call_id) throw Error('Wrong question call_id');
-    reply({disposition:'handled'});
-    await new Promise(resolve => setTimeout(resolve,100));
-    out({type:'tool_execution_end',toolName:'ask_planner',toolCallId:answer.call_id,
-      result:{content:[{type:'text',text:answer.answer}]},isError:false});
-    pendingQuestion.resolve(answer.answer); pendingQuestion = undefined;
+    if (name === 'ask_planner') await new Promise(resolve => setTimeout(resolve,100));
+    out({type:'tool_execution_end',toolName:name,toolCallId:answer.call_id,
+      result:{content:[{type:'text',text:JSON.stringify(answer.result || answer.error)}]},
+      isError:Boolean(answer.error)});
+    pendingTools.delete(answer.call_id);
+    resolve(answer);
     return;
   }
   if (command.type !== 'prompt') { reply({}); return; }
   ++prompts;
   const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  const request = Object.assign({}, ...requests);
+  const delta = JSON.parse(command.message.split('\nRequest update:\n').at(-1));
+  // Tests can set synthetic provider behavior in the log even for question-only messages.
+  const request = Object.assign({}, ...requests, delta);
   const workspace = request.workspace || process.cwd();
   const outputDirectory = request.output_directory || path.join(workspace, 'output');
-  const responsePath = request.response_path;
-  if (!path.isAbsolute(responsePath)) throw Error('Expected an absolute request.response_path');
-  const scratch = path.dirname(responsePath);
+  const reviewer = config.role === 'experiment_reviewer';
+  const scratch = reviewer ? '/pi' : workspace;
+  const responsePath = path.join(workspace, reviewer ? 'review.json'
+    : config.role === 'worker' ? 'worker-response.json' : 'response.json');
   const responseBefore = fs.existsSync(responsePath) ? fs.readFileSync(responsePath,'utf8') : null;
   fs.appendFileSync(path.join(scratch, 'fake.prompts.jsonl'),
-    JSON.stringify({...command,response_before:responseBefore})+'\n');
+    JSON.stringify({...command,delta,response_before:responseBefore})+'\n');
   if (sessionFile) {
     fs.mkdirSync(sessionDirectory, {recursive:true});
     ++sessionPrompts;
@@ -102,7 +99,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   const started = Number(process.hrtime.bigint())/1e6;
   const cpus = fs.readFileSync('/proc/self/status','utf8').match(/^Cpus_allowed_list:\s*(.*)$/m)[1];
   if (request.fake === 'hang') return;
-  for (let i=0; i<(request.attempts || 1); ++i) {
+  async function modelCall(i = 0) {
     let granted = true;
     if (budget.shared) {
       const id = String(++callSequence);
@@ -111,7 +108,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
       granted = await permission;
     }
     if (!granted || used >= budget.max_calls || Date.now() >= budget.deadline_ms) {
-      entry('harness_budget_exhausted', {}); out({type:'agent_settled'}); return;
+      entry('harness_budget_exhausted', {}); out({type:'agent_settled'}); return false;
     }
     const call_id = 'call_' + (++used);
     entry('research_model_call', {phase:'start',call_id});
@@ -132,7 +129,9 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
         cost:request.synthetic_usage.cost,price_source:'runtime_snapshot',prices:{input:1,output:5,cacheRead:0.05,cacheWrite:1.25}} : {})});
     if (request.synthetic_usage) out({type:'message_end',message:{role:'assistant',provider:config.provider,
       model:config.model,usage:request.synthetic_usage,stopReason:'toolUse',timestamp:Date.now()}});
+    return true;
   }
+  for (let i=0; i<(request.attempts || 1); ++i) if (!await modelCall(i)) return;
   const authFailure = request.auth_failure &&
     (request.auth_failure === 'always' || sessionPrompts === (request.auth_failure_at || 1));
   if (authFailure) fs.writeFileSync(path.join(scratch, 'fake.auth_failed'), 'failed');
@@ -150,21 +149,12 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   }
   let questionAnswer;
   if (request.fake === 'question') {
-    questionAnswer = await new Promise(resolve => {
-      const call_id = config.instance_id+'_question';
-      pendingQuestion = {call_id,resolve};
-      entry('harness_question',{call_id,question:request.question});
-    });
+    questionAnswer = (await tool('ask_planner', {question:request.question})).result?.answer;
   }
   let gpuOutput;
   if (request.fake === 'gpu') {
-    if (!config.gpu_tools) throw Error('GPU tools are disabled');
-    let sequence = 0;
-    const gpu = (name, args) => new Promise(resolve => {
-      const call_id = `gpu_${++sequence}`;
-      pendingGpu.set(call_id, resolve);
-      entry('harness_gpu_request', {call_id, name, args});
-    });
+    if (!config.tools.includes('run_gpu')) throw Error('GPU tools are disabled');
+    const gpu = tool;
     fs.writeFileSync(path.join(workspace, 'gpu-check.py'), 'print(42)\n');
     const args = {interpreter:'python', script:'gpu-check.py', args:['x y', ';'], minutes:1};
     const refused = await gpu('run_gpu', {...args, gpus:99});
@@ -181,44 +171,37 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     if (unfinished.error) throw Error(unfinished.error);
   }
   if (request.marker) fs.writeFileSync(path.join(outputDirectory, 'candidate.txt'), request.marker);
-  if (request.fake === 'worker_output_once' && prompts > 1)
-    fs.writeFileSync(path.join(outputDirectory, 'predict.py'),'print(42)\n');
-  if (request.parallel_delay) {
-    setTimeout(() => {
-      fs.writeFileSync(responsePath,JSON.stringify({...request.response, prompts,
-        started, finished:Number(process.hrtime.bigint())/1e6, cpus, marker:request.marker}));
-      out({type:'agent_settled'});
-    }, request.parallel_delay);
-    return;
-  }
-  if (request.fake === 'planner_parent_once' && prompts === 1) {
-    const value = JSON.parse(JSON.stringify(request.response));
-    if (request.initial_parent === 'missing') delete value.experiments[0].parent;
-    else value.experiments[0].parent = request.initial_parent;
-    fs.writeFileSync(responsePath, JSON.stringify(value));
-  } else if (request.fake === 'invalid_field_once' && prompts === 1) {
-    fs.writeFileSync(responsePath, JSON.stringify({...request.response, ...request.invalid_fields}));
-  } else if (request.fake === 'implementation_once' && prompts === 1) {
-    const value = {...request.response};
-    if (request.initial_implementation === 'missing') delete value.implementation;
-    else value.implementation = request.initial_implementation;
-    fs.writeFileSync(responsePath, JSON.stringify(value));
-  } else if (request.fake === 'finish_goal_once') {
-    const value=prompts===1 ? {verdict:'approve',feedback:'done'}
-      : {...JSON.parse(responseBefore),goal_met:request.response.goal_met,prompts};
-    fs.writeFileSync(responsePath,JSON.stringify(value));
-  } else if (request.fake === 'planner_stop_only_once' && prompts === 1) {
-    fs.writeFileSync(responsePath,JSON.stringify({stop:false}));
-  } else if (request.fake === 'planner_empty_once' && prompts === 1) {
-    fs.writeFileSync(responsePath,JSON.stringify({stop:false,experiments:[]}));
-  } else if (request.fake === 'planner_selection_once' && prompts === 1) {
-    fs.writeFileSync(responsePath,JSON.stringify({stop:true,experiments:[],selection:request.invalid_selection}));
-  } else if (request.fake === 'bad' || (request.fake === 'bad_once' && prompts === 1) ||
-      (request.bad_at && sessionPrompts === request.bad_at)) {
-    fs.writeFileSync(responsePath, '[]');
-  } else if (request.fake !== 'missing' && !(request.fake === 'missing_once' && prompts === 1)) {
+  if (request.parallel_delay) await new Promise(resolve => setTimeout(resolve, request.parallel_delay));
+  function payload(attempt) {
+    const first = attempt === 0;
+    if (request.fake === 'planner_parent_once' && first) {
+      const value = JSON.parse(JSON.stringify(request.response));
+      if (request.initial_parent === 'missing') delete value.experiments[0].parent;
+      else value.experiments[0].parent = request.initial_parent;
+      return value;
+    }
+    if (request.fake === 'invalid_field_once' && first)
+      return {...request.response, ...request.invalid_fields};
+    if (request.fake === 'implementation_once' && first) {
+      const value = {...request.response};
+      if (request.initial_implementation === 'missing') delete value.implementation;
+      else value.implementation = request.initial_implementation;
+      return value;
+    }
+    if (request.fake === 'finish_goal_once')
+      return first ? {verdict:'approve',feedback:'done'}
+        : {verdict:'approve',feedback:'done',goal_met:request.response.goal_met,prompts};
+    if (request.fake === 'planner_stop_only_once' && first) return {stop:false};
+    if (request.fake === 'planner_empty_once' && first) return {stop:false,experiments:[]};
+    if (request.fake === 'planner_selection_once' && first)
+      return {stop:true,experiments:[],selection:request.invalid_selection};
+    if (request.fake === 'bad' || (request.fake === 'bad_once' && first) ||
+        (first && request.bad_at && sessionPrompts === request.bad_at)) return [];
+    if (request.fake === 'worker_output_once' && !first)
+      fs.writeFileSync(path.join(outputDirectory, 'predict.py'),'print(42)\n');
     const response = {...request.response, pid:process.pid, prompts, cpus,
-      cwd:process.cwd(), workspace, output_directory:outputDirectory, response_path:responsePath,
+      cwd:process.cwd(), workspace, output_directory:outputDirectory,
+      started, finished:Number(process.hrtime.bigint())/1e6, marker:request.marker,
       session_directory:sessionDirectory, session_id:sessionId, session_file:explicitSession,
       session_prompts:sessionPrompts,
       ...(questionAnswer===undefined ? {} : {answer:questionAnswer}),
@@ -272,15 +255,23 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
         JSON.parse(fs.readFileSync('/pi/auth.json', 'utf8')).test_only_token === config.instance_id;
       response.instance_id = config.instance_id;
     }
-    fs.writeFileSync(responsePath, JSON.stringify(response));
+    return response;
   }
-  // agent_end does NOT authorize response acceptance; settle can be delayed.
+  if (request.fake !== 'missing') {
+    for (let attempt = 0; attempt < 2; ++attempt) {
+      if (attempt && !await modelCall()) return;
+      const response = payload(attempt);
+      const result = await tool('respond', {response});
+      fs.appendFileSync(path.join(scratch, 'fake.responses.jsonl'), JSON.stringify({
+        response, ...result, saved:fs.existsSync(responsePath),
+      }) + '\n');
+      if (result.result?.accepted) break;
+    }
+  }
   out({type:'agent_end'});
   if (request.settle_delay) {
-    fs.writeFileSync(responsePath, JSON.stringify({...request.response, premature:true}));
-    setTimeout(() => {
-      fs.writeFileSync(responsePath,JSON.stringify({...request.response, settled:true}));
-      out({type:'agent_settled'});
-    }, request.settle_delay);
-  } else out({type:'agent_settled'});
+    await new Promise(resolve => setTimeout(resolve, request.settle_delay));
+    fs.writeFileSync(path.join(scratch, 'fake.settled'), 'settled');
+  }
+  out({type:'agent_settled'});
 });

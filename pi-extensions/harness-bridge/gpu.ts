@@ -1,33 +1,12 @@
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-export function installGpu(pi: ExtensionAPI, config: {
-  instance_id: string; role?: string; gpu_tools?: boolean;
-}) {
-  if (!config.gpu_tools || config.role !== "worker") return;
+import type { HostCall } from "./host.ts";
 
-  const pending = new Map<string, (reply: { result?: unknown; error?: string }) => void>();
-  async function request(name: string, callId: string, args: unknown, signal?: AbortSignal) {
-    const reply = await new Promise<{ result?: unknown; error?: string }>((resolve, reject) => {
-      if (signal?.aborted) return reject(Error(`${name} cancelled`));
-      const finish = () => {
-        pending.delete(callId);
-        signal?.removeEventListener("abort", abort);
-      };
-      const abort = () => { finish(); reject(Error(`${name} cancelled`)); };
-      pending.set(callId, (reply) => { finish(); resolve(reply); });
-      signal?.addEventListener("abort", abort, { once: true });
-      try {
-        pi.appendEntry("harness_gpu_request", {
-          instance_id: config.instance_id, call_id: callId, name, args,
-        });
-      } catch (error) {
-        finish();
-        reject(error);
-      }
-    });
-    if (reply.error) throw Error(reply.error);
-    return { content: [{ type: "text" as const, text: JSON.stringify(reply.result) }], details: undefined };
+export function installGpu(pi: ExtensionAPI, call: HostCall) {
+  async function request(name: string, id: string, args: unknown, signal?: AbortSignal) {
+    const result = await call(name, id, args, signal);
+    return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: undefined };
   }
 
   pi.registerTool({
@@ -64,14 +43,4 @@ export function installGpu(pi: ExtensionAPI, config: {
     execute: (id, args, signal) => request("gpu_cancel", id, args, signal),
   });
 
-  pi.registerCommand("__harness_gpu_reply", {
-    description: "Host-only reply to a pending GPU tool call.",
-    handler: async (args) => {
-      const reply = JSON.parse(args) as { call_id: string; result?: unknown; error?: string };
-      pending.get(reply.call_id)?.(reply);
-    },
-  });
-  pi.on("session_shutdown", () => {
-    for (const finish of pending.values()) finish({ error: "GPU tool cancelled: session shutdown" });
-  });
 }

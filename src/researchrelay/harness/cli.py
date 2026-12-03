@@ -172,7 +172,6 @@ def dispatch(args: argparse.Namespace) -> dict:
             max_model_calls=limits.model_calls,
             used_model_calls=resume.model_calls if resume else 0,
             guard=guard,
-            gpu=gpu,
         )
         setup.pop_all()
     write_json(directory / "task-view.json", task.public_view())

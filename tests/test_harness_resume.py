@@ -84,10 +84,10 @@ def test_resume_requires_recorded_initial_baseline(tmp_path, baseline_dir):
 
 def test_resume_retries_first_finish_review_without_planning_or_scoring(tmp_path):
     class InterruptedFinish(ScriptedAgents):
-        def act(self, role, request, **kwargs):
+        def reply(self, role, request, **kwargs):
             if role == "finish_reviewer":
                 raise RelayError("Finish reviewer exited")
-            return super().act(role, request, **kwargs)
+            return super().reply(role, request, **kwargs)
 
     baseline = tmp_path / "baseline"
     baseline.mkdir()
@@ -118,10 +118,10 @@ def test_resume_retries_first_finish_review_without_planning_or_scoring(tmp_path
 @pytest.mark.parametrize("change", ["content", "symlink", "after_preflight"])
 def test_resume_rejects_changed_selection_without_checkpoint(tmp_path, change):
     class InterruptedFinish(ScriptedAgents):
-        def act(self, role, request, **kwargs):
+        def reply(self, role, request, **kwargs):
             if role == "finish_reviewer":
                 raise RelayError("Finish reviewer exited")
-            return super().act(role, request, **kwargs)
+            return super().reply(role, request, **kwargs)
 
     source, task, config, limits = source_run(tmp_path)
     limits = replace(limits, candidates=1)
@@ -616,16 +616,14 @@ def test_cli_resume_unanswered_planner_replays_completed_notifications(tmp_path,
     current = rows[2]
     assert current["completed_experiments"] == prior["completed_experiments"]
     assert current["remaining_candidates"] == 18
-    assert {"task", "response_path", "workspace", "mode"} <= current.keys()
+    assert {"task", "workspace", "mode"} <= current.keys()
     assert current["mode"] == "plan"
     resumed = [json.loads(line) for line in (args.out / "events.jsonl").read_text().splitlines()]
     message = next(e for e in resumed if e["type"] == "host_message" and e["role"] == "planner")
-    continuation = (
-        "The job was interrupted, and all background commands running at the time "
-        "were terminated; their results will not arrive. Check the existing files "
-        "in your working directory for completeness, then continue the current assignment."
-    )
-    assert message["message"] == continuation + "\n\n" + failed_notice
+    notice, inline = message["message"].split("\n\nRequest update:\n")
+    assert notice.startswith("The run was interrupted")
+    assert "completed_experiments" in json.loads(inline)
+    assert notice.split("\n\n", 1)[1] == failed_notice.split("\n\nRequest update:\n", 1)[0]
     assert "You are the planner" not in message["message"]
     assert message["request"] == current and message["request_line"] == 3
     observed = [
@@ -636,7 +634,7 @@ def test_cli_resume_unanswered_planner_replays_completed_notifications(tmp_path,
     messages = [
         e["message"] for e in resumed if e["type"] == "host_message" and e["role"] == "planner"
     ]
-    assert len(messages) == 2 and "The job was interrupted" not in messages[1]
+    assert len(messages) == 2 and "The run was interrupted" not in messages[1]
     assert original == {
         p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()
     }

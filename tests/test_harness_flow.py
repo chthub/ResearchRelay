@@ -137,7 +137,7 @@ def prepare(
         assert {p for p in targets if p.startswith("/materials/host/")} == {
             "/materials/host/request.jsonl"
         }
-        assert "/opt/harness/harness-accounting" in {target for _, target in context.extra_ro}
+        assert "/opt/harness/harness-bridge" in {target for _, target in context.extra_ro}
     events = [json.loads(line) for line in (out / "events.jsonl").read_text().splitlines()]
     assert all(e["timestamp"].endswith("+00:00") for e in events)
     messages = [e for e in events if e["type"] == "host_message"]
@@ -174,10 +174,7 @@ def prepare(
         assert req["task"]["role_instruction"] == f"Only {role} guidance."
         assert "private_inputs" not in json.dumps(req)
         assert req["workspace"].startswith("/work/")
-        if role == "experiment_reviewer":
-            assert req["response_path"] == "/pi/review.json"
-        else:
-            assert req["response_path"].startswith(req["workspace"] + "/")
+        assert "response_path" not in req
         if role == "worker":
             assert observed["session"]["file"] == "/pi/shared-sessions/worker.jsonl"
         if role in ("planner", "experiment_reviewer"):
@@ -254,11 +251,10 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
         == latest["review"]["implementation"]
         == ("incomplete" if exhausted else "as_planned")
     )
-    assert any(
-        f"Implementation: {completed['implementation']}." in e["message"]
-        for e in events
-        if e["type"] == "host_message" and e["role"] == "planner"
-    )
+    planner_message = [e["message"] for e in events
+                       if e["type"] == "host_message" and e["role"] == "planner"][-1]
+    inline = json.loads(planner_message.split("\nRequest update:\n")[-1])
+    assert inline["completed_experiments"] == [completed]
     assert (
         sorted(p.name for p in (out / "agents").iterdir())
         == ["finish_reviewer", "planner", "worker_reviewer1-reviewer", "worker_reviewer1-worker"]
@@ -278,7 +274,7 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
         final_rows = request_records(out / "agents/finish_reviewer/host/request.jsonl")
         assert len(final_rows) == 2 and final_rows[1]["prior_findings"]["verdict"] == "revise"
         assert "selection" not in final_rows[1] and "task" not in final_rows[1]
-        assert final_rows[1]["evaluation_path"] == "/work/worker_reviewer1/evaluation.json"
+        assert final_rows[0]["evaluation_path"] == "/work/worker_reviewer1/evaluation.json"
         final_obs = [o for o in observations if o["role"] == "finish_reviewer"]
         assert len(final_obs[1]["remembered_findings"]) == 1
     if generated or exhausted:
@@ -300,8 +296,9 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
         for event in worker_messages:
             req = event["request"]
             assert req["repair"]["feedback"] in event["message"]
-            assert "/work/worker_reviewer1/review.json" in event["message"]
-            assert req["evaluation_path"] in event["message"]
+            assert "/work/worker_reviewer1/evaluation.json" in event["message"]
+            inline = json.loads(event["message"].split("\nRequest update:\n")[-1])
+            assert "instruction" not in inline
             assert "without changing the hypothesis" in event["message"]
             assert "interrupted" not in event["message"]
         if generated:

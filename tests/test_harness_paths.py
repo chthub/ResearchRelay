@@ -26,8 +26,8 @@ def test_mount_snapshot_includes_permissions_overrides_and_temporary_roots():
             "/private/host/request.jsonl",
             "/materials/host/request.jsonl",
             "--ro-bind",
-            "/runtime/harness-accounting",
-            "/opt/harness/harness-accounting",
+            "/runtime/harness-bridge",
+            "/opt/harness/harness-bridge",
             "--bind",
             "/worker",
             "/work",
@@ -61,7 +61,7 @@ def test_mount_snapshot_includes_permissions_overrides_and_temporary_roots():
     by_target = {p["target"]: p for p in paths}
     assert by_target["/"]["mode"] == "ro"
     assert by_target["/inputs/data/train"]["source"] == "/public/data"
-    assert by_target["/opt/harness/harness-accounting"]["mode"] == "ro"
+    assert by_target["/opt/harness/harness-bridge"]["mode"] == "ro"
     assert {p for p in by_target if p.startswith("/materials/host/")} == {
         "/materials/host/request.jsonl"
     }

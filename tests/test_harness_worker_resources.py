@@ -69,7 +69,7 @@ def test_worker_omits_memory_when_neither_source_is_readable(host_files):
         ("local", "GPU jobs run on this machine and use the run's shared CPUs and memory."),
     ],
 )
-def test_worker_is_told_gpu_resources_and_request_limits(backend, expected, tmp_path, monkeypatch):
+def test_gpu_note_reports_backend_and_limits(backend, expected, tmp_path, monkeypatch):
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(5)))
     gpu = {
         "backend": backend,
@@ -79,9 +79,7 @@ def test_worker_is_told_gpu_resources_and_request_limits(backend, expected, tmp_
     }
     manager = GPUJobs(tmp_path, gpu, Path("."))
     try:
-        message = worker_resources.worker_resource_message(
-            2, 3, gpu_note=manager.resource_message()
-        )
+        message = manager.resource_message()
     finally:
         manager.close()
     assert expected in message
@@ -90,5 +88,3 @@ def test_worker_is_told_gpu_resources_and_request_limits(backend, expected, tmp_
         "Limits per requested GPU: CPU count 4, host RAM 71680 MiB."
     ) in message
     assert ("Local GPU jobs are also limited to 5 CPUs per job." in message) == (backend == "local")
-    assert "GPU jobs" not in worker_resources.worker_resource_message(2, 3)
-    assert "run_gpu" not in worker_resources.worker_resource_message(2, 3)

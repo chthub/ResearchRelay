@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 import pytest
+from harness_role_helpers import ScriptedRole
 
 from researchrelay.harness import agents as agent_module
 from researchrelay.harness import pi_launch
@@ -51,10 +52,9 @@ class Trace:
         return [name for event, name, _, _ in self.rows if event == phase]
 
 
-class GatedAgents:
+class GatedAgents(ScriptedRole):
     available_model_calls = sys.maxsize
     provider_quota: dict = {}
-    gpu_shutdown_pending = False
 
     def __init__(self, proposals: list[dict], labels: list[str], trace: Trace, *, gated=True):
         self.proposals = deque(proposals)
@@ -97,7 +97,7 @@ class GatedAgents:
         (output / "answer.txt").write_text(label)
         return {"summary": label}
 
-    def act(self, role, request, *, workspace, deadline, validate, **_):
+    def reply(self, role, request, *, workspace, deadline, **_):
         with self.trace.lock:
             self.model_calls += 1
         if role == "worker" or request.get("scope") == "result":
@@ -110,7 +110,6 @@ class GatedAgents:
                 if self.proposals
                 else {"stop": True, "experiments": [], "selection": 1}
             )
-            validate(response)
             return response
         if role != "worker":
             label = request.get("instruction", "finish")
@@ -124,7 +123,8 @@ class GatedAgents:
             return {
                 "verdict": "approve",
                 "feedback": "synthetic check",
-                **({"implementation": "as_planned"} if role == "experiment_reviewer" else {}),
+                **({"implementation": "as_planned"} if role == "experiment_reviewer"
+                   else {"goal_met": request["selection"]["evaluation"]["passed"]}),
             }
         label = request["instruction"]
         with self.trace.lock:
@@ -439,8 +439,8 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path)
     recorded = {label: threading.Event() for label in "ABCDEF"}
 
     class RollingAgents(GatedAgents):
-        def act(self, role, request, **kwargs):
-            response = super().act(role, request, **kwargs)
+        def reply(self, role, request, **kwargs):
+            response = super().reply(role, request, **kwargs)
             if role == "planner":
                 index = len(self.planner_requests) - 1
                 calls[index].set()
@@ -528,10 +528,10 @@ def test_rolling_resume_keeps_out_of_order_results_and_pending_experiments(tmp_p
     second_turn_answered = threading.Event()
 
     class InterruptingAgents(GatedAgents):
-        def act(self, role, request, **kwargs):
+        def reply(self, role, request, **kwargs):
             if role == "planner" and len(self.planner_requests) == 2:
                 raise RuntimeError("planning interrupted")
-            response = super().act(role, request, **kwargs)
+            response = super().reply(role, request, **kwargs)
             if role == "planner" and len(self.planner_requests) == 2:
                 second_turn_answered.set()
             return response
@@ -709,8 +709,8 @@ def native_backend(tmp_path: Path, monkeypatch):
     for role in RESPONSE_FIELDS:
         (prompts / f"{role}.md").write_text(f"You are {role}")
     for relative in (
-        "pi-extensions/harness-accounting/index.ts",
-        "pi-extensions/harness-accounting/accounting.ts",
+        "pi-extensions/harness-bridge/index.ts",
+        "pi-extensions/harness-bridge/accounting.ts",
         "pi-extensions/no-detach/index.ts",
     ):
         target = project / relative

@@ -15,7 +15,7 @@ const {createJiti} = createRequire(join(modules, 'jiti/package.json'))('jiti');
 const jiti = createJiti(import.meta.url, {moduleCache:false, alias:{
   '@earendil-works/pi-ai': join(modules, '@earendil-works/pi-ai/dist/index.js'),
 }});
-const {installControl, RESEARCH_AGENT_PREAMBLE} = await jiti.import(join(root, 'pi-extensions/harness-accounting/index.ts'));
+const {installControl, RESEARCH_AGENT_PREAMBLE} = await jiti.import(join(root, 'pi-extensions/harness-bridge/index.ts'));
 mkdirSync(output, {recursive:true});
 const cwd = join(output, 'workspace'), agentDir = join(output, 'pi-home');
 mkdirSync(cwd, {recursive:true}); mkdirSync(agentDir, {recursive:true});
@@ -45,15 +45,16 @@ const loader = new api.DefaultResourceLoader({cwd, agentDir, settingsManager,
 await loader.reload();
 assert.deepEqual(loader.getExtensions().errors, []);
 const {session} = await api.createAgentSession({cwd,agentDir,settingsManager,resourceLoader:loader,
-  model,tools:['read','write','edit','bash','prompt_probe','ask_planner','late_probe'],
+  model,tools:['read','write','edit','bash','prompt_probe','ask_planner','respond','late_probe'],
   sessionManager:api.SessionManager.inMemory(cwd)});
 await session.bindExtensions({});
 // Slash commands are consumed before model dispatch. This is the actual host-control handler.
 await session.prompt('/__harness_ready '+JSON.stringify({
-  config:{instance_id:'offline_worker',provider:model.provider,model:model.id,role:'worker'},
+  config:{instance_id:'offline_worker',provider:model.provider,model:model.id,tools:['ask_planner','respond']},
   budget:{max_calls:0,deadline_ms:0},
 }));
 assert(session.getActiveToolNames().includes('ask_planner'));
+assert(session.getActiveToolNames().includes('respond'));
 // _prepareRun is deliberately used instead of prompt(): it renders the real prompt and
 // applies before_agent_start/loadout, but does not enter the agent loop or provider.
 const messages = [...session.agent.state.messages,
@@ -88,7 +89,8 @@ assert.deepEqual(after.toolsAdded, before.toolsAdded);
 assert(after.sections.tools.includes('prompt_probe: Native extension summary'));
 assert(after.sections.rules.includes('Use prompt_probe only'));
 assert(after.sections.skills.includes('offline-skill'));
-assert(after.sections.addendum.includes('request.response_path'));
+assert(after.sections.addendum.includes('/materials/host/request.jsonl'));
+assert(!after.sections.addendum.includes('request.response_path'));
 writeFileSync(join(output,'before.txt'), ai.getSystemMessageText(before)+'\n');
 writeFileSync(join(output,'after.txt'), ai.getSystemMessageText(after)+'\n');
 // A runtime tool change must retain newly generated summaries/rules and declarations too.

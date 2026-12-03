@@ -30,8 +30,6 @@ from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
 from ..providers.base import ProviderRun, RecoveryError
 from ..runtime.providers import ProviderResources, provider_runtime
 from .events import emit
-from .gpu import GPUJobs
-from .gpu_config import TOOLS as GPU_TOOLS
 from .pi_launch import (
     DEFAULT_TOOLS,
     PACKAGE_ROOT,
@@ -42,7 +40,7 @@ from .pi_launch import (
     resource_path,
     role_config,
 )
-from .requests import HOST_FIELDS, append_request, read_response, response_path
+from .requests import HOST_FIELDS, append_request
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimeRegistry
 from .worker_resources import worker_resource_message
 
@@ -96,6 +94,21 @@ def _mount_paths(argv: list[str]) -> list[dict]:
     return paths
 
 
+@dataclass(frozen=True)
+class ToolContext:
+    role: str
+    workspace: Path
+    run_dir: Path
+    instance: str
+    mounts: tuple[RestrictedMount, ...]
+    experiment: int | None
+    deadline: float
+    after_reply: ExitStack
+
+
+ToolHandlers = dict[str, Callable[[ToolContext, dict], dict]]
+
+
 @dataclass
 class _Reservation:
     role: str
@@ -117,6 +130,7 @@ class _Session:
     provider_run: ProviderRun
     experiment: int | None
     interrupted: bool = False
+    fresh: bool = False
     closing: threading.Lock = field(default_factory=threading.Lock)
     disposed: bool = False
     calls: set[str] = field(default_factory=set)
@@ -126,14 +140,14 @@ class _Session:
     ready: bool = False
     exhausted: bool = False
     last_provider_error: str | None = None
-    on_question: Callable[[str], str] | None = None
+    tools: ToolHandlers = field(default_factory=dict)
     request: dict = field(default_factory=dict)
     request_delta: dict = field(default_factory=dict)
     request_line: int = 0
     prompt: str = ""
-    questions: deque[dict] = field(default_factory=deque)
-    question_ends: dict[str, bool] = field(default_factory=dict)
-    gpu_requests: deque[dict] = field(default_factory=deque)
+    tool_requests: deque[dict] = field(default_factory=deque)
+    pending_tool: str | None = None
+    tool_finished: bool = False
     worker_resources: str = ""
 
 
@@ -152,7 +166,6 @@ class PiAgents:
         max_model_calls: int,
         used_model_calls: int = 0,
         guard: memguard.MemoryGuard | None = None,
-        gpu: GPUJobs | None = None,
     ):
         if not math.isfinite(deadline) or deadline <= time.monotonic():
             raise AgentError("Run deadline has expired")
@@ -175,10 +188,7 @@ class PiAgents:
         self._condition = threading.Condition(self._lock)
         self._provider_runs: dict[str, ProviderRun] = {}
         self._local = threading.local()
-        self._question_order: deque[tuple[str, str]] = deque()
         self._guard = guard
-        self.gpu = gpu
-        self.gpu_shutdown_pending = False
 
     def _memory_event(self, session: _Session, event: dict) -> None:
         delivered = False
@@ -332,7 +342,7 @@ class PiAgents:
             reservation.active = True
             return reservation
 
-    def _config(self, role: str) -> dict:
+    def _config(self, role: str, tool_names: tuple[str, ...] = ()) -> dict:
         value = {
             "thinking": "high",
             "network": "logged_proxy",
@@ -351,12 +361,10 @@ class PiAgents:
                     lambda: self._closed, partial(emit, self.root.parent),
                 )
             self._provider_runs[provider.name].configure(value)
-        if role == "worker":
-            tools = list(value["default_tools"])
-            incremental = tools and all(tool.startswith(("+", "-")) for tool in tools)
-            names = ("ask_planner", *GPU_TOOLS) if self.gpu is not None else ("ask_planner",)
-            tools.extend(f"+{name}" if incremental else name for name in names)
-            value["default_tools"] = tools
+        tools = list(value["default_tools"])
+        incremental = tools and all(tool.startswith(("+", "-")) for tool in tools)
+        tools.extend(f"+{name}" if incremental else name for name in tool_names)
+        value["default_tools"] = tools
         return value
 
     @staticmethod
@@ -478,8 +486,10 @@ class PiAgents:
                         if message.get("stopReason") == "error"
                         else None
                     )
-            if event.get("type") == "tool_execution_end" and event.get("toolName") == "ask_planner":
-                session.question_ends[event["toolCallId"]] = not event.get("isError", False)
+            if event.get("type") == "tool_execution_end" and (
+                event.get("toolCallId") == session.pending_tool
+            ):
+                session.tool_finished = True
             if event.get("type") != "entry_appended":
                 continue
             entry = event.get("entry", {})
@@ -527,103 +537,52 @@ class PiAgents:
                 session.ready = True
             elif entry.get("customType") == "harness_budget_exhausted":
                 session.exhausted = True
-            elif entry.get("customType") == "harness_question":
-                session.questions.append(data)
-                with self._condition:
-                    self._question_order.append((data["instance_id"], data["call_id"]))
-                    self._condition.notify_all()
-            elif entry.get("customType") == "harness_gpu_request" and (
-                self.gpu is not None and session.role == "worker"
-            ):
-                session.gpu_requests.append(data)
+            elif entry.get("customType") == "harness_tool_request":
+                session.tool_requests.append(data)
 
-    def _answer_gpu(self, session: _Session, request: dict, deadline: float) -> None:
-        assert self.gpu is not None
+    def _dispatch_tool(self, session: _Session, request: dict, deadline: float) -> None:
+        if time.monotonic() >= deadline:
+            raise AgentError("Role deadline exceeded")
+        workspace = session.handle.context.workspace
         reply = {"call_id": request["call_id"]}
-        try:
-            experiment = session.experiment
-            args = request.get("args")
-            if type(experiment) is not int or not isinstance(args, dict):
-                raise RelayError("GPU tools require an assigned experiment and object arguments")
-            name = request.get("name")
-            if name == "run_gpu":
-                context = session.handle.context
-                mounts = tuple(
-                    m for m in context.mounts if m.target != "/materials/host/request.jsonl"
-                )
-                result = self.gpu.submit(experiment, context.workspace, mounts, args)
-            elif name == "gpu_status":
-                result = self.gpu.status(experiment, args, deadline=deadline)
-            elif name == "gpu_cancel":
-                result = self.gpu.cancel(experiment, args)
-            else:
-                raise RelayError("Unknown GPU tool")
-            reply["result"] = result
-        except (RelayError, OSError) as error:
-            reply["error"] = str(error)
-        result = self._command(
-            session,
-            {"type": "prompt", "message": "/__harness_gpu_reply " + json.dumps(reply)},
-            deadline,
-        )
-        if (result or {}).get("data", {}).get("disposition") != "handled":
-            raise AgentError("Worker did not handle the GPU tool reply")
-
-    def _answer_question(self, session: _Session, question: dict, deadline: float) -> None:
-        key = (question["instance_id"], question["call_id"])
-        while True:
-            observation = self._poll(session)
-            if not observation.running or time.monotonic() >= deadline:
-                raise AgentError("Worker exited or timed out while awaiting the planner")
-            with self._condition:
-                if self._question_order[0] == key:
-                    break
-                self._condition.wait(min(0.05, max(0, deadline - time.monotonic())))
-        if session.on_question is None:
-            raise AgentError("No planner question handler was provided for this worker")
-        previous = getattr(self._local, "reservation", None)
-        self._local.reservation = session.reservation
-        try:
-            answer = session.on_question(question["question"])
-        finally:
-            if previous is None:
-                del self._local.reservation
-            else:
+        with ExitStack() as after_reply:
+            context = ToolContext(
+                session.role, workspace, self.root.parent, session.private.name,
+                session.handle.context.mounts[:-1],  # Exclude the role's request log.
+                session.experiment, deadline, after_reply,
+            )
+            previous = getattr(self._local, "reservation", None)
+            self._local.reservation = session.reservation
+            remaining = session.reservation.remaining
+            try:
+                handler = session.tools.get(request["name"])
+                args = request.get("args")
+                if handler is None or not isinstance(args, dict):
+                    raise ValueError("Expected a registered host tool and object arguments")
+                reply["result"] = handler(context, args)
+            except (OSError, ValueError, RelayError) as error:
+                reply["error"] = str(error)
+            finally:
                 self._local.reservation = previous
-        # In batch mode consultation spends the asking assumption's allowance.
-        # Refresh the worker's native pre-entry cap before unblocking its tool.
-        self._budget(session, deadline)
-        reply = self._command(
-            session,
-            {
-                "type": "prompt",
-                "message": "/__harness_answer "
-                + json.dumps(
-                    {"call_id": question["call_id"], "answer": answer}, ensure_ascii=False
-                ),
-            },
-            deadline,
-        )
-        if (reply or {}).get("data", {}).get("disposition") != "handled":
-            raise AgentError("Worker did not handle the planner's answer")
-        # 'handled' alone is not delivery. Release the FIFO only once this exact
-        # tool call has returned; do not wait for the worker's whole assignment.
-        while question["call_id"] not in session.question_ends:
-            observation = self._poll(session)
-            if not observation.running or time.monotonic() >= deadline:
-                raise AgentError("Worker did not finish receiving the planner's answer")
-            time.sleep(0.005)
-        if not session.question_ends.pop(question["call_id"]):
-            raise AgentError("Worker's ask_planner tool failed")
-        with self._condition:
-            self._question_order.popleft()
-            self._condition.notify_all()
+            # A handler can spend this role's allowance on a nested role call.
+            if not self._rolling and session.reservation.remaining != remaining:
+                self._budget(session, deadline)
+            session.pending_tool = reply["call_id"]
+            session.tool_finished = False
+            response = self._command(
+                session,
+                {"type": "prompt", "message": "/__harness_tool_reply " + json.dumps(reply)},
+                deadline, tool_reply=True,
+            )
+            session.pending_tool = None
+            if (response or {}).get("data", {}).get("disposition") != "handled":
+                raise AgentError("Pi did not handle the host tool reply")
 
     def _send(self, session: _Session, command: dict):
         ticket = session.handle.send(command)
         if command.get("type") in {"prompt", "steer", "follow_up"} and not command.get(
             "message", ""
-        ).startswith(("/__harness_ready ", "/__harness_gpu_reply ")):
+        ).startswith(("/__harness_ready ", "/__harness_tool_reply ")):
             emit(
                 self.root.parent,
                 "host_message",
@@ -640,7 +599,8 @@ class PiAgents:
         return ticket
 
     def _command(
-        self, session: _Session, command: dict, deadline: float, *, settle=False, ready=False
+        self, session: _Session, command: dict, deadline: float, *,
+        settle=False, ready=False, tool_reply=False,
     ):
         if time.monotonic() >= deadline:
             raise AgentError("Role deadline exceeded")
@@ -650,16 +610,15 @@ class PiAgents:
         assert ticket is not None
         while True:
             observation = self._poll(session)
-            if settle and session.role == "worker" and session.questions:
-                self._answer_question(session, session.questions.popleft(), deadline)
-            if settle and session.gpu_requests:
-                self._answer_gpu(session, session.gpu_requests.popleft(), deadline)
+            if settle and session.tool_requests:
+                self._dispatch_tool(session, session.tool_requests.popleft(), deadline)
             if ticket.error or (ticket.response and not ticket.response.get("success")):
                 raise AgentError("Pi rejected the host command")
             if (
                 ticket.finished
                 and (not settle or session.handle.state.settled)
                 and (not ready or session.ready)
+                and (not tool_reply or session.tool_finished)
             ):
                 return ticket.response
             if time.monotonic() >= deadline:
@@ -685,8 +644,9 @@ class PiAgents:
         mode: str,
         experiment: int | None,
         current_candidate: str | None = None,
+        tool_names: tuple[str, ...] = (),
     ) -> _Session:
-        config = self._config(role)
+        config = self._config(role, tool_names)
         provider_run = self._provider_runs[config["provider"]]
         with self._lock:
             self._sequence += 1
@@ -767,7 +727,7 @@ class PiAgents:
                 "role": role,
                 **{key: config[key] for key in ("provider", "model")},
                 "api": model.get("api"),
-                **({"gpu_tools": True} if self.gpu is not None and role == "worker" else {}),
+                "tools": tool_names,
             },
         )
         # Only the task request is mounted; role/budget records remain host-private.
@@ -801,6 +761,7 @@ class PiAgents:
             name = "reviewer" if role == "experiment_reviewer" else role
             session_name = folder if role in {"worker", "experiment_reviewer"} else workspace.name
             session_directory = self.root.parent / "sessions" / session_name
+            fresh = not session_directory.exists() or not any(session_directory.iterdir())
             session_directory.mkdir(parents=True, exist_ok=True)
             if not (home / "sessions").is_symlink():
                 (home / "sessions").symlink_to(
@@ -818,7 +779,7 @@ class PiAgents:
                 "--models",
                 config["provider"] + "/" + config["model"],
                 "-e",
-                "/opt/harness/harness-accounting/index.ts",
+                "/opt/harness/harness-bridge/index.ts",
             )
             command = (
                 ("/opt/venv/bin/python", "-I", "/opt/harness/boot.py", *pairs, "--", *pi)
@@ -853,8 +814,8 @@ class PiAgents:
                     *read_only_mounts(config),
                     (host / "prompt.md", "/task.md"),
                     (
-                        resource_path("pi-extensions/harness-accounting"),
-                        "/opt/harness/harness-accounting",
+                        resource_path("pi-extensions/harness-bridge"),
+                        "/opt/harness/harness-bridge",
                     ),
                     (PACKAGE_ROOT / "netfwd.py", "/opt/harness/netfwd.py"),
                     (PACKAGE_ROOT / "harness/pi_boot.py", "/opt/harness/boot.py"),
@@ -863,14 +824,11 @@ class PiAgents:
             sandbox_resources = {
                 "cpus": context.cpus,
                 "cpu_ids": list(reservation.cpus[: context.cpus]),
-                "gpus": 0,  # This restricted sandbox exposes no GPU devices.
                 "memory_scope": "shared_job",
             }
             worker_resources = (
                 worker_resource_message(
-                    sandbox_resources["cpus"],
-                    self.config.get("max_workers", 1),
-                    gpu_note=self.gpu.resource_message() if self.gpu is not None else "",
+                    sandbox_resources["cpus"], self.config.get("max_workers", 1)
                 )
                 if role == "worker"
                 else ""
@@ -895,6 +853,7 @@ class PiAgents:
                 provider_run,
                 experiment,
                 interrupted=interrupted,
+                fresh=fresh,
                 worker_resources=worker_resources,
             )
             with self._lock:
@@ -944,9 +903,10 @@ class PiAgents:
             mode=previous.request.get("mode", previous.role),
             experiment=previous.experiment,
             current_candidate=previous.request.get("current_candidate"),
+            tool_names=tuple(previous.tools),
         )
         try:
-            session.on_question = previous.on_question
+            session.tools = previous.tools
             session.request = previous.request
             session.request_delta, session.request_line = (
                 previous.request_delta,
@@ -1023,18 +983,14 @@ class PiAgents:
         workspace: Path,
         deadline: float,
         experiment: int | None,
-        message: Callable[[bool, bool, str, bool], str],
-        required: list[str],
-        validate: Callable[[dict], None],
-        correction: Callable[[Exception, list[str]], str],
-        on_question: Callable[[str], str] | None = None,
-    ) -> dict:
+        message: Callable[[bool, bool, str], str],
+        tools: ToolHandlers,
+        extra_mounts: tuple[RestrictedMount, ...] = (),
+    ) -> str | None:
         effective = min(self.deadline, deadline)
         if time.monotonic() >= effective:
             raise AgentError("Role deadline exceeded")
         scoped = getattr(self._local, "reservation", None) is not None
-        worker_experiment = experiment if role == "worker" else None
-        worker_submitted = False
         reservation = self._claim(role, effective)
         try:
             workspace = workspace.absolute()
@@ -1042,22 +998,11 @@ class PiAgents:
             if workspace.is_symlink():
                 raise AgentError("Role workspace must not be a symlink")
             inside = "/work/" + workspace.name
-            inside_response = response_path(role, inside)
-            request = {
-                **request,
-                "workspace": inside,
-                "output_directory": inside + "/output",
-                "response_path": inside_response,
-            }
-            response = workspace / Path(inside_response).name
-            if role != "experiment_reviewer":
-                response.unlink(missing_ok=True)
+            request = {**request, "workspace": inside, "output_directory": inside + "/output"}
             if role == "worker":
                 (workspace / "output").mkdir(exist_ok=True)
-            mounts = self._mounts(inputs, materials)
-            if self.gpu is not None and type(worker_experiment) is int:
-                mounts += self.gpu.recovery_mounts(worker_experiment)
-            signature = (str(workspace), tuple((str(m.source), m.target) for m in mounts))
+            mounts = self._mounts(inputs, materials) + extra_mounts
+            signature = (str(workspace), mounts, tuple(tools))
             resume_worker = (
                 role == "worker"
                 and (
@@ -1086,6 +1031,7 @@ class PiAgents:
                     reservation,
                     experiment=experiment,
                     current_candidate=request.get("current_candidate"),
+                    tool_names=tuple(tools),
                     mode=request.get(
                         "mode",
                         "plan"
@@ -1097,15 +1043,13 @@ class PiAgents:
                 )
             else:
                 session.reservation = reservation
-            session.on_question = on_question
+            session.tools = tools
             try:
-                if role == "experiment_reviewer":
-                    response = session.private / "pi-home" / response.name
-                    response.unlink(missing_ok=True)
                 if role == "planner":
                     request.setdefault("mode", "plan")
-                delta, line = append_request(
-                    session.host / "request.jsonl", request, full=session.interrupted
+                delta, line, inline = append_request(
+                    session.host / "request.jsonl", request,
+                    full=session.interrupted or session.fresh,
                 )
                 _json(
                     session.host / "context.json",
@@ -1129,109 +1073,65 @@ class PiAgents:
                 )
                 session.prompt = (session.host / "prompt.md").read_text()
                 self._prepare_session(session, effective)
-                prompt = message(
-                    session.interrupted, resume_worker, session.worker_resources,
-                    self.gpu is not None,
+                prompt = message(session.interrupted, resume_worker, session.worker_resources)
+                prompt += "\n\nRequest update:\n" + json.dumps(
+                    inline, ensure_ascii=False, separators=(",", ":")
                 )
                 retries: set[str] = set()
-                for attempt in range(2):
-                    while True:
-                        if note := session.provider_run.restart_note(session.provider):
-                            session = self._restart(session, workspace, mounts, effective)
-                            restart_note = note
-                        session.last_provider_error = None
-                        self._command(
-                            session, {"type": "prompt", "message": (restart_note or "") + prompt},
-                            effective, settle=True,
-                        )
-                        fields = {
-                            "role": role,
-                            "instance": session.private.name,
-                            "instance_id": session.handle.context.instance_id,
-                            "experiment": session.experiment,
-                        }
-                        try:
-                            restart = session.provider_run.after_prompt(
-                                session.provider, session.last_provider_error, effective,
-                                fields, retries,
-                            )
-                        except RecoveryError as error:
-                            raise AgentError(str(error)) from error.__cause__
-                        if restart is None:
-                            break
-                        try:
-                            session = self._restart(session, workspace, mounts, effective)
-                        except Exception:
-                            if restart.finished is not None:
-                                restart.finished(None)
-                            raise
-                        if restart.finished is not None:
-                            restart.finished(session.handle.context.instance_id)
-                        restart_note = restart.note
+                while True:
+                    if note := session.provider_run.restart_note(session.provider):
+                        session = self._restart(session, workspace, mounts, effective)
+                        restart_note = note
+                    session.last_provider_error = None
+                    self._command(
+                        session, {"type": "prompt", "message": (restart_note or "") + prompt},
+                        effective, settle=True,
+                    )
+                    fields = {
+                        "role": role,
+                        "instance": session.private.name,
+                        "instance_id": session.handle.context.instance_id,
+                        "experiment": session.experiment,
+                    }
                     try:
-                        value = read_response(response)
-                        validate(value)
-                    except (OSError, ValueError, RelayError) as error:
-                        if attempt:
-                            raise AgentError(
-                                "Missing or invalid response after one correction"
-                                + (
-                                    f"; last provider error: {session.last_provider_error}"
-                                    if session.last_provider_error
-                                    else ""
-                                )
-                            ) from error
-                        emit(
-                            self.root.parent,
-                            "format_correction",
-                            role=role,
-                            instance=session.private.name,
-                            # This event has always identified only worker/result-review turns.
-                            experiment=(
-                                experiment if role in {"worker", "experiment_reviewer"} else None
-                            ),
-                            issue=str(error),
+                        restart = session.provider_run.after_prompt(
+                            session.provider, session.last_provider_error, effective,
+                            fields, retries,
                         )
-                        restart_note = None
-                        prompt = correction(error, required)
-                        continue
-                    session.interrupted = False
-                    if role == "planner" and request.get("mode") != "answer_question":
-                        # An idle planner must not retain allowance while another role runs.
-                        self._budget(session, time.monotonic(), idle=True)
-                        with self._lock:
-                            self._planner = session
-                    else:
-                        self._shutdown(session)
-                    worker_submitted = role == "worker"
-                    return value
-                raise AssertionError("unreachable")
+                    except RecoveryError as error:
+                        raise AgentError(str(error)) from error.__cause__
+                    if restart is None:
+                        break
+                    try:
+                        session = self._restart(session, workspace, mounts, effective)
+                    except Exception:
+                        if restart.finished is not None:
+                            restart.finished(None)
+                        raise
+                    if restart.finished is not None:
+                        restart.finished(session.handle.context.instance_id)
+                    restart_note = restart.note
+                session.interrupted = session.fresh = False
+                if role == "planner" and not scoped and session.last_provider_error is None:
+                    # An idle planner must not retain allowance while another role runs.
+                    self._budget(session, time.monotonic(), idle=True)
+                    with self._lock:
+                        self._planner = session
+                else:
+                    self._shutdown(session)
+                return session.last_provider_error
             except BaseException:
                 self._shutdown(session)
                 raise
         finally:
-            try:
-                if self.gpu is not None and type(worker_experiment) is int:
-                    self.gpu.cancel_experiment(
-                        worker_experiment,
-                        "worker submitted result" if worker_submitted else "worker stopped",
-                    )
-            finally:
-                if not scoped:
-                    self._release(reservation)
+            if not scoped:
+                self._release(reservation)
 
     def close(self) -> None:
         with self._condition:
             self._closed = True
             self._condition.notify_all()
         errors = []
-        gpu_error = None
-        # Stop GPU jobs before waiting for active workers to release their reservations.
-        if self.gpu is not None:
-            try:
-                self.gpu.close()
-            except Exception as error:
-                gpu_error = error
         while True:
             with self._lock:
                 sessions = list(self._sessions)
@@ -1248,8 +1148,5 @@ class PiAgents:
                     self._condition.wait(0.01)
                 elif errors:
                     break
-        self.gpu_shutdown_pending = gpu_error is not None and not errors
         if errors:
             raise AgentError("Failed to close a role sandbox") from errors[0]
-        if gpu_error is not None:
-            raise AgentError(f"GPU shutdown was not confirmed: {gpu_error}") from gpu_error

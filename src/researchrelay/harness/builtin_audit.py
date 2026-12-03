@@ -432,7 +432,7 @@ def boundaries(calls: list[dict]) -> dict:
             if not path.startswith("/") or "$" in path:
                 continue
             path = posixpath.normpath(path)
-            if path in (call.get("response_path"), "/materials/host/request.jsonl"):
+            if path == "/materials/host/request.jsonl":
                 continue
             if path != own and not path.startswith(own.rstrip("/") + "/"):
                 outside.append(path)
@@ -444,8 +444,7 @@ def boundaries(calls: list[dict]) -> dict:
         "roles": dict(roles),
         "note": "Tool arguments show literal write targets, including failed attempts. "
         "Relative paths use recorded workspace; computed paths and indirect script writes "
-        "are not resolved. Standard stream/device redirections are excluded. "
-        "The role's recorded response path and /materials/host/request.jsonl are excluded.",
+        "are not resolved. Standard stream/device redirections and the request log are excluded.",
     }
 
 

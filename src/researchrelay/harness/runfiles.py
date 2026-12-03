@@ -228,17 +228,22 @@ def trajectory_calls(
         "instance": agent.name,
         "experiment": request.get("number"),
         "cwd": request.get("workspace"),
-        "response_path": request.get("response_path"),
         "file": str(path),
     }
     launch = None
     calls: dict[tuple, tuple[dict, int | None]] = {}
+    host_calls: dict[tuple, dict] = {}
     for line, event in read_jsonl(path, strict=True, warnings=warnings):
         if observe is not None:
             observe(line, event)
         kind = event.get("type")
         if kind == "role_launch":
             launch = event.get("instance_id")
+        if kind == "entry_appended" and (entry := event.get("entry", {})).get(
+            "customType"
+        ) == "harness_tool_request":
+            data = entry["data"]
+            host_calls[launch, data["call_id"]] = data
         if kind not in {"tool_execution_start", "tool_execution_end"}:
             continue
         key = (launch, event.get("toolCallId"))
@@ -271,6 +276,10 @@ def trajectory_calls(
             if ack.get("status") == "running" and isinstance(ack.get("job_id"), str):
                 call["background_job_id"] = ack["job_id"]
         calls[key] = (call, line)
+    for key, data in host_calls.items():
+        if key in calls:
+            call, _ = calls[key]
+            call.update(host_backed=True, arguments=data["args"])
     return list(calls.values())
 
 

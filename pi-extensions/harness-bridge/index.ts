@@ -1,14 +1,14 @@
 import { lazyStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { installAccounting } from "./accounting.ts";
-import { installGpu } from "./gpu.ts";
-import { installQuestions } from "./questions.ts";
+import { hostChannel } from "./host.ts";
 
 export const RESEARCH_AGENT_PREAMBLE = "You are a research agent working in an isolated workspace. You carry out your assigned role by reading files, running commands, editing code and writing files.";
 
 type Budget = { max_calls: number; deadline_ms: number; shared?: boolean };
 type RoleConfig = {
-  instance_id: string; provider: string; model: string; role?: string; gpu_tools?: boolean;
+  instance_id: string; provider: string; model: string; tools?: string[];
   api: string | null;
 };
 type Delegate = Parameters<typeof installAccounting>[4];
@@ -16,9 +16,9 @@ type Delegate = Parameters<typeof installAccounting>[4];
 /** Native provider accounting with a pre-entry limit.
  * Batch workers use private quotas; rolling roles ask the host before each
  * attempt. The host never resets `used` in a live planner.
- * Idle planners have no allowance. Worker questions use native entries and commands.
+ * Idle planners have no allowance.
  */
-export function install(
+export async function install(
   pi: ExtensionAPI,
   config: RoleConfig & { api: string },
   readBudget: () => Budget,
@@ -59,8 +59,26 @@ export function install(
       return stream(model, context, options);
     },
   );
-  installQuestions(pi, config);
-  installGpu(pi, config);
+  const call = hostChannel(pi, config.instance_id);
+  if (config.tools?.includes("respond")) pi.registerTool({
+    name: "respond", label: "Submit response", exposure: "direct", executionMode: "sequential",
+    description: "Submit the response object requested in the host message. Call this tool on its own when your work is ready. Acceptance ends the turn; if rejected, fix the reported issue and retry.",
+    parameters: Type.Object({ response: Type.Record(Type.String(), Type.Unknown()) }),
+    async execute(id, args, signal) {
+      const result = await call("respond", id, args, signal);
+      return { content: [{ type: "text", text: "Accepted." }], details: undefined, terminate: result.accepted === true };
+    },
+  });
+  if (config.tools?.includes("ask_planner")) pi.registerTool({
+    name: "ask_planner", label: "Ask planner", exposure: "direct", executionMode: "sequential",
+    description: "Ask the planner a question about your assigned experiment and wait for its answer.",
+    parameters: Type.Object({ question: Type.String({ description: "The question for the planner." }) }),
+    async execute(id, args, signal) {
+      const { answer } = await call("ask_planner", id, args, signal);
+      return { content: [{ type: "text", text: String(answer) }], details: undefined };
+    },
+  });
+  if (config.tools?.includes("run_gpu")) (await import("./gpu.ts")).installGpu(pi, call);
   // Work on the native request sections, including later tool/prompt patches.
   // Preserve native text byte-for-byte except the one host-only environment guideline.
   pi.on("context_with_system", (event) => ({
@@ -90,7 +108,7 @@ export function installControl(pi: ExtensionAPI, delegate?: Delegate) {
         // Sparse descriptors can inherit the API from Pi's model catalog.
         const api = control.config.api ?? ctx.model?.api;
         if (!api) throw Error("Harness initialization requires a model API");
-        install(pi, { ...control.config, api }, () => budget, delegate);
+        await install(pi, { ...control.config, api }, () => budget, delegate);
         config = control.config;
       }
       // Do not persist the private control payload or add a model-facing message.

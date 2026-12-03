@@ -1,8 +1,8 @@
 // Probe-only command invokes the actual registered tool without a model turn.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { install } from "../../../pi-extensions/harness-accounting/index.ts";
+import { install } from "../../../pi-extensions/harness-bridge/index.ts";
 
-export default function (pi: ExtensionAPI) {
+export default async function (pi: ExtensionAPI) {
   let ask: Parameters<ExtensionAPI["registerTool"]>[0] | undefined;
   const api = new Proxy(pi, {
     get(target, key) {
@@ -13,9 +13,9 @@ export default function (pi: ExtensionAPI) {
       };
     },
   });
-  install(api, {
-    instance_id: "native_worker_1", role: "worker",
-    provider: "openai-codex", model: "gpt-6.1-sol",
+  await install(api, {
+    instance_id: "native_worker_1", tools: ["ask_planner", "respond", "run_gpu", "gpu_status", "gpu_cancel"],
+    provider: "openai-codex", model: "gpt-6.1-sol", api: "openai-codex-responses",
   }, () => ({ max_calls: 0, deadline_ms: Date.now() + 60_000 }), () => {
     throw Error("Probe must never enter a provider");
   });

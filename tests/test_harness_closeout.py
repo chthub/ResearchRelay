@@ -186,37 +186,28 @@ def test_audit_leaves_malformed_gpu_status_ids_to_tool_error_accounting(tmp_path
     assert [(job["job_id"], job["status_calls"]) for job in group["jobs"]] == [("gpu", 1)]
 
 
-def test_boundaries_exclude_only_the_roles_recorded_response(tmp_path):
+def test_audit_reads_dispatch_entry_for_the_review_submission(tmp_path):
     run = tmp_path / "run"
     reviewer = run / "agents/worker_reviewer1-reviewer"
-    protected_path = "/pi/review.json"
     put(reviewer / "host/role.json", {"role": "experiment_reviewer"})
-    jsonl(
-        reviewer / "host/request.jsonl",
-        [{"workspace": "/work/worker_reviewer1", "response_path": protected_path}],
-    )
+    jsonl(reviewer / "host/request.jsonl", [{"workspace": "/work/worker_reviewer1"}])
+    args = {"response": {
+        "verdict": "approve", "feedback": "Checked", "implementation": "as_planned",
+    }}
     jsonl(
         reviewer / "logs/trajectory.jsonl",
         [
-            {
-                "type": "tool_execution_start",
-                "toolCallId": "review",
-                "toolName": "write",
-                "args": {"path": "/pi/./review.json"},
-            },
-            {
-                "type": "tool_execution_start",
-                "toolCallId": "extra",
-                "toolName": "bash",
-                "args": {"command": "echo x >/pi/review.json.extra"},
-            },
+            {"type": "tool_execution_start", "toolCallId": "a", "toolName": "respond"},
+            {"type": "entry_appended", "entry": {"customType": "harness_tool_request", "data": {
+                "call_id": "a", "name": "respond", "args": args,
+            }}},
+            {"type": "tool_execution_end", "toolCallId": "a", "toolName": "respond"},
         ],
     )
-    roles = closeout.boundaries(tool_calls(run))["roles"]
-    assert roles["experiment_reviewer"]["outside_write_calls"] == 1
-    assert roles["experiment_reviewer"]["outside_writes"][0]["paths"] == [
-        "/pi/review.json.extra"
-    ]
+    (call,) = tool_calls(run)
+    assert call["host_backed"] and call["arguments"] == args
+    roles = closeout.boundaries([call])["roles"]
+    assert roles["experiment_reviewer"]["outside_write_calls"] == 0
 
 
 def test_background_bash_counts_recorded_jobs_separately_from_tool_errors(tmp_path):

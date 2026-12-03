@@ -21,7 +21,7 @@ const session = explicitSession
   : process.argv.includes('--session-id')
     ? {directory: flag('--session-dir'), id: flag('--session-id')} : null;
 const sessionFile = explicitSession || (session && `${session.directory}/${session.id}.fake-memory.json`);
-let memory = [], used = 0, pendingQuestion;
+let memory = [], used = 0, pendingQuestion, pendingResponse;
 if (session) {
   fs.mkdirSync(session.directory, {recursive: true});
   if (fs.existsSync(sessionFile)) memory = explicitSession
@@ -38,22 +38,30 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   }
   if (command.type === 'get_commands') {
     reply({commands: [{name: '__harness_ready', source: 'extension', sourceInfo: {
-      path: '/opt/harness/harness-accounting/index.ts'}}]}); return;
+      path: '/opt/harness/harness-bridge/index.ts'}}]}); return;
   }
   if (command.message?.startsWith('/__harness_ready ')) {
     const control = JSON.parse(command.message.slice('/__harness_ready '.length));
     config = control.config || config; role = config.role; budget = control.budget;
     entry('harness_ready', {}); reply({disposition: 'handled'}); return;
   }
-  if (command.message?.startsWith('/__harness_answer ')) {
-    const answer = JSON.parse(command.message.slice('/__harness_answer '.length));
-    if (answer.call_id !== pendingQuestion.call_id) throw Error('Answer sent to wrong worker');
-    trace('answer_handled', answer); reply({disposition: 'handled'});
-    await pause(350);
-    trace('tool_execution_end', answer);
-    emit({type: 'tool_execution_end', toolName: 'ask_planner', toolCallId: answer.call_id,
-      result: {content: [{type: 'text', text: answer.answer}]}, isError: false});
-    pendingQuestion.resolve(answer.answer); pendingQuestion = undefined; return;
+  if (command.message?.startsWith('/__harness_tool_reply ')) {
+    const answer = JSON.parse(command.message.slice('/__harness_tool_reply '.length));
+    reply({disposition: 'handled'});
+    if (answer.call_id === pendingQuestion?.call_id) {
+      const detail = {call_id:answer.call_id, answer:answer.result.answer};
+      trace('answer_handled', detail); await pause(350);
+      trace('tool_execution_end', detail);
+      emit({type: 'tool_execution_end', toolName: 'ask_planner', toolCallId: answer.call_id,
+        result: {content: [{type: 'text', text: answer.result.answer}]}, isError: false});
+      pendingQuestion.resolve(answer.result.answer); pendingQuestion = undefined;
+    } else {
+      if (answer.call_id !== pendingResponse.call_id) throw Error('Wrong response call ID');
+      emit({type: 'tool_execution_end', toolName: 'respond', toolCallId: answer.call_id,
+        isError: Boolean(answer.error)});
+      pendingResponse.resolve(answer); pendingResponse = undefined;
+    }
+    return;
   }
   if (command.type !== 'prompt') {reply({}); return;}
   if (used >= budget.max_calls || Date.now() >= budget.deadline_ms) {
@@ -63,9 +71,12 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   reply({disposition: 'started'}); emit({type: 'agent_start'});
   let call_id = 'flow_call_' + (++used);
   entry('research_model_call', {phase: 'start', call_id});
-  const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  const request = Object.assign({}, ...requests);
-  const scratch = path.dirname(request.response_path);
+  const history = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').slice(0, -1).map(line => JSON.parse(line));
+  const delta = JSON.parse(command.message.split('\nRequest update:\n').at(-1));
+  const requests = [...history, delta];
+  const questionTurn = role === 'planner' && Object.hasOwn(delta, 'question');
+  const request = Object.assign({}, ...requests, questionTurn ? {mode: 'answer_question'} : {});
+  const scratch = role === 'experiment_reviewer' ? '/pi' : request.workspace;
   const save = (name, value) => fs.writeFileSync(path.join(scratch, name), JSON.stringify(value));
   const affinity = fs.readFileSync('/proc/self/status', 'utf8').match(/^Cpus_allowed_list:\s+(.+)$/m)[1];
   const observation = {request, role, session, affinity, remembered_findings: memory};
@@ -89,7 +100,8 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     if (fs.readFileSync(`/work/worker_reviewer${request.experiment}/question.md`, 'utf8').trim() !== request.question)
       throw Error('Shared question does not match notification');
     trace('planner_answer_start', {experiment: request.experiment, question: request.question, affinity});
-    response = {answer: plannerAnswer(request.experiment, request.instruction, request.question)};
+    if (Object.keys(delta).sort().join(',') !== 'experiment,question') throw Error('Question repeated its assignment');
+    response = {answer: plannerAnswer(delta.experiment, delta.question.replace('Which input should I use for ', ''), delta.question)};
   } else if (role === 'planner' && request.fake_planner_response) {
     response = request.fake_planner_response;
   } else if (role === 'planner') {
@@ -112,7 +124,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
       const answer = await new Promise(resolve => {
         pendingQuestion = {call_id: toolCallId, resolve};
         trace('question', {call_id: toolCallId, question, instruction: request.instruction, affinity});
-        entry('harness_question', {call_id: toolCallId, question});
+        entry('harness_tool_request', {call_id: toolCallId, name:'ask_planner', args:{question}});
       });
       if (answer !== plannerAnswer(request.number, request.instruction, question)) throw Error('Incomplete answer');
       const shared = fs.readFileSync(`/work/planner/worker${request.number}_reply.md`, 'utf8').trim();
@@ -204,6 +216,10 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   fs.appendFileSync(path.join(scratch, 'process_intervals.jsonl'),
     JSON.stringify({role, start, end: Date.now(), affinity}) + '\n');
   entry('research_model_call', {phase: 'end', call_id, outcome: 'success'});
-  fs.writeFileSync(request.response_path, JSON.stringify(response));
+  const responseId = call_id + '_respond';
+  await new Promise(resolve => {
+    pendingResponse = {call_id: responseId, resolve};
+    entry('harness_tool_request', {call_id: responseId, name:'respond', args:{response}});
+  });
   emit({type: 'agent_end'}); emit({type: 'agent_settled'});
 });

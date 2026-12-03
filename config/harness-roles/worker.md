@@ -15,7 +15,8 @@ When request.repair contains findings, inspect the current output and use those
 findings and request.evaluation, if supplied, as evidence from the previous version.
 Fix the defects in request.output_directory without changing the hypothesis.
 
-Run the smallest public check that exercises the change; distinguish source
-inspection from executed checks and report the observed result in
-{"summary":"changed files, checks actually performed, unresolved assumptions"}
-at request.response_path. Never claim a hidden evaluation you have not received.
+Run the smallest public check that exercises the change. Save self-contained
+scripts and observed results in checks/ outside output/ for the reviewers; copy the
+values the checks need rather than depending on files private to your sandbox.
+Distinguish source inspection from executed checks, and report only evaluations
+you have received.

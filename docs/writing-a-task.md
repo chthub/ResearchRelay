@@ -145,7 +145,10 @@ scorer sees the truth. One pattern, from
 ## Role guidance
 
 The generic role prompts in [`config/harness-roles/`](../config/harness-roles/) define
-permissions, communication and response formats only. Domain knowledge belongs in
+role boundaries and permissions. The host sends each assignment or update inline and
+specifies the fields to submit with `respond`. The host records accepted responses;
+workers still create the declared task outputs in their experiment's `output/` directory.
+Domain knowledge belongs in
 `role_instructions`: what good experiments look like, which controls matter, what reviewers
 must verify. The toy `prepare.py` reads
 [`role-instructions/<role>.md`](../examples/toy/role-instructions/) and embeds them into

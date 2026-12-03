@@ -351,7 +351,7 @@ def collect(run: Path, launch: Path) -> tuple[dict, list[tuple[Path, str, str]],
     if not host_messages:
         raise RelayError("No actual host prompt records")
     session_prompts = []
-    projection_path = launch / "source/pi-extensions/harness-accounting/index.ts"
+    projection_path = launch / "source/pi-extensions/harness-bridge/index.ts"
     projection_rules = (
         parse_rules(projection_path.read_text())
         if projection_path.is_file()
@@ -379,7 +379,7 @@ def collect(run: Path, launch: Path) -> tuple[dict, list[tuple[Path, str, str]],
                         "state": projection_rules["state"],
                         "sections": sent,
                         "changes": changes,
-                        "source": "source/pi-extensions/harness-accounting/index.ts",
+                        "source": "source/pi-extensions/harness-bridge/index.ts",
                     }
                 session_prompts.append(item)
     prompts = {

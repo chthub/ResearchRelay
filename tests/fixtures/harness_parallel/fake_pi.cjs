@@ -16,18 +16,25 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   }
   if (command.type === 'get_commands') {
     reply({commands:[{name:'__harness_ready',source:'extension',
-      sourceInfo:{path:'/opt/harness/harness-accounting/index.ts'}}]}); return;
+      sourceInfo:{path:'/opt/harness/harness-bridge/index.ts'}}]}); return;
   }
   if (command.message?.startsWith('/__harness_ready ')) {
     const control = JSON.parse(command.message.slice('/__harness_ready '.length));
     config = control.config || config; budget = control.budget;
     entry('harness_ready',{}); reply({disposition:'handled'}); return;
   }
+  if (command.message?.startsWith('/__harness_tool_reply ')) {
+    const answer = JSON.parse(command.message.slice('/__harness_tool_reply '.length));
+    reply({disposition:'handled'});
+    out({type:'tool_execution_end',toolName:'respond',toolCallId:answer.call_id,
+      isError:Boolean(answer.error)});
+    out({type:'agent_settled'});
+    return;
+  }
   if (command.type !== 'prompt') { reply({}); return; }
   reply({disposition:'started'});
   out({type:'agent_start'});
-  const requests = fs.readFileSync('/materials/host/request.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  const request = Object.assign({}, ...requests);
+  const request = JSON.parse(command.message.split('\nRequest update:\n').at(-1));
   fs.writeFileSync(request.workspace + '/parallel-started',request.instruction);
   if (request.parallel_mode === 'hang') return;
   const finish = () => {
@@ -38,13 +45,10 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     const call_id = 'parallel_call_' + (++used);
     entry('research_model_call',{phase:'start',call_id});
     entry('research_model_call',{phase:'end',call_id,outcome:'success'});
-    if (request.parallel_mode === 'bad') {
-      fs.writeFileSync(request.response_path,'[]');
-    } else {
-      fs.writeFileSync(request.output_directory + '/answer.txt',request.instruction);
-      fs.writeFileSync(request.response_path,JSON.stringify({summary:request.instruction}));
-    }
-    out({type:'agent_settled'});
+    const bad = request.parallel_mode === 'bad';
+    if (!bad) fs.writeFileSync(request.output_directory + '/answer.txt',request.instruction);
+    entry('harness_tool_request', {name:'respond',call_id:call_id+'_submit',
+      args:{response:bad ? [] : {summary:request.instruction}}});
   };
   finish();
 });

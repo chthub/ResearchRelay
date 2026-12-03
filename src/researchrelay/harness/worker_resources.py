@@ -23,8 +23,8 @@ def memory_capacity() -> tuple[int | None, bool]:
     return (int(total[1]) * 1024 if total else None), False
 
 
-def worker_resource_message(cpus: int, max_workers: int, *, gpu_note: str = "") -> str:
-    """Describe the experiment's resources and append an optional GPU note."""
+def worker_resource_message(cpus: int, max_workers: int) -> str:
+    """Describe the experiment's CPU and memory resources."""
     facts = [f"CPUs assigned to this experiment: {cpus}."]
     memory, limited = memory_capacity()
     if memory is not None:
@@ -33,6 +33,4 @@ def worker_resource_message(cpus: int, max_workers: int, *, gpu_note: str = "") 
             f"{label}: {memory / 1e9:.1f} GB, shared by all roles and evaluations in this run."
         )
     facts.append(f"Configured parallel workers: {max_workers}.")
-    if gpu_note:
-        facts.append(gpu_note)
     return " ".join(facts)

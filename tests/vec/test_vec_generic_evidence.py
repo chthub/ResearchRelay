@@ -321,7 +321,7 @@ def test_frozen_test_usernames_do_not_change_schema_keys(prepared):
 def test_system_prompt_projection_from_frozen_source(prepared):
     run, launch = prepared
     put(
-        launch / "source/pi-extensions/harness-accounting/index.ts",
+        launch / "source/pi-extensions/harness-bridge/index.ts",
         """
 export const RESEARCH_AGENT_PREAMBLE = "RESEARCH PREAMBLE";
 pi.on("context_with_system", () => { const { docs, ...sections } = message.sections; });

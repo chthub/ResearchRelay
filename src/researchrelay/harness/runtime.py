@@ -177,9 +177,11 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
     rows.append(f"| Scorer code only | {task.evaluator.directory} → /inputs/evaluator |")
     for role in RESPONSE_FIELDS:
         model = role_config(config, role)
-        tool_names = model.get("default_tools", DEFAULT_TOOLS)
-        if role == "worker" and "gpu" in config:
-            tool_names = [*tool_names, *GPU_TOOLS]
+        tool_names = [*model.get("default_tools", DEFAULT_TOOLS), "respond"]
+        if role == "worker":
+            tool_names.append("ask_planner")
+            if "gpu" in config:
+                tool_names.extend(GPU_TOOLS)
         tools = ", ".join(tool_names)
         account = (
             Path(model["auth_file"]).parent.name
@@ -197,12 +199,11 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
             or "none"
         )
         skills = ", ".join(model.get("skills", [])) or "none"
-        communication = "; communication=ask_planner" if role == "worker" else ""
         rows.append(
             f"| {role} | {model['provider']}/{model['model']}; {model['thinking']}; "
             f"account={account}; auth_fallbacks={fallbacks}; "
             f"tools={tools}; extensions={extensions}; skills={skills}"
-            f"{communication} |"
+            " |"
         )
     rows.extend(["", "No data hashing, scorer execution or model calls during prepare.", ""])
     return "\n".join(rows)

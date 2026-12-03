@@ -91,7 +91,7 @@ The budgets are run-wide: wall-clock seconds, experiment count (`candidates`; re
 clarifications reuse the experiment's slot) and model calls. In batch mode, concurrent
 assumptions reserve non-overlapping slices and return unused calls when they finish
 (`agents.PiAgents._claim` / `_release`). In rolling mode, all roles draw from the same
-budget one call at a time (`agents.PiAgents._grant_call` and the `harness-accounting`
+budget one call at a time (`agents.PiAgents._grant_call` and the `harness-bridge`
 extension). During experiments, one call is kept for the planner to select a candidate
 and one for finish review; planning turns leave one call for finish review. Delivery
 generation does not spend model calls. CPUs are split into disjoint subsets, one per
@@ -101,22 +101,21 @@ an individual filesystem operation can still block.
 
 ### Worker ↔ planner questions
 
-A worker can call one extra tool, `ask_planner(question)`
-(`pi-extensions/harness-accounting/questions.ts`). The worker's session and resource group
-stay held while it waits; other assumptions keep running. The host forwards the question to
-the planner session with the experiment number and original assignment, then writes the
-answer back into the pending tool call. Questions are queued in arrival order. Each is
-delivered only after the previous tool call has completed (`PiAgents._answer_question`).
+A worker can call `ask_planner(question)`. Its session and resource group stay held
+while it waits; other assumptions keep running. The host sends the experiment number
+and question inline to the planner, whose session already has the assignment. The planner
+uses `respond` to submit the answer, which the host returns to the waiting worker.
+The engine queues questions and handles the next one after the previous tool call returns.
 
 ### Worker GPU jobs
 
 An optional runtime `gpu` section adds `run_gpu`, `gpu_status` and `gpu_cancel` to
-workers only. The Pi extension appends a tool request; the host answers the pending
-call through a native command, outside model accounting. Admission creates a record
+workers only. The GPU tool definitions and handlers are loaded only when configured.
+The tools use the same bridge as `respond` and `ask_planner`. Admission creates a record
 and returns a job ID; a run-wide background manager submits and tracks the job through
 `GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
-Run assembly creates the manager and shares it with the engine and role runner.
-The engine uses it directly when restoring GPU jobs and reusing saved worker responses.
+Run assembly creates the manager and gives it to the engine, which attaches its handlers to
+worker turns. The engine also restores GPU jobs and cancels them when a worker or run ends.
 The `BACKENDS` registry in `harness/gpu_backends.py` selects a backend for validation and
 execution. Slurm submits one single-node job per request and groups jobs with known IDs into one
 status query no more often than every 15 s. If `sbatch` returns neither a job ID nor a
@@ -231,9 +230,8 @@ in its own bubblewrap sandbox with fixed directories:
 
 Every role can read the shared `/work` tree. The experiment reviewer has read-only access
 to all of `/work` and inspects the candidate, checks and evaluation saved by the worker and
-host. It writes its response to `/pi/review.json` and can write scratch files in its private
-Pi profile (`HOME=/pi/home`). After validation, the host writes `review.json` in the
-experiment directory for the worker (`agents.PiAgents.act`, `engine.Harness._review`).
+host. It can use its existing private Pi home for scratch files; the host saves its
+accepted response in the experiment directory as `review.json` for the worker.
 The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
 
@@ -246,10 +244,11 @@ restart. Single-file mounts and other experiments are not added. The mounts stay
 and runtime state is kept in the role's writable home. This requires an LSP adapter that supports
 `additionalWorkspaceRoots`.
 
-Host-to-role requests are an append-only JSON Lines file mounted read-only at
-`/materials/host/request.jsonl` (`harness/requests.py`). The first line carries the task and
-assignment; later lines carry field updates, including a fresh snapshot on each rolling
-planning turn. Host bookkeeping (attempt counters, native model-call caps, internal paths)
+The host sends requests inline and records them in append-only JSON Lines mounted read-only
+at `/materials/host/request.jsonl` (`harness/requests.py`). A fresh role gets its assignment;
+updates reuse the session context. A planning update includes new scores, review verdicts
+and findings with links to full evaluations, plus only the experiment numbers for active
+and queued work. Roles can look up earlier details in the request log. Host bookkeeping
 stays in `agents/<role>/host/` and is never mounted.
 
 Session reuse keeps context without idle processes. The planner keeps one logical session.
@@ -260,14 +259,18 @@ experiment's worker and reviewer keep their own sessions across repair rounds. E
 only its own directory from `sessions/worker_reviewerN-worker/` or
 `sessions/worker_reviewerN-reviewer/` at `/pi/shared-sessions`. Resume copies the sessions
 into the new run except for experiments restarting with empty workspaces (`resume.Resume.copy_to`).
-The engine supplies the role message, required fields, response validator, and experiment
-number for each turn. The runner renders the message with the live session facts and gives
-a response with missing or invalid fields or missing files one format correction in the
-same session, separate from formal repairs. The evaluator also receives the experiment
-number explicitly; the supplied baseline is experiment 0.
+The engine supplies the message, response validator and host tool handlers for each turn.
+`respond` validates and saves the response on the host. Rejection returns the validation
+error to the same model turn for correction; formal review repairs are separate. An accepted
+standalone `respond` ends the turn using Pi's native tool termination flag. A turn without
+an accepted submission produces no response. The evaluator receives the experiment number
+explicitly; the supplied baseline is experiment 0.
 
-The `harness-accounting` Pi extension also rewrites the generic Pi system-prompt preamble
-for research roles, through a request hook. The rewrite is deterministic and leaves Pi's
+The `harness-bridge` Pi extension sends host-backed tools over one channel: a native
+`harness_tool_request` entry records the tool name, call ID and arguments. The role runner
+dispatches by name and returns the result to the pending tool through a native command,
+without a model call. The extension also rewrites the generic Pi system-prompt preamble
+for research roles through a request hook. The rewrite is deterministic and leaves Pi's
 installation and global configuration untouched.
 
 ## Isolation and resources
@@ -397,7 +400,7 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   prompt in `system_prompt`. Those records and the role trajectory describe the context for
   each role turn. Pi's native system sections and request-time extension edits are separate.
   Event writing is best-effort and never changes a run's outcome.
-- **Accounting** (`pi-extensions/harness-accounting/accounting.ts`): the host supplies the
+- **Accounting** (`pi-extensions/harness-bridge/accounting.ts`): the host supplies the
   selected model's Pi API in `role.json`. The extension loads the API's stream implementation
   and logs Pi's usage (input, output, cache read and write, reasoning), cost and the runtime's
   price table for each completed model request. `harness audit` sums them per role,
@@ -417,8 +420,8 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   stay unavailable. The dashboard and audit share timing helpers in `harness/events.py` and
   stored-file readers in `harness/runfiles.py`. Only the dashboard uses old-layout fallbacks.
   Assistant errors come from the current segment's trajectory,
-  including errors before a provider stream starts. The write check excludes each role's
-  response path from its saved host request. Polling counts include `gpu_status` calls
+  including errors before a provider stream starts. Recorded bridge entries identify calls
+  dispatched to the host. Polling counts include `gpu_status` calls
   with no job ID as list-all queries; per-job polling counts require a nonempty string ID.
   Background bash starts are counted per role from recorded job acknowledgements,
   then matched by role instance and job ID to native Pi

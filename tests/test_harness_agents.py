@@ -45,10 +45,10 @@ def setup(tmp_path, monkeypatch):
     for role in RESPONSE_FIELDS:
         (prompts / f"{role}.md").write_text(f"You are {role}")
     for relative in (
-        "pi-extensions/harness-accounting/index.ts",
-        "pi-extensions/harness-accounting/gpu.ts",
-        "pi-extensions/harness-accounting/questions.ts",
-        "pi-extensions/harness-accounting/accounting.ts",
+        "pi-extensions/harness-bridge/index.ts",
+        "pi-extensions/harness-bridge/gpu.ts",
+        "pi-extensions/harness-bridge/host.ts",
+        "pi-extensions/harness-bridge/accounting.ts",
         "pi-extensions/no-detach/index.ts",
     ):
         target = project / relative
@@ -88,14 +88,12 @@ def setup(tmp_path, monkeypatch):
     }
     runners = []
 
-    def make(budget=20, seconds=30, cpus=1, max_workers=1, gpu=None):
+    def make(budget=20, seconds=30, cpus=1, max_workers=1):
         runtime_env = Path(sys.prefix)
-        jobs = GPUJobs(tmp_path, gpu, runtime_env) if gpu else None
         runner = PiAgents(
             tmp_path / f"roles-{len(runners)}",
-            config={**config, "max_workers": max_workers, **({"gpu": gpu} if gpu else {})},
+            config={**config, "max_workers": max_workers},
             runtime_env=runtime_env,
-            gpu=jobs,
             node_modules=modules,
             cpus=cpus,
             deadline=time.monotonic() + seconds,
@@ -125,15 +123,10 @@ def request(role="worker", *, workspace, **extra):
         "finish_reviewer": {"verdict": "revise", "feedback": "fix this", "goal_met": False},
     }[role]
     sandbox = f"/work/{workspace.name}"
-    filename = "worker-response.json" if role == "worker" else "response.json"
     return {
         "workspace": sandbox,
         "output_directory": f"{sandbox}/output",
-        "response_path": "/pi/review.json"
-        if role == "experiment_reviewer"
-        else f"{sandbox}/{filename}",
         "response": response,
-        "response_required": RESPONSE_FIELDS[role],
         "attempts": 1,
         "parallel_delay": 0,
         **({"current_candidate": f"{sandbox}/output"} if role == "experiment_reviewer" else {}),
@@ -141,7 +134,9 @@ def request(role="worker", *, workspace, **extra):
     }
 
 
-def act(runner, workspace, role="worker", on_question=None, **extra):
+def act(runner, workspace, role="worker", on_question=None, tools=None, resource_note="", **extra):
+    if on_question is not None:
+        tools = {"ask_planner": lambda _, args: {"answer": on_question(args["question"])}}
     return run_role(
         runner,
         role,
@@ -153,8 +148,20 @@ def act(runner, workspace, role="worker", on_question=None, **extra):
         materials={},
         workspace=workspace,
         deadline=time.monotonic() + 15,
-        on_question=on_question,
+        tools=tools, resource_note=resource_note,
     )
+
+
+def prompt_rows(directory):
+    return [
+        json.loads(line) for line in (directory / "fake.prompts.jsonl").read_text().splitlines()
+    ]
+
+
+def tool_replies(directory):
+    return [
+        json.loads(line) for line in (directory / "fake.responses.jsonl").read_text().splitlines()
+    ]
 
 
 def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
@@ -177,10 +184,10 @@ def test_role_launch_uses_packaged_resources(setup, tmp_path, monkeypatch):
     )
     paths = json.loads((host / "paths.json").read_text())["paths"]
     mounts = {p["target"]: p["source"] for p in paths}
-    assert mounts["/opt/harness/harness-accounting"] == str(
-        package / "pi-extensions/harness-accounting"
+    assert mounts["/opt/harness/harness-bridge"] == str(
+        package / "pi-extensions/harness-bridge"
     )
-    assert (package / "pi-extensions/harness-accounting/accounting.ts").is_file()
+    assert (package / "pi-extensions/harness-bridge/accounting.ts").is_file()
     assert not any("research-tools" in target for target in mounts)
     assert mounts["/opt/relay/ext/no-detach"] == str(package / "pi-extensions/no-detach")
 
@@ -221,8 +228,9 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
         os.sched_setaffinity(0, pool)
         backend = Backend({})
         monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _: backend)
-        runner = make(
-            gpu={
+        runner = make()
+        gpu = GPUJobs(
+            runner.root.parent, {
                 "backend": "local",
                 "max_gpus_per_job": 2,
                 "max_minutes_per_job": 2,
@@ -230,13 +238,16 @@ def test_worker_gpu_tools_wait_read_and_cancel_on_submission(setup, monkeypatch)
                 "max_jobs_per_experiment": 2,
                 "max_gpu_hours": 1,
                 "local": {"cpus_per_gpu": 2, "memory_per_gpu": "1G"},
-            }
+            }, Path(sys.prefix),
         )
         workspace = runner.root.parent / "work/worker_reviewer1"
-        assert "run_gpu" in runner._config("worker")["default_tools"]
-        assert "run_gpu" not in runner._config("experiment_reviewer")["default_tools"]
         os.sched_setaffinity(0, pool[:1])
-        assert act(runner, workspace, number=1, fake="gpu")["gpu_output"] == "42\n"
+        try:
+            assert act(runner, workspace, number=1, fake="gpu", tools=gpu.tools(1),
+                       resource_note=gpu.resource_message())["gpu_output"] == "42\n"
+            gpu.cancel_experiment(1, "worker submitted result")
+        finally:
+            gpu.close()
     finally:
         os.sched_setaffinity(0, original_affinity)
     prompt = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[0])["message"]
@@ -272,9 +283,7 @@ def test_prompt_response_and_readonly_mounts(setup, tmp_path):
     assert result["summary"] == "done"
     prompts = (tmp_path / "shared/work/fake.prompts.jsonl").read_text().splitlines()
     message = json.loads(prompts[0])["message"]
-    assert "without executing candidate code" in message
-    assert "do not read /materials/host/request.jsonl" in message
-    assert "checks/" in message and "outside output/" in message
+    assert "Request update:" in message and "worker-response.json" not in message
     assert result["system_prompt"] == "Shared harness instructions\n\nYou are worker"
     assert result["readonly"] and result["host_hidden"] and result["output_exists"]
     assert result["data"] == "public train" and result["candidate"] == "candidate output"
@@ -285,7 +294,6 @@ def test_prompt_response_and_readonly_mounts(setup, tmp_path):
     snapshot = json.loads(saved.read_text())
     assert snapshot["resources"]["cpus"] == 1
     assert len(snapshot["resources"]["cpu_ids"]) == 1
-    assert snapshot["resources"]["gpus"] == 0
     assert snapshot["resources"]["memory_scope"] == "shared_job"
     paths = snapshot["paths"]
     by_target = {p["target"]: p for p in paths}
@@ -295,7 +303,8 @@ def test_prompt_response_and_readonly_mounts(setup, tmp_path):
     assert by_target["/work/work"]["mode"] == "rw"
     assert result["cwd"] == result["workspace"] == "/work/work"
     assert result["output_directory"] == "/work/work/output"
-    assert result["response_path"] == "/work/work/worker-response.json"
+    assert "response_path" not in result
+    assert json.loads((tmp_path / "shared/work/worker-response.json").read_text()) == result
     assert by_target["/inputs/data/train"]["source"] == str(train)
     assert by_target["/inputs/data/train"]["mode"] == "ro"
     assert by_target["/pi/auth.json"]["mode"] == "ro"
@@ -306,14 +315,14 @@ def test_prompt_response_and_readonly_mounts(setup, tmp_path):
     assert {p for p in by_target if p.startswith("/materials/host/")} == {
         "/materials/host/request.jsonl"
     }
-    assert by_target["/opt/harness/harness-accounting"]["mode"] == "ro"
+    assert by_target["/opt/harness/harness-bridge"]["mode"] == "ro"
     assert by_target["/opt/harness/boot.py"]["mode"] == "ro"
     assert "/evidence" not in by_target
     assert not (saved.parent.parent / "evidence").exists()
     assert str(secret) not in json.dumps(paths)
 
 
-@pytest.mark.parametrize("fake", [None, "missing_once"])
+@pytest.mark.parametrize("fake", [None, "bad_once"])
 def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup, tmp_path, fake):
     from test_harness_resume import source_run
 
@@ -343,24 +352,12 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
     assert result["session_directory"] == "/pi/shared-sessions"
     assert result["session_file"] == "/pi/shared-sessions/worker.jsonl"
     assert "session_id" not in result
-    assert result["session_prompts"] == (3 if fake else 2)
-    prompts = [
-        json.loads(line) for line in (workspace / "fake.prompts.jsonl").read_text().splitlines()
-    ]
-    assert prompts[0]["message"].startswith(
-        "The job was interrupted, and all background commands running at the time "
-        "were terminated; their results will not arrive. Check the existing files "
-        "in your working directory for completeness, then continue the current assignment.\n\n"
-    )
-    assert "You are the worker" not in prompts[0]["message"]
-    assert "Implement request.instruction" in prompts[0]["message"]
-    assert "Apply field updates from /materials/host/request.jsonl" in prompts[0]["message"]
-    assert "worker-response.json" in prompts[0]["message"]
+    assert result["session_prompts"] == 2
+    prompts = prompt_rows(workspace)
+    assert len(prompts) == 1 and prompts[0]["message"].startswith("The run was interrupted")
+    assert prompts[0]["delta"]["task"] == {"outputs": ["answer.txt"]}
     if fake:
-        assert len(prompts) == 2
-        assert prompts[1]["message"].startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    else:
-        assert len(prompts) == 1
+        assert "Response must be a JSON object" in tool_replies(workspace)[0]["error"]
     assert (workspace / "checks.txt").read_text() == "previous check"
     assert (workspace / "output/answer.txt").read_text() == "42"
     saved = next(runner.root.glob("*-worker/host/request.jsonl"))
@@ -388,12 +385,12 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
         (
             "experiment_reviewer",
             {"number": 1, "incremental": True, "prior_findings": {"feedback": "check repair"}},
-            "RESULT REVIEW ONLY",
+            "implementation",
         ),
         (
             "finish_reviewer",
             {"selection": {"number": 1, "candidate": "/work/shared/output"}},
-            "The selected candidate's delivery is ready for final review.",
+            "Review the selected candidate's delivery.",
         ),
         (
             "planner",
@@ -402,9 +399,8 @@ def test_worker_opens_copied_session_and_gets_continuation_and_assignment(setup,
                 "experiment": 1,
                 "question": "Which input?",
                 "response": {"answer": "Use the public input."},
-                "response_required": ["answer"],
             },
-            "Experiment 1's worker has asked one question.",
+            "Answer only this worker's question",
         ),
     ],
 )
@@ -414,7 +410,7 @@ def test_copied_role_context_continues_with_current_notification(
     make, _ = setup
     first = make()
     workspace = tmp_path / "shared" / role
-    with pytest.raises(AgentError, match="after one correction"):
+    with pytest.raises(AgentError, match="No accepted response"):
         act(first, workspace, role, fake="missing", **extra)
     first.close()
     source_request = next(first.root.glob("*/host/request.jsonl"))
@@ -427,7 +423,7 @@ def test_copied_role_context_continues_with_current_notification(
     ) / "fake.prompts.jsonl"
     previous_prompts = prompt_log.read_text().splitlines()
     result = act(runner, workspace, role, fake=None, **extra)
-    assert result["session_prompts"] == 3
+    assert result["session_prompts"] == 2
     if role == "experiment_reviewer":
         prompt_log = target.parents[1] / "pi-home/fake.prompts.jsonl"
         prompts = [json.loads(line) for line in prompt_log.read_text().splitlines()]
@@ -438,24 +434,9 @@ def test_copied_role_context_continues_with_current_notification(
         ]
     assert len(prompts) == 1
     message = prompts[0]["message"]
-    assert message.startswith("The job was interrupted, and all background commands")
-    assert "then continue the current assignment.\n\n" + notice in message
-    assert f"You are the {role}" not in message
-    assert "session" not in message and "restart" not in message
-    assert request_records(target)[-1]["response_path"] == (
-        "/pi/review.json" if role == "experiment_reviewer" else f"/work/{role}/response.json"
-    )
-    if role == "experiment_reviewer":
-        assert "incremental review" in message
-        assert request_records(target)[-1]["prior_findings"] == extra["prior_findings"]
-    if role == "planner":
-        # Answer-mode corrections retain their original scope restriction.
-        correction = json.loads(previous_prompts[-1])["message"]
-        assert "Do not start a new experiment" in correction
-        assert "You may submit experiments" not in correction
-    act(runner, workspace, role, fake=None, **extra)
-    ordinary = json.loads(prompt_log.read_text().splitlines()[-1])["message"]
-    assert "The job was interrupted" not in ordinary
+    assert message.startswith("The run was interrupted") and notice in message
+    assert "response_path" not in request_records(target)[-1]
+
 
 
 @pytest.mark.parametrize("final_repair", [False, True], ids=["result", "final"])
@@ -490,25 +471,15 @@ def test_worker_repair_reopens_original_session_or_starts_fresh(
     )
     assert result["session_file"] == first["session_file"] == "/pi/shared-sessions/worker.jsonl"
     assert result["session_prompts"] == (2 if keep_session else 1)
-    message = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[-1])["message"]
+    turn = prompt_rows(workspace)[-1]
+    assert "without changing the hypothesis" in turn["message"]
+    assert turn["delta"]["repair"] == feedback
+    assert turn["delta"]["evaluation_path"] == evaluation_path
     if keep_session:
         assert session.read_text().startswith(original)
-        assert message == (
-            "Address the review findings in /work/worker_reviewer1/review.json: "
-            "Fix the off-by-one implementation; preserve the design.\n"
-            "The evaluation is at /work/worker_reviewer1/evaluation.json; "
-            "read request.evaluation from "
-            "/materials/host/request.jsonl for the previous result. "
-            "Fix the implementation in the same /work/worker_reviewer1/output "
-            "without changing the hypothesis. "
-            "When finished, write /work/worker_reviewer1/worker-response.json in the original "
-            'response format: {"summary":"changed files, checks actually performed, '
-            'unresolved assumptions"}.'
-        )
-        assert all(word not in message for word in ["session", "process", "retry", "interrupted"])
+        assert "instruction" not in turn["delta"] and "task" not in turn["delta"]
     else:
-        assert message.startswith("You are the worker.")
-        assert "interrupted" not in message
+        assert "instruction" in turn["delta"] or "output_directory" in turn["delta"]
     assert len(released) == 2 and not runner._sessions
     folders = list(runner.root.glob("*-worker"))
     assert [folder.name for folder in folders] == ["worker_reviewer1-worker"]
@@ -593,18 +564,15 @@ def test_pi_native_retry_settings(setup, tmp_path):
     }
 
 
-def test_final_provider_error_keeps_one_format_correction(setup, tmp_path):
+def test_final_provider_error_is_reported_without_a_reprompt(setup, tmp_path):
     make, _ = setup
     runner = make()
     work = tmp_path / "shared/work"
     error = "Codex error: Our servers are currently overloaded. Please try again later."
-    with pytest.raises(AgentError, match="after one correction") as caught:
+    with pytest.raises(AgentError, match="No accepted response") as caught:
         act(runner, work, provider_error=error)
     assert str(caught.value).endswith(f"last provider error: {error}")
-    prompts = [json.loads(line) for line in (work / "fake.prompts.jsonl").read_text().splitlines()]
-    assert len(prompts) == 2 and runner.model_calls == 2
-    assert prompts[1]["message"].startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert not runner._sessions
+    assert len(prompt_rows(work)) == 1 and runner.model_calls == 1
 
 
 @pytest.fixture
@@ -702,7 +670,7 @@ def test_auth_failure_reloads_host_file_and_relaunches_same_native_session(
     assert not json.loads(next(runner.root.glob("*/pi-home/auth.json")).read_text())
 
 
-@pytest.mark.parametrize("bad_at,auth_at", [(2, 1), (1, 2)])
+@pytest.mark.parametrize("bad_at,auth_at", [(2, 1)])
 def test_auth_failure_does_not_spend_format_correction(codex_setup, tmp_path, bad_at, auth_at):
     runner, _, replace = codex_setup
     work = tmp_path / "shared/work"
@@ -712,7 +680,7 @@ def test_auth_failure_does_not_spend_format_correction(codex_setup, tmp_path, ba
     finally:
         thread.join(timeout=11)
     assert updated.is_set() and result["summary"] == "done"
-    assert result["session_prompts"] == 3 and runner.model_calls == 3
+    assert result["session_prompts"] == 2 and runner.model_calls == 3
     events = _auth_events(runner)
     assert sum(event["type"] == "format_correction" for event in events) == 1
     assert sum(event["type"] == "provider_auth_refresh" for event in events) == 1
@@ -784,7 +752,7 @@ def test_quota_recovery(
         assert review["account_id"] == "synthetic-alternate-account"
 
 
-@pytest.mark.parametrize("bad_at,quota_at", [(1, 2), (2, 1)])
+@pytest.mark.parametrize("bad_at,quota_at", [(2, 1)])
 def test_quota_does_not_spend_format_correction(codex_setup, tmp_path, bad_at, quota_at):
     runner, _, _ = codex_setup
     primary = Path(runner.config["roles"]["worker"]["auth_file"])
@@ -800,7 +768,7 @@ def test_quota_does_not_spend_format_correction(codex_setup, tmp_path, bad_at, q
         quota_failure_at=quota_at,
         bad_at=bad_at,
     )
-    assert result["session_prompts"] == 3
+    assert result["session_prompts"] == 2
     events = _auth_events(runner)
     assert sum(e["type"] == "format_correction" for e in events) == 1
     assert sum(e["type"] == "provider_quota" and e["action"] == "switch" for e in events) == 1
@@ -945,9 +913,7 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     prompts = runner.root / "review-reviewer/pi-home/fake.prompts.jsonl"
     message = json.loads(prompts.read_text().splitlines()[0])["message"]
     assert result["verdict"] == "approve"
-    assert message.startswith("RESULT REVIEW ONLY")
-    assert "Inspect request.current_candidate" in message
-    assert 'Required response fields: ["verdict", "feedback", "implementation"]' in message
+    assert "implementation" in message and "current_candidate" in message
     saved_request = next(runner.root.glob("*-reviewer/host/request.jsonl"))
     assert (
         json.loads(saved_request.read_text())["current_candidate"]
@@ -956,7 +922,7 @@ def test_review_stage_is_explicit_in_the_model_message(setup, tmp_path):
     assert "/materials/candidate" not in message
     assert "/materials/original" not in message
     assert "/materials/best" not in message
-    assert result["response_path"] == "/pi/review.json"
+    assert not (runner.root / "review-reviewer/pi-home/review.json").exists()
     assert "DESIGN REVIEW" not in message
 
 
@@ -1018,19 +984,11 @@ def test_incomplete_planner_batch_gets_one_same_session_correction(setup, tmp_pa
     make, _ = setup
     runner = make()
     result = act(runner, tmp_path / "shared" / "planner", role="planner", fake=fake)
-    assert result["prompts"] == 2
-    assert len(result["experiments"]) == 1
+    assert result["prompts"] == 1 and len(result["experiments"]) == 1
     assert runner.model_calls == 2
-    prompts = [
-        json.loads(line)
-        for line in (tmp_path / "shared" / "planner/fake.prompts.jsonl").read_text().splitlines()
-    ]
-    assert prompts[1]["message"].startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert "current planner assignment" in prompts[1]["message"]
-    assert "Do not start a new experiment" not in prompts[1]["message"]
-    assert "You may submit experiments" in prompts[1]["message"]
-    assert "You are the planner" not in prompts[1]["message"]
-    assert json.loads(prompts[1]["response_before"])["stop"] is False
+    rejected, accepted = tool_replies(tmp_path / "shared/planner")
+    assert rejected["error"] and not rejected["saved"]
+    assert accepted["result"] == {"accepted": True}
 
 
 @pytest.mark.parametrize("invalid_selection", [None, True, "1", 1.5])
@@ -1047,14 +1005,11 @@ def test_planner_stop_requires_an_integer_selection(setup, tmp_path, invalid_sel
         response={"stop": True, "experiments": [], "selection": 1},
     )
     assert result["stop"] is True and type(result["selection"]) is int
-    assert result["selection"] == 1 and result["prompts"] == 2
+    assert result["selection"] == 1 and result["prompts"] == 1
     assert runner.model_calls == 2
-    prompts = [
-        json.loads(line) for line in (workspace / "fake.prompts.jsonl").read_text().splitlines()
-    ]
-    assert prompts[1]["message"].startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert "must select an experiment" in prompts[1]["message"]
-    assert json.loads(prompts[1]["response_before"])["selection"] == invalid_selection
+    rejected = tool_replies(workspace)[0]
+    assert "must select an experiment" in rejected["error"]
+    assert rejected["response"]["selection"] == invalid_selection
 
 
 @pytest.mark.parametrize(
@@ -1075,7 +1030,7 @@ def test_invalid_response_field_gets_one_same_session_correction(
     make, _ = setup
     runner = make()
     workspace = tmp_path / "shared" / role
-    extra = (
+    extra: dict = (
         {"response": {"stop": True, "experiments": [], "selection": 0}}
         if role == "planner"
         else {}
@@ -1089,7 +1044,7 @@ def test_invalid_response_field_gets_one_same_session_correction(
         **extra,
     )
     assert result[field] != invalid
-    assert result["prompts"] == runner.model_calls == 2
+    assert result["prompts"] == 1 and runner.model_calls == 2
 
 
 def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, tmp_path):
@@ -1106,12 +1061,8 @@ def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, t
         baseline={"number": 0, "accepted": True},
         response={"stop": True, "experiments": [], "selection": 0},
     )
-    assert result["selection"] == 0 and result["prompts"] == 2
-    prompts = [
-        json.loads(line) for line in (workspace / "fake.prompts.jsonl").read_text().splitlines()
-    ]
-    assert prompts[1]["message"].startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert "Selection 1 is not an accepted experiment" in prompts[1]["message"]
+    assert result["selection"] == 0 and result["prompts"] == 1
+    assert "Selection 1 is not an accepted experiment" in tool_replies(workspace)[0]["error"]
 
 
 @pytest.mark.parametrize("initial", ["missing", None, True, -1, "0", 0.5, [], {}, 2, 3])
@@ -1129,28 +1080,22 @@ def test_parent_gets_one_same_session_format_correction(setup, tmp_path, initial
         response={"stop": False, "experiments": [{"instruction": "Extend", "parent": 1}]},
     )
     assert result["experiments"] == [{"instruction": "Extend", "parent": 1}]
-    assert result["prompts"] == runner.model_calls == 2
-    prompts = [
-        json.loads(line) for line in (workspace / "fake.prompts.jsonl").read_text().splitlines()
-    ]
-    correction = prompts[1]["message"]
-    assert correction.startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert "parent must be an integer" in correction
-    assert "You may submit experiments" in correction
-    assert "You are the planner" not in correction
-    before = json.loads(prompts[1]["response_before"])["experiments"][0]
+    assert result["prompts"] == 1 and runner.model_calls == 2
+    rejected = tool_replies(workspace)[0]
+    assert "parent must be an integer" in rejected["error"]
+    before = rejected["response"]["experiments"][0]
     assert before["instruction"] == "Extend"
     if initial == "missing":
         assert "parent" not in before
     else:
         assert before["parent"] == initial
-    assert result["session_prompts"] == 2
+    assert result["session_prompts"] == 1
 
 
 def test_invalid_parent_stops_after_one_correction(setup, tmp_path):
     make, _ = setup
     runner = make()
-    with pytest.raises(AgentError, match="after one correction"):
+    with pytest.raises(AgentError, match="No accepted response"):
         act(
             runner,
             tmp_path / "shared/planner",
@@ -1166,20 +1111,12 @@ def test_missing_structured_goal_gets_one_same_session_correction(setup, tmp_pat
     result = act(
         runner, tmp_path / "shared" / "finish", role="finish_reviewer", fake="finish_goal_once"
     )
-    assert result["prompts"] == 2 and result["goal_met"] is False
+    assert result["prompts"] == 1 and result["goal_met"] is False
     assert result["verdict"] == "approve" and result["feedback"] == "done"
     assert runner.model_calls == 2
-    prompts = [
-        json.loads(line)
-        for line in (tmp_path / "shared" / "finish/fake.prompts.jsonl").read_text().splitlines()
-    ]
-    correction = prompts[1]["message"]
-    assert correction.startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert "current finish_reviewer assignment" in correction
-    assert "missing required fields: goal_met" in correction
-    assert "Preserve existing valid conclusions" in correction
-    assert "You are the finish_reviewer" not in correction
-    assert json.loads(prompts[1]["response_before"]) == {"verdict": "approve", "feedback": "done"}
+    rejected = tool_replies(tmp_path / "shared/finish")[0]
+    assert "missing required fields: goal_met" in rejected["error"]
+    assert rejected["response"] == {"verdict": "approve", "feedback": "done"}
 
 
 @pytest.mark.parametrize("initial", ["missing", "unknown", None, [], {}, 1])
@@ -1195,16 +1132,9 @@ def test_implementation_gets_one_same_session_format_correction(setup, tmp_path,
         initial_implementation=initial,
     )
     assert result["implementation"] == "as_planned"
-    assert result["prompts"] == runner.model_calls == 2
-    prompt_log = runner.root / "review-reviewer/pi-home/fake.prompts.jsonl"
-    prompts = [json.loads(line) for line in prompt_log.read_text().splitlines()]
-    correction = prompts[1]["message"]
-    assert correction.startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert "current experiment_reviewer assignment" in correction
-    assert "Preserve existing valid conclusions" in correction
-    assert "Do not start a new experiment or repeat the full review" in correction
-    assert "You are the experiment_reviewer" not in correction
-    before = json.loads(prompts[1]["response_before"])
+    assert result["prompts"] == 1 and runner.model_calls == 2
+    rejected = tool_replies(runner.root / "review-reviewer/pi-home")[0]
+    correction, before = rejected["error"], rejected["response"]
     assert before["verdict"] == "approve" and before["feedback"] == "fine"
     if initial == "missing":
         assert "missing required fields: implementation" in correction
@@ -1224,7 +1154,7 @@ def test_implementation_gets_one_same_session_format_correction(setup, tmp_path,
 def test_invalid_implementation_stops_after_one_correction(setup, tmp_path):
     make, _ = setup
     runner = make()
-    with pytest.raises(AgentError, match="after one correction"):
+    with pytest.raises(AgentError, match="No accepted response"):
         act(
             runner,
             tmp_path / "shared/review",
@@ -1239,39 +1169,23 @@ def test_missing_worker_output_is_corrected_before_closing_the_session(setup, tm
     runner = make()
     workspace = tmp_path / "shared" / "worker"
     result = act(runner, workspace, fake="worker_output_once", task={"outputs": ["predict.py"]})
-    assert result["prompts"] == 2 and runner.model_calls == 2
+    assert result["prompts"] == 1 and runner.model_calls == 2
     assert (workspace / "output/predict.py").is_file()
-    prompts = [
-        json.loads(line) for line in (workspace / "fake.prompts.jsonl").read_text().splitlines()
-    ]
-    assert "You are the worker" in prompts[0]["message"]
-    assert prompts[1]["message"].startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert "current worker assignment" in prompts[1]["message"]
-    assert "You are the worker" not in prompts[1]["message"]
-    assert "Missing output file: predict.py" in prompts[1]["message"]
-    assert json.loads(prompts[1]["response_before"])["summary"] == "done"
+    rejected = tool_replies(workspace)[0]
+    assert "Missing output file: predict.py" in rejected["error"] and not rejected["saved"]
+    assert rejected["response"]["summary"] == "done"
 
 
-@pytest.mark.parametrize("fake", ["missing_once", "bad_once"])
-def test_one_same_session_correction(setup, tmp_path, fake):
+def test_rejected_response_is_fixed_without_a_new_host_prompt(setup, tmp_path):
     make, released = setup
     runner = make()
-    result = act(runner, tmp_path / "shared" / "work", fake=fake)
-    assert result["prompts"] == 2
-    assert runner.model_calls == 2 and len(released) == 1
-    prompts = [
-        json.loads(line)
-        for line in (tmp_path / "shared" / "work/fake.prompts.jsonl").read_text().splitlines()
-    ]
-    assert prompts[1]["message"].startswith("FORMAT/OUTPUT CORRECTION ONLY")
-    assert "You are the worker" not in prompts[1]["message"]
-    assert "/work/work/worker-response.json" in prompts[1]["message"]
-    assert "/work/response.json" not in prompts[1]["message"]
-    assert "summary" in prompts[1]["message"]
-    assert prompts[1]["response_before"] == ("[]" if fake == "bad_once" else None)
-    assert ("nonempty JSON object" if fake == "bad_once" else "regular JSON file") in prompts[1][
-        "message"
-    ]
+    workspace = tmp_path / "shared/work"
+    result = act(runner, workspace, fake="bad_once")
+    assert result["prompts"] == 1 and runner.model_calls == 2 and len(released) == 1
+    rejected, accepted = tool_replies(workspace)
+    assert rejected["response"] == [] and not rejected["saved"]
+    assert "Response must be a JSON object" in rejected["error"]
+    assert accepted["result"] == {"accepted": True} and accepted["saved"]
 
 
 @pytest.mark.parametrize("fake", ["missing", "bad"])
@@ -1281,12 +1195,11 @@ def test_stale_response_is_never_accepted_and_correction_is_bounded(setup, tmp_p
     work = tmp_path / "shared" / "work"
     act(runner, work, response={"summary": "stale"})
     assert json.loads((work / "worker-response.json").read_text())["summary"] == "stale"
-    with pytest.raises(AgentError, match="after one correction"):
+    with pytest.raises(AgentError, match="No accepted response"):
         act(runner, work, fake=fake)
-    assert runner.model_calls == 3
-    prompts = [json.loads(line) for line in (work / "fake.prompts.jsonl").read_text().splitlines()]
-    assert prompts[1]["response_before"] is None  # Clear the previous assignment at act entry.
-    assert prompts[2]["message"].startswith("FORMAT/OUTPUT CORRECTION ONLY")
+    assert runner.model_calls == (2 if fake == "missing" else 3)
+    assert len(prompt_rows(work)) == 2 and prompt_rows(work)[1]["response_before"] is None
+    assert not (work / "worker-response.json").exists()
     assert not runner._sessions
 
 
@@ -1294,7 +1207,8 @@ def test_waits_for_settled_not_agent_end(setup, tmp_path):
     make, _ = setup
     runner = make()
     result = act(runner, tmp_path / "shared" / "work", settle_delay=50)
-    assert result["settled"] and "premature" not in result
+    assert result["summary"] == "done"
+    assert (tmp_path / "shared/work/fake.settled").exists()
 
 
 def test_planner_reuses_session_and_budget_is_run_wide(setup, tmp_path):
@@ -1314,16 +1228,12 @@ def test_planner_reuses_session_and_budget_is_run_wide(setup, tmp_path):
             {"number": 2, "evaluation_path": "/materials/evaluations/002-worker.json"},
         ],
     )
-    prompts = [
-        json.loads(line)["message"]
-        for line in (work / "fake.prompts.jsonl").read_text().splitlines()
+    first_request, second_request = [row["delta"] for row in prompt_rows(work)]
+    assert first_request["remaining_candidates"] == 10
+    assert second_request["remaining_candidates"] == 8
+    assert [item["evaluation_path"] for item in second_request["completed_experiments"]] == [
+        "/materials/evaluations/001-worker.json", "/materials/evaluations/002-worker.json",
     ]
-    assert "remain" not in prompts[0]
-    assert "Experiment 1 has finished" in prompts[1] and "Experiment 2 has finished" in prompts[1]
-    assert "/materials/evaluations/001-worker.json" in prompts[1]
-    assert "/materials/evaluations/002-worker.json" in prompts[1]
-    assert "remain" not in prompts[1]
-    assert "You are the planner" not in prompts[1]
     assert first["pid"] == second["pid"] and second["prompts"] == 2
     assert runner._planner.handle is handle and not released
     assert runner.model_calls == 2
@@ -1365,7 +1275,6 @@ def test_planner_jsonl_keeps_questions_and_only_new_scientific_content(setup, tm
         question_path="/work/worker_reviewer1/question.md",
         reply_path="/work/planner/worker1_reply.md",
         response={"answer": "Use public data"},
-        response_required=["answer"],
     )
     assert answer["answer"] == "Use public data"
     # An identical question is still a new collaboration request, with its own assignment.
@@ -1378,7 +1287,6 @@ def test_planner_jsonl_keeps_questions_and_only_new_scientific_content(setup, tm
         instruction="Compute sum",
         question="Which input?",
         response={"answer": "Use public data"},
-        response_required=["answer"],
     )
     act(
         runner,
@@ -1389,6 +1297,8 @@ def test_planner_jsonl_keeps_questions_and_only_new_scientific_content(setup, tm
         history=history,
         remaining_candidates=2,
         experiment_limit=3,
+        running_experiments=[{"number": 2, "instruction": "Already assigned running work"}],
+        queued_experiments=[{"number": 3, "instruction": "Already assigned queued work"}],
         completed_experiments=[
             {
                 "number": 1,
@@ -1409,7 +1319,13 @@ def test_planner_jsonl_keeps_questions_and_only_new_scientific_content(setup, tm
     assert rows[-1]["completed_experiments"][0]["score"] == 42
     assert rows[-1]["completed_experiments"][0]["implementation"] == "deviated"
     prompts = (workspace / "fake.prompts.jsonl").read_text().splitlines()
-    assert "Implementation: deviated." in json.loads(prompts[-1])["message"]
+    for line in prompts[1:3]:
+        assert json.loads(line)["delta"] == {"experiment": 1, "question": "Which input?"}
+    inline = json.loads(prompts[-1])["delta"]
+    assert inline["completed_experiments"] == rows[-1]["completed_experiments"]
+    assert inline["running_experiments"] == [2] and inline["queued_experiments"] == [3]
+    running = rows[-1]["running_experiments"][0]
+    assert running["instruction"] == "Already assigned running work"
     assert rows[0]["experiment_limit"] == 3 and rows[0]["remaining_candidates"] == 3
     assert rows[-1]["remaining_candidates"] == 2 and "experiment_limit" not in rows[-1]
     assert "task" not in rows[-1] and "baseline" not in rows[-1]
@@ -1607,9 +1523,8 @@ def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
     assert first["shared_writes"]["$HOME/home-probe"] is True
     assert first["verdict"] == "revise"
     assert (workspace / "output/candidate.txt").read_text() == "worker output"
-    assert first["response_path"] == "/pi/review.json"
-    assert not (workspace / "review.json").exists()  # Only the engine publishes the review.
-    write_json(workspace / "review.json", first)
+    assert "response_path" not in first
+    assert json.loads((workspace / "review.json").read_text()) == first
     if resume_run:
         runner.close()
         for suffix, path in (("worker", worker_session), ("reviewer", reviewer_session)):
@@ -1668,8 +1583,8 @@ def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
     )
     reviewer = runner.root / f"{workspace.name}-reviewer"
     scratch = reviewer / "pi-home"
-    assert json.loads((scratch / "review.json").read_text()) == second
-    assert json.loads((workspace / "review.json").read_text()) == first
+    assert not (scratch / "review.json").exists()
+    assert json.loads((workspace / "review.json").read_text()) == second
     assert len({handle.process.pid for handle in handles}) == 4
     assert len(released) == 4 and not runner._sessions
     assert all(
@@ -1679,13 +1594,11 @@ def test_worker_and_reviewer_share_pair_but_keep_pi_and_sessions_private(
     assert (sessions / Path(reviewer_session).name).is_file()
     assert (reviewer / "pi-home/sessions").resolve() == sessions.resolve()
     assert not list(workspace.rglob("*.fake.json"))
-    prompts = [
-        json.loads(line)["message"]
-        for line in (scratch / "fake.prompts.jsonl").read_text().splitlines()
-    ]
-    assert "incremental review" in prompts[-1]
-    assert "/materials/original" not in prompts[-1]
-    assert "/materials/candidate" not in prompts[-1]
+    update = prompt_rows(scratch)[-1]
+    assert update["delta"]["incremental"]
+    assert update["delta"]["prior_findings"]["feedback"] == "Repair the output"
+    assert "/materials/original" not in update["message"]
+    assert "/materials/candidate" not in update["message"]
 
 
 def test_planner_restores_private_session_after_worker_batch(setup, tmp_path):
@@ -1737,7 +1650,7 @@ def test_missing_accounting_command_fails_before_any_model_prompt(setup, tmp_pat
     cli.write_text(
         cli.read_text().replace(
             "reply({commands:[{name:'__harness_ready',source:'extension',\n"
-            "      sourceInfo:{path:'/opt/harness/harness-accounting/index.ts'}}]});",
+            "      sourceInfo:{path:'/opt/harness/harness-bridge/index.ts'}}]});",
             "reply({commands:[]});",
         )
     )
@@ -1812,7 +1725,7 @@ def test_real_pi_rpc_initializes_private_controls_without_model(setup, tmp_path,
     runner.node_modules = PROJECT / "node_modules"
     if rolling:
         # Use native Pi and the production extension, with a local synthetic provider stream.
-        extension = tmp_path / "project/pi-extensions/harness-accounting/index.ts"
+        extension = tmp_path / "project/pi-extensions/harness-bridge/index.ts"
         extension.write_text(
             'import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";\n'
             + extension.read_text().replace(
@@ -2322,7 +2235,7 @@ def test_concurrent_assumptions_hold_reservations_through_review_and_repair(
         assert set(resources["cpu_ids"]) == cpus
         assert resources["cpus"] == len(cpus)
         opening = json.loads((workspace / "fake.prompts.jsonl").read_text().splitlines()[0])
-        assert opening["message"].endswith(
+        assert opening["message"].split("\n\nRequest update:\n")[0].endswith(
             f"CPUs assigned to this experiment: {resources['cpus']}. "
             "Memory limit: 32.0 GB, shared by all roles and evaluations in this run. "
             "Configured parallel workers: 2."
@@ -2361,7 +2274,6 @@ def test_worker_question_borrows_its_assumption_for_the_planner(setup, tmp_path)
                 experiment=1,
                 question=question,
                 response={"answer": answer},
-                response_required=["answer"],
             )
             assert runner._local.reservation is reservation and reservation.active
             return result["answer"]

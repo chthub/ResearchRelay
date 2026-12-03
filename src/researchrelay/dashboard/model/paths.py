@@ -72,9 +72,12 @@ def role_paths(run, row: dict, config: dict) -> dict:
             add("/materials/host/" + name, base / "host" / name)
     else:
         add("/evidence", base / "evidence")
+    bridge = (
+        "harness-bridge" if "tools" in read_json(base / "host/role.json") else "harness-accounting"
+    )
     fixed = {
         "/materials/host/role.json": base / "host/role.json",
-        "/materials/host/harness-accounting": "pi-extensions/harness-accounting",
+        f"/materials/host/{bridge}": f"pi-extensions/{bridge}",
         "/materials/host/netfwd.py": "src/researchrelay/netfwd.py",
         "/materials/host/boot.py": "src/researchrelay/harness/pi_boot.py",
         "/opt/relay/ext/no-detach": "pi-extensions/no-detach",

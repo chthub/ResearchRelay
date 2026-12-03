@@ -13,41 +13,31 @@ const modules = resolve(root, 'node_modules');
 const jiti = createJiti(import.meta.url, {moduleCache:false, alias:{
   '@earendil-works/pi-ai': modules + '/@earendil-works/pi-ai/dist/index.js',
 }});
-const {installQuestions} = await jiti.import(root + '/pi-extensions/harness-accounting/questions.ts');
-
-function worker(role = 'worker') {
-  const tools = new Map(), commands = new Map(), hooks = new Map(), entries = [];
-  installQuestions({
-    registerTool(tool) { tools.set(tool.name, tool); },
-    registerCommand(name, command) { commands.set(name, command); },
-    on(name, handler) { hooks.set(name, handler); },
-    appendEntry(customType, data) { entries.push({customType, data}); },
-  }, {instance_id:'worker_7',role});
-  return {tools, commands, hooks, entries};
-}
-const planner = worker('planner');
-assert.equal(planner.tools.size + planner.commands.size + planner.hooks.size, 0);
-const {tools, commands, hooks, entries} = worker();
-const tool = tools.get('ask_planner');
-assert.equal(tool.exposure, 'direct');
-assert.deepEqual(Object.keys(tool.parameters.properties), ['question']);
-const answer = value => commands.get('__harness_answer').handler(JSON.stringify(value));
-const first = tool.execute('call-a', {question:'Which public input?'});
-assert.deepEqual(entries[0], {customType:'harness_question',data:{
-  instance_id:'worker_7',call_id:'call-a',question:'Which public input?',
+const {hostChannel} = await jiti.import(root + '/pi-extensions/harness-bridge/host.ts');
+const commands = new Map(), hooks = new Map(), entries = [];
+const call = hostChannel({
+  registerCommand(name, command) { commands.set(name, command); },
+  on(name, handler) { hooks.set(name, handler); },
+  appendEntry(customType, data) { entries.push({customType, data}); },
+}, 'worker_7');
+const reply = value => commands.get('__harness_tool_reply').handler(JSON.stringify(value));
+const first = call('ask_planner', 'call-a', {question:'Which public input?'});
+const second = call('run_gpu', 'call-b', {script:'check.py'});
+assert.deepEqual(entries[0], {customType:'harness_tool_request',data:{
+  instance_id:'worker_7',call_id:'call-a',name:'ask_planner',args:{question:'Which public input?'},
 }});
-await assert.rejects(tool.execute('call-b', {question:'Duplicate?'}), /pending question/);
-await assert.rejects(answer({call_id:'wrong-call',answer:'Do not deliver this.'}), /matches call_id/);
+await reply({call_id:'call-b',result:{job_id:'job-b'}});
+assert.deepEqual(await second, {job_id:'job-b'});
 const text = 'For experiment A / worker_7:\nUse the public input.\u2028Keep the assigned design.';
-await answer({call_id:'call-a',answer:text});
-assert.deepEqual((await first).content, [{type:'text',text}]);
+await reply({call_id:'call-a',result:{answer:text}});
+assert.deepEqual(await first, {answer:text});
 
 const controller = new AbortController();
-const cancelled = tool.execute('cancel-call', {question:'Cancel me'}, controller.signal);
+const cancelled = call('respond', 'cancel-call', {}, controller.signal);
 const cancellation = assert.rejects(cancelled, /cancelled/);
 controller.abort();
 await cancellation;
-const shutdown = tool.execute('shutdown-call', {question:'Shutdown'});
+const shutdown = call('respond', 'shutdown-call', {});
 const stopped = assert.rejects(shutdown, /session shutdown/);
 hooks.get('session_shutdown')();
 await stopped;
@@ -71,7 +61,7 @@ let gotQuestion;
 const question = new Promise(resolve => { gotQuestion = resolve; });
 client.onEvent(event => {
   events.push(event);
-  if (event.type === 'entry_appended' && event.entry.customType === 'harness_question') {
+  if (event.type === 'entry_appended' && event.entry.customType === 'harness_tool_request') {
     order.push({event:'harness_question',call_id:event.entry.data.call_id});
     gotQuestion(event.entry.data);
   }
@@ -84,7 +74,7 @@ try {
     (async () => {
       await client.start();
       const available = await client.getCommands();
-      assert(available.some(command => command.name === '__harness_answer'));
+      assert(available.some(command => command.name === '__harness_tool_reply'));
       const call_id = 'native-tool-call-42';
       let returned = false;
       const pending = client.prompt('/__probe_ask ' + JSON.stringify({
@@ -92,19 +82,20 @@ try {
       })).then(result => { returned = true; return result; });
       pending.catch(() => {}); // Preserve the original assertion error if cleanup stops the child.
       assert.deepEqual(await question, {
-        instance_id:'native_worker_1',call_id,question:'Which input belongs to experiment A?',
+        instance_id:'native_worker_1',call_id,name:'ask_planner',args:{question:'Which input belongs to experiment A?' },
       });
       assert.equal(returned, false);
       assert(!events.some(event => event.entry?.customType === 'harness_probe_result'));
       order.push({event:'answer_sent',call_id});
-      assert.equal((await client.prompt('/__harness_answer ' + JSON.stringify({
-        call_id,answer:text,
+      assert.equal((await client.prompt('/__harness_tool_reply ' + JSON.stringify({
+        call_id,result:{answer:text},
       }))), 'handled');
       assert.equal(await pending, 'handled');
       const {entries: nativeEntries} = await client.getEntries();
       const ready = nativeEntries.find(entry => entry.customType === 'harness_probe_ready').data;
       assert.equal(ready.max_calls, 0);
-      assert(ready.active_tools.includes('ask_planner'));
+      for (const name of ['ask_planner', 'respond', 'run_gpu', 'gpu_status', 'gpu_cancel'])
+        assert(ready.active_tools.includes(name), name);
       const returnedTool = events.find(event => event.entry?.customType === 'harness_probe_result');
       assert.deepEqual(returnedTool.entry.data, {
         call_id,result:{content:[{type:'text',text}]},
@@ -118,7 +109,7 @@ try {
       ]);
       console.log(JSON.stringify({
         native_rpc:true,call_id,order,answer_returned_to_original_tool:true,
-        provider_budget:0,real_models:0,direct_checks:['worker-only','duplicate','call-id','abort','shutdown'],
+        provider_budget:0,real_models:0,direct_checks:['call-id','abort','shutdown'],
       }));
     })(),
     new Promise((_, reject) => {

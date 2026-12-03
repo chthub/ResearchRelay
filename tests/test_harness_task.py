@@ -40,10 +40,8 @@ def test_experiments_keep_instruction_and_parent(legacy):
     ) == [{"instruction": "Sum", "parent": 0}]
 
 
-def test_planner_prompt_includes_valid_rolling_wait():
-    planner = PROJECT / "config/harness-roles/planner.md"
+def test_empty_planning_response_is_only_allowed_while_work_is_pending():
     response = '{"stop":false,"experiments":[]}'
-    assert response in planner.read_text()
     assert parse_experiments(json.loads(response), remaining=0, allow_empty=True) == []
     with pytest.raises(RelayError, match="nonempty"):
         parse_experiments(json.loads(response), remaining=0)

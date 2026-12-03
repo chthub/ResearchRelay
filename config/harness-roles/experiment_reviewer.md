@@ -30,8 +30,3 @@ Explain deviations and missing work for the planner. The host accepts an experim
 when its evaluation is valid and your verdict is approve. Use revise for specific
 defects the worker can fix within the assignment. An acceptable deviation may still
 be approved with an explanation.
-
-Write {"verdict":"approve","feedback":"brief reasons","implementation":"as_planned"} or
-{"verdict":"revise","feedback":"specific defects, fixes and acceptance conditions","implementation":"incomplete"}
-at request.response_path. The host makes the validated feedback available to the worker
-for implementation repair.

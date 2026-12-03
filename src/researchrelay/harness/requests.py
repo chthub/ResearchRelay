@@ -8,13 +8,6 @@ from pathlib import Path
 from .contracts import decode
 
 
-def response_path(role: str, workspace: str) -> str:
-    if role == "experiment_reviewer":
-        return "/pi/review.json"
-    filename = "worker-response.json" if role == "worker" else "response.json"
-    return f"{workspace}/{filename}"
-
-
 def read_response(path: Path) -> dict:
     if path.is_symlink() or not path.is_file():
         raise ValueError("Response must be a regular JSON file")
@@ -72,7 +65,7 @@ def role_view(request: dict) -> dict:
     return view
 
 
-def append_request(path: Path, request: dict, *, full: bool = False) -> tuple[dict, int]:
+def append_request(path: Path, request: dict, *, full: bool = False) -> tuple[dict, int, dict]:
     records = request_records(path)
     previous = {}
     for record in records:
@@ -101,12 +94,34 @@ def append_request(path: Path, request: dict, *, full: bool = False) -> tuple[di
             "remaining_wall_seconds",
             "remaining_model_calls",
             "available_model_calls",
-            "evaluation",
-            "evaluation_path",
-            "review_path",
-            "prior_findings",
         }
     }
     with path.open("a", encoding="utf-8", errors="replace") as stream:
         stream.write(json.dumps(delta, ensure_ascii=False, allow_nan=False) + "\n")
-    return delta, len(records) + 1
+    return delta, len(records) + 1, inline_request(delta, request, {} if full else previous)
+
+
+def inline_request(delta: dict, request: dict, previous: dict) -> dict:
+    """Project the logged update onto what this turn needs to tell the role."""
+    if request.get("mode") == "answer_question":
+        return {key: request[key] for key in ("experiment", "question")}
+    inline = dict(delta)
+    if "number" in request:
+        inline["number"] = request["number"]
+    if request.get("evaluation_path") and any(
+        key in inline for key in ("evaluation", "selection", "repair", "prior_findings")
+    ):
+        inline["evaluation_path"] = request["evaluation_path"]
+    selection, earlier = inline.get("selection"), previous.get("selection")
+    if isinstance(selection, dict) and isinstance(earlier, dict) and (
+        "number" in selection and selection["number"] == earlier.get("number")
+    ):
+        inline["selection"] = {
+            key: value for key, value in selection.items()
+            if key == "number" or value != earlier.get(key)
+        }
+    # Membership conveys the status; assignments are already in the planner session.
+    for key in ("running_experiments", "queued_experiments"):
+        if key in inline:
+            inline[key] = [item["number"] for item in inline[key]]
+    return inline

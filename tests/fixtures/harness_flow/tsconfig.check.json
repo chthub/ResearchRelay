@@ -15,5 +15,5 @@
       "@earendil-works/pi-ai/*": ["@earendil-works/pi-ai/dist/*"]
     }
   },
-  "files": ["../../../pi-extensions/harness-accounting/index.ts"]
+  "files": ["../../../pi-extensions/harness-bridge/index.ts"]
 }

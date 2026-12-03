@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import time
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from threading import RLock
+from threading import Condition, RLock
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from ..agentbox import RestrictedMount
     from ..memguard import MemoryGuard
+    from .agents import ToolContext, ToolHandlers
     from .gpu import GPUJobs
     from .resume import Resume
     from .task import Limits
@@ -29,8 +32,8 @@ from .evaluator import (
     verify_evaluation,
 )
 from .events import emit, span
-from .requests import response_path
 from .task import (
+    IMPLEMENTATION_STATES,
     RESPONSE_FIELDS,
     Evaluation,
     Task,
@@ -53,9 +56,6 @@ class Agents(Protocol):
     @property
     def provider_quota(self) -> dict: ...
 
-    @property
-    def gpu_shutdown_pending(self) -> bool: ...
-
     def begin_worker_batch(self, count: int, *, rolling: bool = False) -> None: ...
 
     def assumption(self) -> AbstractContextManager[None]: ...
@@ -70,12 +70,10 @@ class Agents(Protocol):
         workspace: Path,
         deadline: float,
         experiment: int | None,
-        message: Callable[[bool, bool, str, bool], str],
-        required: list[str],
-        validate: Callable[[dict], None],
-        correction: Callable[[Exception, list[str]], str],
-        on_question: Callable[[str], str] | None = None,
-    ) -> dict: ...
+        message: Callable[[bool, bool, str], str],
+        tools: ToolHandlers,
+        extra_mounts: tuple[RestrictedMount, ...] = (),
+    ) -> str | None: ...
 
     def close(self) -> None: ...
 
@@ -90,169 +88,63 @@ def run_role(
     workspace: Path,
     deadline: float,
     experiment: int | None,
-    on_question: Callable[[str], str] | None = None,
+    tools: ToolHandlers | None = None,
+    extra_mounts: tuple[RestrictedMount, ...] = (),
+    resource_note: str = "",
+    resume_note: str = "",
     validate_plan: Callable[[dict], None] | None = None,
 ) -> dict:
     """Supply the runner with the task's prompt and response rules for one role turn."""
-    required = request.get("response_required", RESPONSE_FIELDS[role])
+    answering = role == "planner" and request.get("mode") == "answer_question"
+    required = ["answer"] if answering else RESPONSE_FIELDS[role]
 
     def message(
-        interrupted: bool, resume_worker: bool, worker_resources: str, gpu_enabled: bool,
+        interrupted: bool, resume_worker: bool, worker_resources: str,
     ) -> str:
-        opening = (
-            ""
-            if interrupted
-            else f"You are the {role}. Perform only this role, not the other roles "
-            "described in the task. "
-        )
-        writable = request["response_path"].rsplit("/", 1)[0]
-        readonly = "All" if role == "experiment_reviewer" else "Other"
-        message = (
-            opening + "Apply field updates from /materials/host/request.jsonl in order. "
-            "Follow task.instructions and task.role_instruction for your role. "
-            f"Your writable directory is {writable}. "
-            f"{readonly} /work directories are read-only. "
-            f"Write the final JSON object to {request['response_path']}. "
-            "Required response fields: " + json.dumps(required)
-        )
-        if role == "worker":
-            message += (
-                " Reviewers inspect your saved check outputs and source without "
-                "executing candidate code. Keep check scripts self-contained: do not read "
-                "/materials/host/request.jsonl or your other private paths, which hold "
-                "different content or do not exist in other sandboxes; copy the values "
-                "they need into files in your writable directory."
-                " Put check scripts and results in checks/ under your writable directory, "
-                "outside output/. Keep task deliverables under output/."
-            )
-        if role == "planner" and request.get("mode") == "answer_question":
+        if answering:
             message = (
-                f"Experiment {request['experiment']}'s worker has asked one question. "
-                "Read /materials/host/request.jsonl for its assignment and question. "
-                "Answer only this current question; your complete answer will be returned "
-                "to that specific worker as its ask_planner tool result. "
-                'Do not submit experiments. Write {"answer": "your full reply"} '
-                f"to {request['response_path']}. "
+                "Answer only this worker's question without changing the hypothesis. "
+                'Submit {"answer":"your full reply"}; it will be returned to that worker.'
             )
         elif role == "planner":
-            completed = request.get("completed_experiments", [])
-            if completed:
-                lines = []
-                for item in completed:
-                    number = item["number"]
-                    lines.append(
-                        f"Experiment {number} has finished execution, evaluation and "
-                        f"review. Evaluation: {item['evaluation_path']}. "
-                        f"Implementation: {item.get('implementation') or 'missing'}."
-                    )
-                    if item.get("retries_exhausted"):
-                        lines.append("Its review still has unresolved repair findings.")
-                lines.append(
-                    "Read /materials/host/request.jsonl for the reviews "
-                    "and results in completed_experiments, "
-                    f"then write your decision to {request['response_path']}."
-                )
-                message = "\n".join(lines)
-        if role == "experiment_reviewer":
             message = (
-                "RESULT REVIEW ONLY, after worker execution and evaluation. "
-                "Inspect request.current_candidate in the read-only experiment directory. "
-                + message
+                'Submit {"stop":false,"experiments":[{"instruction":"assignment","parent":0}]}. '
+                "Each parent is an integer: 0 for baseline or a completed experiment. "
+                'To wait while work is running or queued, submit {"stop":false,"experiments":[]}. '
+                'To stop, submit {"stop":true,"experiments":[],"selection":N}; '
+                "select 0 for baseline or an accepted experiment."
             )
-            if request.get("incremental"):
-                message += (
-                    " This is an incremental review of the same assumption. "
-                    "Check prior_findings, the repaired files in the same folder and the "
-                    "new evaluation. Keep earlier approvals for unaffected parts; "
-                    "report unresolved findings or new defects caused by these changes."
-                )
-        if role == "finish_reviewer":
-            if request.get("repair_round", 0):
-                message = (
-                    "A new delivery is ready after the previous implementation repair. "
-                    "Recheck prior_findings against request.selection.candidate and "
-                    "/materials/delivery using /materials/host/request.jsonl "
-                    "with field updates applied in order. "
-                    "Keep conclusions for unaffected parts. "
-                )
-            else:
-                message = (
-                    "The selected candidate's delivery is ready for final review. "
-                    "Read /materials/host/request.jsonl, "
-                    "request.selection.candidate and "
-                    "/materials/delivery. "
-                )
-            message += (
-                "Use the host's delivery_execution facts and generation materials when "
-                f"checking the delivery phase. Write {request['response_path']} "
-                "with verdict, "
-                "feedback and a separate boolean goal_met."
-            )
-        if role == "worker":
-            message += (
-                ". Implement request.instruction and create every task.outputs file under "
-                "request.output_directory before responding; "
-                "do not submit planner experiments."
-            )
-        if role == "worker" and request.get("repair") and resume_worker:
+        elif role == "worker":
             message = (
-                f"Address the review findings in {request['workspace']}/review.json: "
-                f"{request['repair'].get('feedback', '')}\n"
-                f"The evaluation is at {request['evaluation_path']}; "
-                "read request.evaluation from "
-                "/materials/host/request.jsonl for the previous result. "
-                f"Fix the implementation in the same {request['output_directory']} "
-                "without changing the hypothesis. "
-                f"When finished, write {request['response_path']} in the original "
-                'response format: {"summary":"changed files, checks actually performed, '
-                'unresolved assumptions"}.'
+                "Repair the implementation in place without changing the hypothesis. "
+                if request.get("repair")
+                else "Implement the assigned experiment. "
+            ) + (
+                "Create every task.outputs file under request.output_directory before submitting "
+                '{"summary":"changed files, checks performed, unresolved assumptions"}.'
+            )
+        elif role == "experiment_reviewer":
+            message = (
+                'Submit {"verdict":"approve or revise","feedback":"reasons or fixes",'
+                f'"implementation":"{" or ".join(IMPLEMENTATION_STATES)}"}}.'
+            )
+        else:
+            message = (
+                "Review the repaired delivery. " if request.get("repair_round")
+                else "Review the selected candidate's delivery. "
+            ) + (
+                'Submit verdict (approve or revise), feedback (reasons or fixes), '
+                'and goal_met (a JSON boolean).'
             )
         if interrupted:
-            if gpu_enabled and role == "worker":
-                message = (
-                    "The run was interrupted. Background shell commands were terminated. "
-                    "Use gpu_status to check any GPU jobs from this experiment. Check your "
-                    "files for completeness before continuing the assignment.\n\n" + message
-                )
-            else:
-                message = (
-                    "The job was interrupted, and all background commands running at "
-                    "the time were terminated; their results will not arrive. Check the "
-                    "existing files in your working directory for completeness, then "
-                    "continue the current "
-                    "assignment.\n\n" + message
-                )
-        # A repair that reopens the worker's original session already has these facts.
-        if worker_resources and not (request.get("repair") and resume_worker):
-            message += "\n\n" + worker_resources
+            message = (
+                "The run was interrupted and background shell commands were terminated. "
+                + resume_note
+                + "Check existing files for completeness before continuing.\n\n" + message
+            )
+        if worker_resources and not resume_worker:
+            message += "\n\n" + worker_resources + (" " + resource_note if resource_note else "")
         return message
-
-    def correction(error: Exception, required: list[str]) -> str:
-        assignment = (
-            f"planner answer to experiment {request['experiment']}'s worker"
-            if request.get("mode") == "answer_question"
-            else role
-        )
-        planning = role == "planner" and request.get("mode") != "answer_question"
-        outputs = (
-            ". "
-            if planning or role == "experiment_reviewer"
-            else " and complete any missing task outputs. "
-        )
-        boundary = (
-            "You may submit experiments in your corrected planning response."
-            if planning
-            else "Do not start a new experiment or repeat the full review."
-        )
-        return (
-            "FORMAT/OUTPUT CORRECTION ONLY for your current "
-            f"{assignment} assignment. "
-            f"Issue: {error}. Write or update {request['response_path']} "
-            "with required "
-            f"fields {json.dumps(required)}{outputs}"
-            "Preserve existing valid conclusions and completed work; fix only this "
-            f"reported issue. {boundary}"
-        )
 
     def validate(value: dict) -> None:
         if role == "worker":
@@ -263,9 +155,9 @@ def run_role(
         if missing:
             raise ValueError("Response is missing required fields: " + ", ".join(missing))
         if role == "planner":
-            if request.get("mode") == "answer_question":
+            if answering:
                 if not isinstance(value.get("answer"), str) or not value["answer"].strip():
-                    raise ValueError("Planner must write a nonempty answer")
+                    raise ValueError("Planner must submit a nonempty answer")
             elif validate_plan is not None:
                 validate_plan(value)
             else:
@@ -281,11 +173,45 @@ def run_role(
         else:
             validate_review(value, finish=role == "finish_reviewer")
 
-    return agents.act(
-        role, request, inputs=inputs, materials=materials, workspace=workspace,
-        deadline=deadline, on_question=on_question, experiment=experiment,
-        message=message, required=required, validate=validate, correction=correction,
+    workspace = workspace.absolute()
+    filename = {"worker": "worker-response.json", "experiment_reviewer": "review.json"}.get(
+        role, "response.json"
     )
+    path = workspace / filename
+    if role != "experiment_reviewer":
+        path.unlink(missing_ok=True)
+    accepted = None
+
+    def respond(context: ToolContext, args: dict) -> dict:
+        nonlocal accepted
+        if accepted is not None:
+            return {"accepted": True}
+        value = args.get("response")
+        try:
+            if not isinstance(value, dict):
+                raise ValueError("Response must be a JSON object")
+            validate(value)
+            write_json(path, value)
+        except (ValueError, RelayError) as error:
+            emit(
+                context.run_dir, "format_correction", role=role,
+                instance=context.instance, experiment=experiment, issue=str(error),
+            )
+            raise
+        accepted = value
+        return {"accepted": True}
+
+    provider_error = agents.act(
+        role, request, inputs=inputs, materials=materials, workspace=workspace,
+        deadline=deadline, experiment=experiment, message=message,
+        tools={"respond": respond, **(tools or {})}, extra_mounts=extra_mounts,
+    )
+    if accepted is None:
+        from .agents import AgentError
+
+        suffix = f"; last provider error: {provider_error}" if provider_error else ""
+        raise AgentError("No accepted response" + suffix)
+    return accepted
 
 
 def _parse_plan(
@@ -346,6 +272,8 @@ class Harness:
         self._attempts: dict[int, int] = {}
         self.lock = RLock()
         self.planner_lock = RLock()
+        self._questions = Condition()
+        self._question_queue: deque[object] = deque()
         self.started = time.monotonic()
         self.state: dict = {
             "task": task.name,
@@ -519,17 +447,11 @@ class Harness:
                 **request,
                 "workspace": public_workspace,
                 "output_directory": public_workspace + "/output",
-                "response_path": response_path(role, public_workspace),
             }
             if "execution_contract" in request["task"]:
                 request["task"]["execution_contract"]["output_directory"] = request[
                     "output_directory"
                 ]
-            request["response_required"] = (
-                ["answer"]
-                if role == "planner" and request.get("mode") == "answer_question"
-                else list(RESPONSE_FIELDS[role])
-            )
             self._record(role)
             return request, workspace
 
@@ -578,13 +500,10 @@ class Harness:
         workspace: Path | None = None,
     ) -> dict:
         role = "finish_reviewer" if scope == "finish" else "experiment_reviewer"
-        result = self._act(
+        return self._act(
             role, {"scope": scope, **request}, materials=materials, workspace=workspace,
             experiment=experiment,
         )
-        workspace = workspace or self.directory / "work" / role
-        write_json(workspace / ("review.json" if scope == "result" else "response.json"), result)
-        return result
 
     def _materials(self) -> dict[str, Path]:
         return {"baseline": self.task.baseline} if self.task.baseline is not None else {}
@@ -690,17 +609,25 @@ class Harness:
             self._record("worker_response_reused", experiment=job.number)
             return self.saved_workers.pop(job.number)
         with span(self.directory, "worker", experiment=job.number, attempt=job.attempt):
-            response = run_role(
-                self.agents,
-                "worker",
-                job.request,
-                inputs=self.task.inputs,
-                materials=job.materials,
-                workspace=job.workspace,
-                experiment=job.number,
-                deadline=self.deadline,
-                on_question=lambda text: self._answer_worker(job, text),
-            )
+            tools: ToolHandlers = {"ask_planner": partial(self._answer_worker, job)}
+            gpu = self.gpu
+            if gpu is not None:
+                tools.update(gpu.tools(job.number))
+            submitted = False
+            try:
+                response = run_role(
+                    self.agents, "worker", job.request, inputs=self.task.inputs,
+                    materials=job.materials, workspace=job.workspace, experiment=job.number,
+                    deadline=self.deadline, tools=tools,
+                    extra_mounts=gpu.recovery_mounts(job.number) if gpu else (),
+                    resource_note=gpu.resource_message() if gpu else "",
+                    resume_note="Use gpu_status to check recovered GPU jobs. " if gpu else "",
+                )
+                submitted = True
+            finally:
+                if gpu is not None:
+                    reason = "worker submitted result" if submitted else "worker stopped"
+                    gpu.cancel_experiment(job.number, reason)
             emit(
                 self.directory,
                 "worker_submit",
@@ -710,11 +637,29 @@ class Harness:
             )
             return response
 
-    def _answer_worker(self, job: _Worker, question: str) -> str:
+    def _answer_worker(self, job: _Worker, context: ToolContext, args: dict) -> dict:
+        ticket = object()
+
+        def release() -> None:
+            with self._questions:
+                self._question_queue.remove(ticket)
+                self._questions.notify_all()
+
+        with self._questions:
+            self._question_queue.append(ticket)
+            context.after_reply.callback(release)
+            if not self._questions.wait_for(
+                lambda: self._question_queue[0] is ticket,
+                timeout=max(0, context.deadline - time.monotonic()),
+            ):
+                raise RelayError("Timed out waiting for the planner")
+        question = args["question"]
         write_text(job.workspace / "question.md", question + "\n")
         reply = self.directory / "work" / "planner" / f"worker{job.number}_reply.md"
         self._record("worker_question", experiment=job.number, question=question)
-        with self.planner_lock:
+        if not self.planner_lock.acquire(timeout=max(0, context.deadline - time.monotonic())):
+            raise RelayError("Timed out waiting for the planner")
+        try:
             response = self._act(
                 "planner",
                 {
@@ -730,10 +675,12 @@ class Harness:
                 materials=self._materials(),
                 experiment=job.number,
             )
+        finally:
+            self.planner_lock.release()
         answer = response["answer"]
         write_text(reply, answer + "\n")
         self._record("worker_answer", experiment=job.number, answer=answer)
-        return answer
+        return {"answer": answer}
 
     def _verify_resume_evaluations(self) -> None:
         records = [*self.history, *([self.baseline] if self.baseline is not None else [])]
@@ -878,15 +825,19 @@ class Harness:
             yield pool
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
-            # Both execution layers must stop before joining pipelines blocked in either one.
+            # All execution layers must stop before joining blocked pipelines.
             try:
                 self.evaluator.close()
             finally:
                 try:
-                    self.agents.close()
+                    if self.gpu is not None:
+                        self.gpu.close()
                 finally:
-                    if self.guard is not None:
-                        self.guard.close()
+                    try:
+                        self.agents.close()
+                    finally:
+                        if self.guard is not None:
+                            self.guard.close()
             raise
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -1205,7 +1156,7 @@ class Harness:
             emit(self.directory, "run_interrupt", error=self.state["error"])
         finally:
             close_errors = []
-            for resource in (self.agents, self.guard, self.evaluator):
+            for resource in (self.gpu, self.agents, self.guard, self.evaluator):
                 if resource is None:
                     continue
                 try:
@@ -1214,7 +1165,7 @@ class Harness:
                     close_errors.append(resource)
                     error = error or failure
                     self.state.update(status="interrupted", close_error=type(failure).__name__)
-            if close_errors == [self.agents] and self.agents.gpu_shutdown_pending:
+            if self.gpu is not None and close_errors == [self.gpu]:
                 self.state["gpu_shutdown_pending"] = True
             self.state.update(
                 shutdown_confirmed=not close_errors,

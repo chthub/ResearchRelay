@@ -20,7 +20,6 @@ task's evidence rules; cite tradeoffs, conflicting evidence and untested claims.
 If rationale or supporting evidence is missing, identify the missing item without
 claiming that no rationale exists.
 
-Always return verdict, feedback and a JSON boolean goal_met at request.response_path.
 For numeric-only goals use the evaluator's passed field; for additional criteria
 inspect the task and the available evaluation and review evidence. Approve honest,
 valid delivery even if goal_met=false.

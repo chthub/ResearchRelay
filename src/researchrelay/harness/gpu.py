@@ -12,7 +12,11 @@ import shutil
 import time
 from pathlib import Path
 from threading import Condition, Thread
+from typing import TYPE_CHECKING
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from .agents import ToolHandlers
 
 from ..agentbox import RestrictedMount
 from ..common import RelayError
@@ -123,6 +127,13 @@ class GPUJobs:
         self.failure: Exception | None = None
         self._thread = Thread(target=self._manage, name="harness-gpu-jobs", daemon=True)
         self._thread.start()
+
+    def tools(self, experiment: int) -> ToolHandlers:
+        return {
+            "run_gpu": lambda ctx, args: self.submit(experiment, ctx.workspace, ctx.mounts, args),
+            "gpu_status": lambda ctx, args: self.status(experiment, args, deadline=ctx.deadline),
+            "gpu_cancel": lambda ctx, args: self.cancel(experiment, args),
+        }
 
     def resource_message(self) -> str:
         backend = self.config["backend"]

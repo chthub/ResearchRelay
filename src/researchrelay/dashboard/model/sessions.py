@@ -139,6 +139,10 @@ def view_entry(index: int, entry: dict) -> dict | None:
                 "k": "meta",
                 "text": f"Host ready, {len(tools)} tools: {', '.join(map(str, tools))}",
             }
+        if ctype == "harness_tool_request":
+            arguments = json.dumps(as_dict(data.get("args")), ensure_ascii=False)
+            text = f"Tool sent to host: {data.get('name')} {arguments}"
+            return {**base, "k": "meta", **_cap(text)}
         if ctype == "harness_gpu_request":
             # The tool's hand-off to the host, which runs the job outside the sandbox.
             arguments = json.dumps(as_dict(data.get("args")), ensure_ascii=False)
