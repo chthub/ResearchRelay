@@ -146,6 +146,10 @@ def restricted_sandbox_command(
         "--ro-bind",
         str(base),
         str(base),
+        # Venv console scripts have absolute shebangs pointing into the host venv.
+        "--ro-bind",
+        str(runtime),
+        str(runtime),
         "--ro-bind",
         str(runtime),
         "/opt/venv",

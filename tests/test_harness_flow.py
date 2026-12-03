@@ -6,6 +6,8 @@ import os
 import shutil
 import signal
 import sys
+import time
+import venv
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,13 +17,44 @@ from harness_role_helpers import feed_scripted_requests
 from researchrelay import memguard
 from researchrelay.harness import agents, cli
 from researchrelay.harness.requests import HOST_FIELDS, request_records
-from researchrelay.harness.role_runtime import RuntimeRegistry
+from researchrelay.harness.role_runtime import RuntimeContext, RuntimeRegistry
 from researchrelay.harness.task import RESPONSE_FIELDS
 from researchrelay.runtime.providers import ProviderResources
 
 PROJECT = Path(__file__).parents[1]
 FIXTURES = PROJECT / "tests/fixtures/harness_flow"
 pytestmark = pytest.mark.integration
+
+
+def test_venv_console_script_runs_in_worker_sandbox(tmp_path):
+    runtime = tmp_path / "venv"
+    venv.EnvBuilder(symlinks=True).create(runtime)
+    console = runtime / "bin/relay-console"
+    console.write_text(f"#!{runtime}/bin/python\nimport sys\nprint(sys.prefix)\n")
+    console.chmod(0o755)
+    work = tmp_path / "work/worker_reviewer1"
+    work.mkdir(parents=True)
+    logs = tmp_path / "logs"
+    handle = RuntimeRegistry().launch(
+        RuntimeContext(
+            instance_id="worker_reviewer1-worker",
+            workspace=work,
+            logs=logs,
+            runtime_env=runtime,
+            command=("/bin/bash", "-c", "relay-console"),
+            deadline=time.monotonic() + 10,
+            rpc=False,
+            workspace_writable=True,
+            shared_workspace=work.parent,
+        )
+    )
+    try:
+        assert handle.process is not None
+        code = handle.process.wait(timeout=10)
+    finally:
+        handle.dispose()
+    assert code == 0, (logs / "stderr.log").read_text()
+    assert (logs / "trajectory.jsonl").read_text().strip() == str(runtime)
 
 
 def _json(path, value):
