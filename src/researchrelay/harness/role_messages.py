@@ -13,11 +13,12 @@ def _score(evaluation: dict) -> str:
     if not evaluation:
         return ""
     score = evaluation.get("score")
-    status = (
-        "invalid"
-        if not evaluation.get("valid")
-        else ("valid, goal met" if evaluation.get("passed") else "valid, goal not met")
-    )
+    if not evaluation.get("valid"):
+        status = "invalid"
+    elif evaluation.get("passed"):
+        status = "valid, passes the evaluator's goal"
+    else:
+        status = "valid, does not pass the evaluator's goal"
     return f"Score {score:.4g} ({status})." if score is not None else f"Evaluation {status}."
 
 
@@ -176,7 +177,10 @@ def _candidate_result(result: dict, evaluation: dict | None) -> str:
     return _lines(
         " ".join(filter(None, (
             f"Experiment {result['number']} finished.", score,
-            "It has not been reviewed yet." if result.get("status") == "scored" else "",
+            (
+                "Not reviewed yet; it is reviewed when used as a parent or selected."
+                if result.get("status") == "scored" else ""
+            ),
             verdict, f"Implementation: {implementation}." if implementation else "",
             review.get("feedback"),
         ))),

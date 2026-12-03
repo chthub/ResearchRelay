@@ -49,7 +49,8 @@ Choose a useful comparison.
 Inputs: train at /inputs/data/train, query at /inputs/data/query
 Required outputs: predict.py
 
-Baseline: Score 0.5796 (valid, goal not met). Evaluation file: /work/baseline-evaluation.json
+Baseline: Score 0.5796 (valid, does not pass the evaluator's goal). \
+Evaluation file: /work/baseline-evaluation.json
 Run limits: 45 min, 2 experiments, 200 model calls.
 
 Free worker slots: 2.
@@ -85,7 +86,8 @@ def test_planner_receives_results_and_active_numbers():
         initial=False,
     )
     assert message == (
-        "Experiment 2 finished. Score 0.9617 (valid, goal met). Review: approve. Checks passed.\n"
+        "Experiment 2 finished. Score 0.9617 (valid, passes the evaluator's goal). "
+        "Review: approve. Checks passed.\n"
         "r2: 0.9617 (parent: 0.58)\n"
         "rmse: 0.1235 (parent: 0.42)\n"
         "Evaluation file: /work/worker_reviewer2/evaluation.json\n"
@@ -101,7 +103,8 @@ def test_scored_candidate_is_reported_before_review():
         "completed_experiments": [result], "history": [{**result, "evaluation": EVALUATION}],
     }
     assert role_message("planner", request, {}, initial=False) == (
-        "Experiment 2 finished. Score 0.9617 (valid, goal met). It has not been reviewed yet.\n"
+        "Experiment 2 finished. Score 0.9617 (valid, passes the evaluator's goal). "
+        "Not reviewed yet; it is reviewed when used as a parent or selected.\n"
         f"Evaluation file: {PATH}\n"
         "Decide what to try next or select a candidate."
     )
@@ -121,7 +124,8 @@ def test_deferred_review_outcome_and_blocked_child():
         "history": [{"number": 1, "evaluation": EVALUATION}],
     }
     assert role_message("planner", request, {}, initial=False) == (
-        "Experiment 1 was accepted after review. Updated score 0.9617 (valid, goal met).\n"
+        "Experiment 1 was accepted after review. "
+        "Updated score 0.9617 (valid, passes the evaluator's goal).\n"
         "Experiment 2 could not be accepted after review.\nCheck failed.\n"
         "Experiment 4 could not be accepted after review.\nChoose another candidate for delivery.\n"
         "Experiment 3 did not start because its parent, experiment 2, could not be accepted.\n"
@@ -134,7 +138,7 @@ def test_deferred_review_first_message():
     assert role_message("experiment_reviewer", request, {}, initial=True) == (
         "Experiment 2 was scored earlier and is now ready for review. "
         "The files are unchanged since scoring.\n"
-        f"Score 0.9617 (valid, goal met). Evaluation file: {PATH}\n\n"
+        f"Score 0.9617 (valid, passes the evaluator's goal). Evaluation file: {PATH}\n\n"
         "Review the implementation and saved evidence."
     )
 
@@ -287,7 +291,8 @@ def test_worker_repair_message():
         == """Experiment 2 needs an implementation repair.
 Review findings: Fix the CSV header.
 Keep the row order.
-Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Score 0.9617 (valid, passes the evaluator's goal). \
+Evaluation file: /work/worker_reviewer2/evaluation.json
 Previous evaluation feedback: The score used the public split.
 Repair the implementation in place without changing the hypothesis."""
     )
@@ -314,7 +319,8 @@ def test_first_experiment_review_message():
 Assignment: Fit a polynomial.
 Candidate: /work/worker_reviewer2/output
 Worker summary: Saved predict.py.
-Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Score 0.9617 (valid, passes the evaluator's goal). \
+Evaluation file: /work/worker_reviewer2/evaluation.json
 
 Review the implementation and saved evidence."""
     )
@@ -340,7 +346,8 @@ def test_incremental_experiment_review_message():
         == """Experiment 2 has been repaired.
 Worker summary: Fixed the header.
 Re-ran the fixture.
-Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Score 0.9617 (valid, passes the evaluator's goal). \
+Evaluation file: /work/worker_reviewer2/evaluation.json
 Re-check the earlier findings against the repaired files."""
     )
 
@@ -370,7 +377,8 @@ def test_finish_review_message():
         == """The selected delivery is ready.
 Selection: Experiment 2 at /work/worker_reviewer2/output
 Assignment: Fit a polynomial.
-Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Score 0.9617 (valid, passes the evaluator's goal). \
+Evaluation file: /work/worker_reviewer2/evaluation.json
 The host generated the delivery to /materials/delivery.
 Generation request: /materials/generation_request/request.json
 
@@ -401,7 +409,8 @@ def test_finish_review_message_after_repair():
     assert (
         message
         == """The repaired delivery is ready.
-Score 0.9617 (valid, goal met). Evaluation file: /work/worker_reviewer2/evaluation.json
+Score 0.9617 (valid, passes the evaluator's goal). \
+Evaluation file: /work/worker_reviewer2/evaluation.json
 The host generated the delivery to /materials/delivery.
 Re-check your earlier findings against the repaired delivery."""
     )
