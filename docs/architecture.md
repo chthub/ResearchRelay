@@ -312,9 +312,15 @@ installation and global configuration untouched.
 - **Credentials**: All built-in providers keep credentials on the host. Pi gets placeholders
   in its private `/pi` config, outside the shared `/work` tree. The relay inserts the real
   credential when forwarding each request: `Authorization` with a Bearer token for Codex,
-  DeepSeek and local GLM, or `x-api-key` for Anthropic. For web search, the role can read
-  the operator-provided settings seeded at `/pi/web-search.json`; choose settings intended
-  for that role. Evidence export redacts known tokens.
+  DeepSeek and local GLM, or `x-api-key` for Anthropic. The role can read the web search
+  settings seeded at `/pi/web-search.json`; do not put credentials in those settings.
+  For `pi-web-access` on Codex roles, `providers/codex.py` enables `openaiUseProviderBaseUrl`
+  in the role's copy for standard OpenAI Responses search when Codex is the first Pi
+  auth provider. The search then uses the same local Responses endpoint and host account
+  as model calls. Explicit endpoint or transport choices and the configured search order
+  and fallback rules stay unchanged. Anthropic's model relay does not authenticate OpenAI
+  search; with `openai` then `exa` and no OpenAI credentials, `pi-web-access` skips OpenAI
+  and uses Exa when available. Evidence export redacts known tokens.
 - **Memory** (`memguard.py`): roles and evaluations share the job's memory limit. When
   anonymous and shared memory reach 90% of it, the guard stops the largest killable process
   tree. Pi, bubblewrap, the launcher and the forwarder are protected. The owning role gets a

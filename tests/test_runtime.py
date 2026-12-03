@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from researchrelay.agentbox import MODEL_PORT
 from researchrelay.common import RelayError, load_json, write_json
 from researchrelay.providers import claude, codex, deepseek, glm
 from researchrelay.runtime import providers
@@ -253,6 +254,44 @@ def codex_resource(tmp_path, monkeypatch):
         "auth_file": str(auth),
     }
     return run, config, auth, original
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        None,
+        {},
+        {"openaiResponsesUrl": "https://search.example/v1/responses"},
+        {"openaiUseProviderBaseUrl": False},
+        {"openaiUseAlphaSearch": True},
+        {"openaiSearchProviders": ["openai", codex.NAME]},
+    ],
+)
+def test_codex_search_reuses_role_responses_endpoint(codex_resource, overrides):
+    run, config, _, original = codex_resource
+    home = run / "pi-home"
+    models = home / "models.json"
+    write_json(
+        models, {"providers": {codex.NAME: {"models": [{"id": codex.MODEL}]}}}, exclusive=False
+    )
+    web = home / "web-search.json"
+    settings = {
+        "searchRouting": {"providers": ["openai", "exa"], "fallbackOn": ["unsupported"]},
+        "proxy": "http://127.0.0.1:3128",
+        **(overrides or {}),
+    }
+    if overrides is not None:
+        write_json(web, settings)
+    with providers.provider_runtime(run, config):
+        model = load_json(models)["providers"][codex.NAME]
+        assert model["baseUrl"] == f"http://127.0.0.1:{MODEL_PORT}{codex.RESPONSES_PATH}"
+        assert model["models"][0]["baseUrl"] == model["baseUrl"]
+        if overrides is None:
+            assert not web.exists()
+        else:
+            expected = settings if overrides else settings | {"openaiUseProviderBaseUrl": True}
+            assert load_json(web) == expected
+            assert original["access"] not in web.read_text()
 
 
 @pytest.mark.parametrize(
