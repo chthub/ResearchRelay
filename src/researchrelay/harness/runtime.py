@@ -142,29 +142,40 @@ def runtime_config(path: Path, *, check_allocation: bool = True) -> tuple[dict, 
     return config, limits
 
 
-def run_plan(task: Task, config: dict, limits: Limits) -> str:
+def run_plan(task: Task, config: dict, limits: Limits, *, loop: str = "roles") -> str:
+    single = loop == "single"
+    allowance = "candidates" if single else "hypotheses/experiments"
     rows = [
         f"# Run plan: {task.name}",
         "",
         "| Item | Configuration |",
         "|---|---|",
-        f"| Budget | {limits.seconds:g}s; at most {limits.candidates} hypotheses/experiments; "
+        f"| Budget | {limits.seconds:g}s; at most {limits.candidates} {allowance}; "
         f"{limits.model_calls} provider calls |",
         f"| CPU total | {config['cpus']} |",
-        f"| Parallel assumption limit | {limits.max_workers}; disjoint CPU slots |",
-        f"| Planner mode | {limits.planner_mode} |",
-        f"| Worker repair retries | {limits.max_worker_retries} per assumption; "
-        "initial attempt excluded |",
-        "| Worker slots | Shared by experiment work, scoring and review, including repairs |",
+        *(["| Loop | single |"] if single else [
+            f"| Parallel assumption limit | {limits.max_workers}; disjoint CPU slots |",
+            f"| Planner mode | {limits.planner_mode} |",
+            f"| Worker repair retries | {limits.max_worker_retries} per assumption; "
+            "initial attempt excluded |",
+            "| Worker slots | Shared by experiment work, scoring and review, including repairs |",
+        ]),
         f"| Memory guard | {config.get('memory_guard', True)}; shared job cgroup |",
         f"| Outputs | {', '.join(task.outputs)} |",
         f"| Delivery outputs | {', '.join(task.delivery_outputs or task.outputs)} |",
         f"| Baseline | {task.baseline or 'none'} |",
+        "| Baseline policy | Read-only starting material |" if single else
         "| Baseline policy | Fixed throughout the run |",
         "| Research workspace | /work shared read-only; own role folder writable |",
-        "| Writable folders | planner: /work/planner; worker/reviewer N: "
-        "/work/worker_reviewerN; final reviewer: /work/finish_reviewer |",
-        "| Delivery selection | Planner explicitly selects experiment number; 0 selects baseline |",
+        *([
+            "| Writable folders | /work/single |",
+            "| Delivery selection | Agent explicitly selects a valid scored candidate |",
+        ] if single else [
+            "| Writable folders | planner: /work/planner; worker/reviewer N: "
+            "/work/worker_reviewerN; final reviewer: /work/finish_reviewer |",
+            "| Delivery selection | Planner explicitly selects experiment number; "
+            "0 selects baseline |",
+        ]),
     ]
     if "gpu" in config:
         rows.append(f"| GPU jobs | {gpu_plan(config['gpu'])} |")
@@ -175,11 +186,12 @@ def run_plan(task: Task, config: dict, limits: Limits) -> str:
     for name, source in task.evaluator.delivery_inputs.items():
         rows.append(f"| Final generation only | {source} → /inputs/data/{name} |")
     rows.append(f"| Scorer code only | {task.evaluator.directory} → /inputs/evaluator |")
-    for role in RESPONSE_FIELDS:
+    for role in (("worker",) if single else RESPONSE_FIELDS):
         model = role_config(config, role)
         tool_names = [*model.get("default_tools", DEFAULT_TOOLS), "respond"]
         if role == "worker":
-            tool_names.append("ask_planner")
+            if not single:
+                tool_names.append("ask_planner")
             if "gpu" in config:
                 tool_names.extend(GPU_TOOLS)
         tools = ", ".join(tool_names)

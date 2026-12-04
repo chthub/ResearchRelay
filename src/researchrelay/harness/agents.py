@@ -788,9 +788,10 @@ class PiAgents:
         (host / "request.jsonl").touch(exist_ok=True)
         _json(host / "budget.json", {"max_calls": 0, "deadline_ms": 0})
         prompts = resource_path("config/harness-roles")
-        (host / "prompt.md").write_text(
-            (prompts / "common.md").read_text() + "\n\n" + (prompts / f"{role}.md").read_text()
-        )
+        prompt = (prompts / "common.md").read_text()
+        if mode != "single":
+            prompt += "\n\n" + (prompts / f"{role}.md").read_text()
+        (host / "prompt.md").write_text(prompt)
         stack = ExitStack()
         try:
             resources = stack.enter_context(

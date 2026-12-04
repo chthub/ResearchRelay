@@ -61,6 +61,7 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
         if line.startswith("|") and len(parts) == 2:
             rows[parts[0]] = parts[1]
     budget = rows.get("Budget", "")
+    single = rows.get("Loop") == "single"
 
     def number(pattern: str, value: str) -> int | None:
         match = re.search(pattern, value)
@@ -81,7 +82,7 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
             source, target = parts[1].split(" → ", 1)
             config["input_mounts"].append({"source": source, "target": target})
     for key in ("candidates", "model_calls", "max_workers", "max_worker_retries", "cpus"):
-        if key in (runtime or {}):
+        if key in (runtime or {}) and not (single and key in {"max_workers", "max_worker_retries"}):
             config[key] = runtime[key] if runtime else None
     if runtime:
         role_keys = (
@@ -97,7 +98,7 @@ def configuration(markdown: str, runtime: dict | None = None) -> dict:
             "node_modules",
         )
         config["roles"] = {}
-        for role in RESPONSE_FIELDS:
+        for role in (("worker",) if single else RESPONSE_FIELDS):
             effective = role_config(runtime, role)
             snapshot = effective.get("snapshot")
             if isinstance(snapshot, str):

@@ -650,6 +650,7 @@ def config_view(run, _profiles) -> dict:
     facts = run.facts()
     config = facts["config"]
     task = str(facts["task"].get("name") or "")
+    single = facts["state"].get("loop") == "single"
     roles = {}
     for name, role in (config.get("roles") or {}).items():
         compaction = role.get("compaction") or {}
@@ -687,7 +688,7 @@ def config_view(run, _profiles) -> dict:
             "cpus": config.get("cpus"),
             "model_calls": config.get("model_calls"),
             "seconds": facts["state"].get("effective_seconds", facts["runtime"].get("seconds")),
-            "planner_mode": facts["runtime"].get("planner_mode"),
+            "planner_mode": None if single else facts["runtime"].get("planner_mode"),
         },
         "baseline": _short(config.get("baseline")),
         "instances": [

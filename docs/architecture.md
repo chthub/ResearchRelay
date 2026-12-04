@@ -1,6 +1,6 @@
 # Architecture
 
-ResearchRelay runs one research **run**: a team of LLM roles working on one task with a locked
+A ResearchRelay **run** gives one agent or a team of LLM roles one task with a locked
 evaluator, under fixed time, experiment and model-call budgets. The core knows nothing about
 the domain. A task supplies inputs, required outputs, an evaluator and optional role guidance
 ([writing a task](writing-a-task.md)). A reusable runtime file supplies models, accounts,
@@ -29,7 +29,21 @@ and use `make test-vec` to run `tests/vec/` and the three baseline test files in
 
 None of these commands calls a model.
 
-## The run loop
+## The two run loops
+
+`researchrelay harness run --loop roles` (the default) runs `engine.Harness`.
+`--loop single` runs `single.SingleAgentLoop`: one worker-model session scores numbered
+snapshots through `respond` and explicitly selects one by writing its number to `final.txt`
+and calling `respond` again. It gets one notice at 10 % of the wall-time budget if still live
+and without a selection. Delivery uses the selected snapshot and the task's delivery settings;
+without a selection there is no delivery. Single-agent runs do not support resume.
+
+The loops do not import each other. `harness/cli.py` assembles both from `task.py`, `runtime.py`,
+`agents.py`, `evaluator.py`, and optional `gpu.py`; both also use `events.py` and task context from
+`role_messages.py`. They share the run record format where the lifecycle is the same. Single-agent
+runs have no planner, reviews, or finish-approval records.
+
+### Multi-role loop
 
 ```mermaid
 flowchart LR
@@ -47,7 +61,7 @@ flowchart LR
     F -- "approve" --> O[(delivery/)]
 ```
 
-`engine.Harness` (`harness/engine.py`) drives this one loop:
+`engine.Harness` (`harness/engine.py`) drives the multi-role loop:
 
 1. **Plan.** Each assignment has a `kind`, an `instruction`, and a `parent` (`0` for the fixed
    baseline). A study also has a `question`. A follow-up starts from its parent's `output/`, so
@@ -573,4 +587,4 @@ relation notes; a second click, a click elsewhere or Esc unpins it. Text fields 
 | `gpu-jobs/<job-id>/` | optional host-only GPU launch spec and record; job logs and a reviewer copy inside the experiment directory |
 | `agents/<role>/` | per-role Pi home, logs, host bookkeeping, mount snapshot |
 | `sessions/` | native Pi sessions, kept outside the shared tree |
-| `delivery/` | the published delivery, present only after finish approval |
+| `delivery/` | the published selection, after finish approval in multi-role runs |

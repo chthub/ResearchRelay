@@ -21,7 +21,11 @@ const session = explicitSession
   : process.argv.includes('--session-id')
     ? {directory: flag('--session-dir'), id: flag('--session-id')} : null;
 const sessionFile = explicitSession || (session && `${session.directory}/${session.id}.fake-memory.json`);
-let memory = [], used = 0, pendingQuestion, pendingResponse;
+let memory = [], used = 0, pendingQuestion, pendingResponse, singleNotice;
+const hostTool = (name, args, call_id) => new Promise(resolve => {
+  pendingResponse = {call_id, name, resolve};
+  entry('harness_tool_request', {call_id, name, args});
+});
 if (session) {
   fs.mkdirSync(session.directory, {recursive: true});
   if (fs.existsSync(sessionFile)) memory = explicitSession
@@ -57,13 +61,16 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
       pendingQuestion.resolve(answer.result.answer); pendingQuestion = undefined;
     } else {
       if (answer.call_id !== pendingResponse.call_id) throw Error('Wrong response call ID');
-      emit({type: 'tool_execution_end', toolName: 'respond', toolCallId: answer.call_id,
+      emit({type: 'tool_execution_end', toolName: pendingResponse.name, toolCallId: answer.call_id,
         isError: Boolean(answer.error)});
       pendingResponse.resolve(answer); pendingResponse = undefined;
     }
     return;
   }
   if (command.type !== 'prompt') {reply({}); return;}
+  if (command.streamingBehavior === 'steer' && requests?.[0]?.mode === 'single') {
+    reply({disposition: 'queued'}); singleNotice?.(); return;
+  }
   if (used >= budget.max_calls || Date.now() >= budget.deadline_ms) {
     entry('harness_budget_exhausted', {}); reply({disposition: 'started'});
     emit({type: 'agent_settled'}); return;
@@ -94,7 +101,34 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     emit({type: 'agent_settled'});
     return;
   }
-  if (role === 'planner' && request.mode === 'answer_question') {
+  if (role === 'worker' && request.task.instructions.includes('Use the fake GPU backend')) {
+    fs.writeFileSync(path.join(scratch, 'gpu-check.py'), 'print(42)\n');
+    const gpu = await hostTool('run_gpu', {script: 'gpu-check.py', interpreter: 'python', minutes: 1},
+      call_id + '_gpu');
+    if (!gpu.result?.job_id) throw Error(`GPU job was not admitted: ${JSON.stringify(gpu)}`);
+  }
+  if (request.mode === 'single') {
+    if (request.task.instructions.includes('Wait for the deadline notice')) {
+      await new Promise(resolve => { singleNotice = resolve; });
+      await pause(100);  // Give the host more polls after delivering the notice.
+    }
+    for (const offset of [0, 1]) {
+      if (request.task.outputs.includes('solve.py')) {
+        fs.writeFileSync(path.join(request.output_directory, 'solve.py'), candidateProgram(offset));
+      } else {
+        fs.writeFileSync(path.join(request.output_directory, 'answer.txt'), `${42 + offset}\n`);
+      }
+      const reply = await hostTool('respond', {response: {summary: `Offset ${offset}.`}},
+        call_id + '_score_' + offset);
+      if (reply.result?.accepted !== false || !reply.result.message.includes(`candidate ${offset + 1}:`))
+        throw Error(`Expected a numbered score: ${JSON.stringify(reply)}`);
+      if (request.task.instructions.includes('Wait out the budget')) return; // Stay live, no choice.
+    }
+    // Explicitly pick the lower score, and leave unrelated edits in the live workspace.
+    fs.writeFileSync(path.join(request.output_directory, request.task.outputs[0]), 'unscored edits');
+    fs.writeFileSync(path.join(scratch, 'final.txt'), '2\n');
+    response = {summary: 'Use the second candidate.'};
+  } else if (role === 'planner' && request.mode === 'answer_question') {
     if (!command.message.includes(request.question)) throw Error('Question missing from message');
     trace('planner_answer_start', {experiment: request.experiment, question: request.question, affinity});
     response = {answer: plannerAnswer(request.experiment, request.instruction, request.question)};
@@ -230,10 +264,6 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   fs.appendFileSync(path.join(scratch, 'process_intervals.jsonl'),
     JSON.stringify({role, start, end: Date.now(), affinity}) + '\n');
   entry('research_model_call', {phase: 'end', call_id, outcome: 'success'});
-  const responseId = call_id + '_respond';
-  await new Promise(resolve => {
-    pendingResponse = {call_id: responseId, resolve};
-    entry('harness_tool_request', {call_id: responseId, name:'respond', args:{response}});
-  });
+  await hostTool('respond', {response}, call_id + '_respond');
   emit({type: 'agent_end'}); emit({type: 'agent_settled'});
 });

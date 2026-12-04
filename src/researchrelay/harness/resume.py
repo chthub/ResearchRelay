@@ -148,6 +148,8 @@ def load_resume(
                 "The source run has no closed result.json; it cannot be resumed from state.json"
             ) from error
         raise
+    if state.get("loop") == "single":
+        raise RelayError("Single-agent runs cannot be resumed")
     if (
         state.get("status") != "interrupted"
         or not (

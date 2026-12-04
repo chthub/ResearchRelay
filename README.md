@@ -156,6 +156,10 @@ cp config/harness-runtime.minimal.example.json outputs/setup/runtime.json
 .venv/bin/python -m researchrelay.dashboard --runs-dir runs
 ```
 
+Use `researchrelay harness run --loop single` with the same arguments when one agent can
+own the task from exploration through final selection. It uses the same locked evaluator
+and delivers the candidate the agent selects, without planner or reviewer roles.
+
 The dashboard listens on loopback without sign-in. Use an SSH tunnel to view it from
 another machine. Other users on the same host can access the dashboard.
 

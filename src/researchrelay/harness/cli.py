@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import ExitStack
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from ..cli import operation_error
@@ -40,6 +41,10 @@ def add_commands(parser: argparse.ArgumentParser) -> None:
             command.add_argument("--extra-seconds", type=positive_seconds)
         if name == "run":
             command.add_argument("--out", type=Path, required=True)
+            command.add_argument(
+                "--loop", choices=("roles", "single"), default="roles",
+                help="use planner, workers and reviewers (roles), or one agent (single)",
+            )
             command.add_argument(
                 "--approve", action="store_true", help="execute the explicitly approved run"
             )
@@ -111,18 +116,21 @@ def dispatch(args: argparse.Namespace) -> dict:
             raise RelayError("GPU driver_library_dir must not overlap evaluator-only inputs")
     if args.harness_command == "check":
         return _check_task(task, Path(config["runtime_env"]), config["cpus"], limits.seconds)
+    loop = getattr(args, "loop", "roles")
     resume = None
     extra_seconds = getattr(args, "extra_seconds", None)
     if extra_seconds is not None and not getattr(args, "resume_from", None):
         raise RelayError("--extra-seconds requires --resume-from")
     if getattr(args, "resume_from", None) is not None:
+        if loop == "single":
+            raise RelayError("--loop single does not support --resume-from")
         from .resume import load_resume
 
         resume = load_resume(
             args.resume_from, task, config, limits, extra_seconds=extra_seconds or 0
         )
     effective_seconds = resume.effective_seconds(limits) if resume else limits.seconds
-    plan = run_plan(task, config, replace(limits, seconds=effective_seconds))
+    plan = run_plan(task, config, replace(limits, seconds=effective_seconds), loop=loop)
     if resume is not None:
         plan += resume.plan(limits)
     if args.harness_command == "prepare":
@@ -156,6 +164,7 @@ def dispatch(args: argparse.Namespace) -> dict:
     from .evaluator import EvaluatorRunner
     from .events import emit
     from .gpu import GPUJobs
+    from .single import SingleAgentLoop
 
     directory.mkdir(parents=True, mode=0o700)
     (directory / "run-plan.md").write_text(plan)
@@ -200,19 +209,23 @@ def dispatch(args: argparse.Namespace) -> dict:
         )
         setup.pop_all()
     write_json(directory / "task-view.json", task.public_view())
-    harness = Harness(
+    loop_class = SingleAgentLoop if loop == "single" else Harness
+    harness = loop_class(
         task, directory, agents=agents, evaluator=evaluator, limits=limits, deadline=deadline,
         guard=guard, gpu=gpu,
     )
+    run = (
+        harness.run if isinstance(harness, SingleAgentLoop) else partial(harness.run, resume=resume)
+    )
     if threading.current_thread() is not threading.main_thread():
-        return harness.run(resume=resume)
+        return run()
 
     def terminate(_signum, _frame):
         raise KeyboardInterrupt("Run received SIGTERM")
 
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        return harness.run(resume=resume)
+        return run()
     finally:
         signal.signal(signal.SIGTERM, previous)
 

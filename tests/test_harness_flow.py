@@ -10,6 +10,7 @@ import time
 import venv
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from harness_role_helpers import feed_scripted_requests
@@ -72,6 +73,9 @@ def prepare(
     candidates=1,
     baseline=False,
     memory_guard=True,
+    loop=None,
+    seconds=40,
+    gpu=None,
 ):
     modules = tmp_path / "node_modules"
     fake = modules / "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
@@ -117,9 +121,10 @@ def prepare(
             "cpus": 2 if parallel else 1,
             "max_workers": 2 if parallel else 1,
             "memory_guard": memory_guard,
-            "seconds": 40,
+            "seconds": seconds,
             "candidates": candidates,
             "model_calls": calls,
+            **({"gpu": gpu} if gpu is not None else {}),
         },
     )
     handles, launches, released = [], [], []
@@ -156,6 +161,7 @@ def prepare(
             "--out",
             str(out),
             "--approve",
+            *(["--loop", loop] if loop is not None else []),
         ]
     )
     result = cli.dispatch(args)
@@ -177,7 +183,11 @@ def prepare(
     assert messages and all(e["message"] == e["command"]["message"] for e in messages)
     assert not any(e["message"].startswith("/__harness_ready") for e in messages)
     assert all(e["system_prompt"] and e["request_line"] for e in messages)
-    assert {"planner", "worker"} <= {e["role"] for e in messages}
+    message_roles = {e["role"] for e in messages}
+    if loop == "single":
+        assert message_roles == {"worker"}
+    else:
+        assert {"planner", "worker"} <= message_roles
     for e in messages:
         assert (out / "agents" / e["instance"] / "host/prompt.md").read_text() == e["system_prompt"]
         rows = request_records(Path(e["request_path"]))
@@ -187,7 +197,7 @@ def prepare(
             context.update(row)
         assert context["workspace"].startswith("/work/")
         if e["role"] == "worker":
-            assert e["experiment"] == context["number"]
+            assert e["experiment"] == context.get("number")
     types = {e["type"] for e in events}
     assert "model_request" in types
     if result["status"] == "completed":
@@ -221,8 +231,105 @@ def prepare(
     return result, out, events, observations, launches, released, args
 
 
+@pytest.fixture
+def fake_gpu(monkeypatch):
+    from test_harness_gpu import GPU, FakeBackend
+
+    backend = FakeBackend()
+    monkeypatch.setattr("researchrelay.harness.gpu.make_backend", lambda _config: backend)
+    return GPU
+
+
+@pytest.fixture
+def single_run(tmp_path, monkeypatch, fake_gpu):
+    return prepare(
+        tmp_path, monkeypatch, loop="single", candidates=2, generated=True,
+        gpu=fake_gpu, instructions="Use the fake GPU backend",
+    )
+
+
+def test_single_loop_scores_twice_selects_and_delivers(single_run):
+    result, out, events, observations, launches, _, args = single_run
+    assert cli.exit_code(args, result) == 0, result
+    assert result["delivered"]
+    assert [item["evaluation"]["score"] for item in result["history"]] == [0, -1]
+    assert result["selection"] == result["history"][1]
+    assert (out / "delivery/prediction.txt").read_text() == "61\n"
+    assert [p.name for p in (out / "delivery").iterdir()] == ["prediction.txt"]
+    assert all((Path(row["candidate"]) / "solve.py").is_file() for row in result["history"])
+    assert (out / "work/single/output/solve.py").read_text() == "unscored edits"
+    assert sum(context.rpc for context, *_ in launches) == 1
+    assert len(observations) == 1
+    worker = json.loads((out / "agents/single-worker/host/role.json").read_text())
+    assert "run_gpu" in worker["tools"]
+    types = {e["type"] for e in events}
+    assert {"gpu_job_queued", "scoring_end", "delivery_start", "delivery_end"} <= types
+    assert not types & {"planning_start", "review_start", "final_review_start"}
+    initial = next(e["message"] for e in events if e["type"] == "host_message")
+    assert "Only worker guidance." in initial
+    assert not {"planner_mode", "finish_review"} & result.keys()
+
+
+def test_single_loop_time_up_without_choice_does_not_deliver(tmp_path, monkeypatch):
+    result, out, *_ = prepare(
+        tmp_path, monkeypatch, loop="single", seconds=6, instructions="Wait out the budget",
+    )
+    assert result["status"] == "interrupted" and "deadline" in result["error"]["message"].lower()
+    assert result["history"][0]["evaluation"]["valid"]
+    assert result["selection"] is None and not result["delivered"]
+    assert not (out / "delivery").exists()
+
+
+def test_single_loop_sends_one_notice_at_ten_percent(tmp_path, monkeypatch):
+    # Advance the runner clock as soon as fake Pi starts, without waiting for real wall time.
+    notice_at = None
+    poll = agents.PiAgents._poll
+    seconds = 40
+
+    def observe(self, session):
+        nonlocal notice_at
+        observed = poll(self, session)
+        if session.handle.state.agent_starts and notice_at is None:
+            notice_at = self.deadline - 0.10 * seconds
+        return observed
+
+    monkeypatch.setattr(agents.PiAgents, "_poll", observe)
+    monkeypatch.setattr(agents, "time", SimpleNamespace(
+        time=time.time, sleep=time.sleep,
+        monotonic=lambda: max(time.monotonic(), notice_at or 0),
+    ))
+    result, _, events, *_ = prepare(
+        tmp_path, monkeypatch, loop="single", candidates=2, seconds=seconds,
+        instructions="Wait for the deadline notice",
+    )
+    assert result["status"] == "completed", result
+    start, notice = [e for e in events if e["type"] == "host_message"]
+    sentence = (
+        "The run ends when the time is up; without a selected candidate nothing is delivered."
+    )
+    assert sentence in start["message"] and sentence in notice["message"]
+    assert notice["message"].startswith("Time left:")
+    assert notice["command"]["streamingBehavior"] == "steer"
+    assert (Path(result["selection"]["candidate"]) / "answer.txt").read_text() == "43\n"
+
+
+def test_dashboard_model_loads_single_loop(single_run):
+    from researchrelay.dashboard.model import run as views
+    from researchrelay.dashboard.profile import Profiles
+    from researchrelay.dashboard.registry import Run
+
+    _, out, *_ = single_run
+    run = Run(out.name, out, None)
+    overview = views.summary(run, Profiles())
+    assert overview["result"]["selected"] == 2 and overview["result"]["delivered"]
+    assert [(row["n"], row["score"]) for row in overview["experiments"]] == [(1, 0), (2, -1)]
+    assert [role["role"] for role in run.facts()["roles"]] == ["worker"]
+    assert views.session_view(run, "single-worker", None, 0)["files"] == ["worker.jsonl"]
+    assert set(views.config_view(run, Profiles())["roles"]) == {"worker"}
+
+
 @pytest.mark.parametrize("mode", ["sum-success", "generated-repair", "retries-exhausted"])
-def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
+def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode, fake_gpu):
     generated = mode == "generated-repair"
     exhausted = mode == "retries-exhausted"
     instructions = (
@@ -230,12 +337,15 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode):
         if generated
         else "Always request revision."
         if exhausted
-        else ""
+        else "Use the fake GPU backend"
     )
     calls = 10 if generated else 7 if exhausted else 5
     result, out, events, observations, launches, released, args = prepare(
-        tmp_path, monkeypatch, instructions=instructions, generated=generated, calls=calls
+        tmp_path, monkeypatch, instructions=instructions, generated=generated, calls=calls,
+        gpu=fake_gpu if mode == "sum-success" else None,
     )
+    if mode == "sum-success":
+        assert any(e["type"] == "gpu_job_queued" for e in events)
     assert result["model_calls"] == calls, result
     contract = json.loads((out / "evaluation-contract.json").read_text())
     assert contract["directory"] == "evaluator"
