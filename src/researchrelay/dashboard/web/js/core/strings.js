@@ -33,5 +33,7 @@ const T = {
     rejected: ["Rejected", "warn", "The claim does not stand"],
     not_assessed: ["Not assessed", "idle", "Nobody decided this claim"],
   },
+  scoring_run: "scoring run",
+  checked_from: "The scoring run each figure in the checked fact was computed from; a repaired experiment is scored again under a new run number",
   contribution_legacy: {accepted: ["Accepted", "ok"], rejected: ["Rejected", "warn"], needs_review: ["Needs review", "run"], not_assessed: ["Not assessed", "idle"]},
 };

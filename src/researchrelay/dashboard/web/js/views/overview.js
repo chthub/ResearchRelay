@@ -90,8 +90,11 @@ function ContributionList(s) {
     const old = !("checked" in c), fact = old ? c.reason : c.checked;
     const [label, tone, why] = (old ? T.contribution_legacy : T.contribution)[c.status] || [c.status.replaceAll("_", " "), "idle"];
     const kind = c.kind.replaceAll("_", " ");
+    // Newer records name the scoring run behind each number, so a figure from before a repair is not read as the delivered one.
+    const runs = c.checked_attempts || {}, has = Object.keys(runs).length > 0;
+    const who = n => expName(s, n) + (runs[n] != null ? ` (${fmtAttempt(runs[n])})` : "");
     return html`<details class="contrib" data-key="c${i}"><summary>
-      <div class="hd"><span class="badge sm t-${tone}" title="${why || ""}">${label}</span><b>${kind.charAt(0).toUpperCase() + kind.slice(1)}</b><span class="dim">${expName(s, c.experiment)}${c.versus != null ? ` vs ${expName(s, c.versus)}` : ""}</span></div>
+      <div class="hd"><span class="badge sm t-${tone}" title="${why || ""}">${label}</span><b>${kind.charAt(0).toUpperCase() + kind.slice(1)}</b><span class="dim"${has ? html` title="${T.checked_from}"` : ""}>${who(c.experiment)}${c.versus != null ? ` vs ${who(c.versus)}` : ""}</span></div>
       <dl>${old ? (fact ? line("Reason", fact) : "") : line("Checked fact", fact || "—", "fact")}${line("Planner’s wording", c.statement)}</dl></summary>
       ${c.feedback ? html`<dl>${line("Reviewer note", c.feedback)}</dl>` : ""}</details>`;
   };
