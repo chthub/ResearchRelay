@@ -322,6 +322,69 @@ def test_worker_waits_for_async_bash_before_reminding(setup, tmp_path, end_after
     )
 
 
+@pytest.mark.parametrize("idle", [False, True], ids=["steer-running", "prompt-idle"])
+def test_timed_message_reaches_live_session_once(setup, monkeypatch, tmp_path, idle):
+    make, _ = setup
+    runner = make()
+    workspace = tmp_path / "shared/work"
+    notice_at = time.monotonic() + 5
+    due = False
+    poll = runner._poll
+    sent = []
+    submitted = []
+
+    def observe(session):
+        nonlocal due
+        observed = poll(session)
+        if not idle and session.handle.state.agent_starts:
+            due = True
+        return observed
+
+    def follow_up(_text):
+        nonlocal due
+        if submitted:
+            return None
+        assert idle
+        due = True
+        return "Keep working."
+
+    def notice():
+        sent.append("Time left: 1 min.")
+        return sent[-1]
+
+    def respond(_context, args):
+        submitted.append(args["response"])
+        return {"accepted": True}
+
+    monkeypatch.setattr(runner, "_poll", observe)
+    monkeypatch.setattr(agents, "time", SimpleNamespace(
+        time=time.time, sleep=time.sleep,
+        monotonic=lambda: max(time.monotonic(), notice_at) if due else time.monotonic(),
+    ))
+    runner.act(
+        "worker", request(workspace=workspace, fake="timed_message", idle=idle),
+        inputs={}, materials={}, workspace=workspace, deadline=runner.deadline, experiment=1,
+        message=lambda *_: "Start working.",
+        follow_up=follow_up, tools={"respond": respond},
+        background_work=lambda: idle and not submitted,
+        timed_message=(notice_at, notice),
+    )
+    assert sent == ["Time left: 1 min."]
+    assert len(submitted) == 1
+    assert runner.model_calls == (2 if idle else 1)
+    assert [row["message"] for row in prompt_rows(workspace)] == (
+        ["Start working.", *sent] if idle else ["Start working."]
+    )
+    trajectory = runner.root / "work-worker/logs/trajectory.jsonl"
+    replies = [json.loads(line) for line in trajectory.read_text().splitlines()]
+    dispositions = [
+        row["data"]["disposition"] for row in replies
+        if row["type"] == "response" and row.get("command") == "prompt"
+        and row.get("data", {}).get("disposition") != "handled"
+    ]
+    assert dispositions == ["started", "started" if idle else "queued"]
+
+
 def test_prompt_response_and_readonly_mounts(setup, tmp_path):
     make, released = setup
     runner = make()

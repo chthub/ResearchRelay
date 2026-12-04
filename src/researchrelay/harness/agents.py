@@ -634,28 +634,47 @@ class PiAgents:
         return ticket
 
     def _command(
-        self, session: _Session, command: dict, deadline: float, *,
+        self, session: _Session, command: dict | None, deadline: float, *,
         settle=False, ready=False, tool_reply=False,
+        due_message: Callable[[], str | None] | None = None,
     ):
         if time.monotonic() >= deadline:
             raise AgentError("Role deadline exceeded")
+        state = session.handle.state
         if settle:
-            session.handle.state.settled = False
-        ticket = self._send(session, command)
-        assert ticket is not None
+            state.settled = False
+        ticket = self._send(session, command) if command is not None else None
+        starts_before_notice = None
         while True:
             observation = self._poll(session)
             if settle:
                 self._dispatch_pending_tools(session, deadline)
-            if ticket.error or (ticket.response and not ticket.response.get("success")):
-                raise AgentError("Pi rejected the host command")
-            if (
-                ticket.finished
-                and (not settle or session.handle.state.settled)
-                and (not ready or session.ready)
-                and (not tool_reply or session.tool_finished)
+            if ticket is not None and (
+                ticket.error or (ticket.response and not ticket.response.get("success"))
             ):
-                return ticket.response
+                raise AgentError("Pi rejected the host command")
+            if ticket is None or ticket.finished:
+                response = ticket.response if ticket is not None else None
+                if (
+                    due_message is not None and observation.running and time.monotonic() < deadline
+                    and (text := due_message())
+                ):
+                    # Pi chooses whether to steer or start a prompt when it receives this.
+                    starts_before_notice = state.agent_starts
+                    ticket = self._send(
+                        session, {"type": "prompt", "streamingBehavior": "steer", "message": text},
+                    )
+                elif (
+                    (not settle or state.settled)
+                    and (not ready or session.ready)
+                    and (not tool_reply or session.tool_finished)
+                    # A settled event from the prior turn does not settle a newly started one.
+                    and (
+                        starts_before_notice is None or state.agent_starts > starts_before_notice
+                        or (response or {}).get("data", {}).get("disposition") != "started"
+                    )
+                ):
+                    return response
             self._wait_for_rpc(session, observation, deadline)
 
     def _dispatch_pending_tools(self, session: _Session, deadline: float) -> None:
@@ -675,15 +694,6 @@ class PiAgents:
                 f"reason={reason}; returncode={observation.returncode}"
             )
         time.sleep(min(0.005, max(0, deadline - time.monotonic())))
-
-    def _wait_for_wake(self, session: _Session, deadline: float) -> None:
-        session.handle.state.settled = False
-        while True:
-            observation = self._poll(session)
-            self._dispatch_pending_tools(session, deadline)
-            if session.handle.state.settled:
-                return
-            self._wait_for_rpc(session, observation, deadline)
 
     def _launch(
         self,
@@ -1033,7 +1043,20 @@ class PiAgents:
         tools: ToolHandlers,
         extra_mounts: tuple[RestrictedMount, ...] = (),
         background_work: Callable[[], bool] | None = None,
+        timed_message: tuple[float, Callable[[], str | None]] | None = None,
     ) -> str | None:
+        """Evaluate the optional timed message once at its monotonic time, while live.
+
+        The message callback can return None to skip sending it.
+        """
+        def due_message() -> str | None:
+            nonlocal timed_message
+            if timed_message is not None and time.monotonic() >= timed_message[0]:
+                _, build = timed_message
+                timed_message = None
+                return build()
+            return None
+
         effective = min(self.deadline, deadline)
         if time.monotonic() >= effective:
             raise AgentError("Role deadline exceeded")
@@ -1118,6 +1141,10 @@ class PiAgents:
                 prompt = message(
                     session.fresh, session.interrupted, previous, session.worker_resources,
                 )
+                run_turn = (
+                    self._command if timed_message is None
+                    else partial(self._command, due_message=due_message)
+                )
                 retries: set[str] = set()
                 reminded = waiting = False
                 while True:
@@ -1126,13 +1153,10 @@ class PiAgents:
                         restart_note, waiting = note, False
                     session.last_provider_error = None
                     session.reply_text = ""
-                    if waiting:
-                        self._wait_for_wake(session, effective)
-                    else:
-                        self._command(
-                            session, {"type": "prompt", "message": (restart_note or "") + prompt},
-                            effective, settle=True,
-                        )
+                    command = None if waiting else {
+                        "type": "prompt", "message": (restart_note or "") + prompt,
+                    }
+                    run_turn(session, command, effective, settle=True)
                     fields = {
                         "role": role,
                         "instance": session.private.name,

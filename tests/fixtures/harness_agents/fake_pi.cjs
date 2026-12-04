@@ -25,6 +25,7 @@ let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
       }).length
     : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
 let used = 0, prompts = 0;
+let onSteer;
 const pendingTools = new Map();
 const tool = (name, args, call_id = `${name}_${++callSequence}`, background = false) => new Promise(resolve => {
   pendingTools.set(call_id, {name, resolve, background});
@@ -70,6 +71,12 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     return;
   }
   if (command.type !== 'prompt') { reply({}); return; }
+  if (command.streamingBehavior === 'steer' && onSteer) {
+    reply({disposition:'queued'});
+    onSteer();
+    onSteer = undefined;
+    return;
+  }
   ++prompts;
   const request = Object.assign({}, ...fixture_requests);
   const workspace = request.workspace || process.cwd();
@@ -147,6 +154,13 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   let questionAnswer;
   if (request.fake === 'question') {
     questionAnswer = (await tool('ask_planner', {question:request.question})).result?.answer;
+  }
+  if (request.fake === 'timed_message' && prompts === 1) {
+    if (request.idle) {
+      out({type:'agent_settled'});
+      return;
+    }
+    await new Promise(resolve => { onSteer = resolve; });
   }
   if (request.fake === 'background_bash' && prompts === 1) {
     const status = statusText => out({type:'extension_ui_request', method:'setStatus',

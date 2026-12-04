@@ -126,7 +126,8 @@ a reminder: the host checks its active GPU jobs and completion notices still in 
 `extension_ui_request` / `setStatus` for `async-bash` (running jobs or results
 awaiting delivery). The next completion notice can wake the worker. The role deadline
 still applies. Once the worker settles with no background work, the ordinary reminder
-rule applies.
+rule applies. Callers of `PiAgents.act` can also supply a one-shot timed message for a live
+session. Pi queues it as steering while running or starts a prompt if idle.
 
 ### Worker ↔ planner questions
 

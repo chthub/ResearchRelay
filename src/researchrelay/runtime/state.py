@@ -12,10 +12,13 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
 class PiState:
     settled: bool = False
     async_bash_pending: bool = False
+    agent_starts: int = 0
 
     def observe(self, event: dict) -> None:
         """Only native events change observed state; a response is never completion."""
         kind = event.get("type")
+        if kind == "agent_start":
+            self.agent_starts += 1
         if kind in {"agent_start", "turn_start"}:
             self.settled = False
         elif kind == "agent_settled":
