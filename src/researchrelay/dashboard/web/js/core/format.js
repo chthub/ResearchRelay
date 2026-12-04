@@ -9,7 +9,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // Studies and candidates share one numbering; number 0 is the fixed baseline.
 const expLabel = (n, kind) => n === 0 ? "Baseline" : `${kind === "study" ? "Study" : "Experiment"} ${n}`;
 // The scoring attempt a checked fact was computed from: the evaluator's "execution_31" reads "scoring run 31".
-const fmtAttempt = a => String(a).replace(/^execution_(\d+)$/, `${T.scoring_run} $1`);
+const fmtAttempt = a => /^\d+$/.test(String(a)) ? `attempt ${a}` : String(a).replace(/^execution_(\d+)$/, `${T.scoring_run} $1`);
 // Several numbers in one phrase, grouped by kind: "Experiment 2, 4 and Study 1".
 function expList(ns, kindOf) {
   const studies = ns.filter(n => n !== 0 && kindOf(n) === "study"), rest = ns.filter(n => n !== 0 && kindOf(n) !== "study");
