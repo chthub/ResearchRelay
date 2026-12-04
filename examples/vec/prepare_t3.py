@@ -26,11 +26,11 @@ Finalization runs the unchanged predictor on public E8.75 wild-type reference an
 prediction.h5ad for T3:bcatenin; it receives no private truth. Development fraction=0.1 and
 scorer seed=1000 provide a quick engineering smoke, not the full evaluation.
 
-No goal_score is configured. Engineering success means the worker runs, the evaluator
-returns a valid score row, and finalization produces the correctly named, structurally valid
-delivery file. Missing numeric goal means passed=false and does not indicate implementation
-failure. Report workflow validation, not scientific improvement or official score; do not
-claim β-catenin prediction accuracy without its truth."""
+No numeric target is configured, so the evaluator reports goal not met (passed=false) for any
+valid result. Engineering success means the worker runs, the evaluator returns a valid score
+row, and finalization produces the correctly named, structurally valid delivery file. Report
+workflow validation, not scientific improvement or official score; do not claim β-catenin
+prediction accuracy without its truth."""
 
 
 RESEARCH_INSTRUCTIONS = """Implement predict.py REQUEST_JSON OUTPUT_DIRECTORY
@@ -65,7 +65,8 @@ This is 10 rows for one prediction and one embryo, not T1's 100-row generation p
 Compare the exact same draw seeds against both the fixed comparator and the implementation
 parent. The evaluator returns score and metrics.rows with raw/skill components; it does not
 return T1's effective_improvement, component_scores or seed_comparison fields.
-Passed means the numeric target alone. Reviewers judge method evidence and goal_met separately.
+The evaluator reports goal met (passed=true) when the mean Gata4 development score across
+the scoring draws reaches 80 points. Finish review also judges method evidence.
 No Ctnnb1 truth is available; Gata4 performance does not measure Ctnnb1 accuracy.
 
 Held-out data include Ctnnb1 perturbations/phenocopies at comparable stages and gene-level

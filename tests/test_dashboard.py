@@ -179,6 +179,7 @@ def test_summary_displays_checked_and_legacy_contributions(tmp_path):
             "status": "checked",
             "statement": "The score improved on development.",
             "checked": "Gain: 0.05",
+            "checked_attempts": {"1": "execution_2", "0": "execution_1"},
             "decided_by": "command",
         },
         {

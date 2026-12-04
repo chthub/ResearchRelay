@@ -1,6 +1,6 @@
 {
   "name": "vec_t3",
-  "instructions": "Implement predict.py REQUEST_JSON OUTPUT_DIRECTORY. Use only request.inputs and request.parameters; write the named H5AD forecasts with exact phase-specific panel gene order. phase=delivery uses delivery_board and delivery input overrides. See README.md in this example.",
+  "instructions": "Implement predict.py REQUEST_JSON OUTPUT_DIRECTORY. Use only request.inputs and request.parameters; write the named H5AD forecasts with exact phase-specific panel gene order. phase=delivery uses delivery_board and delivery input overrides. No numeric target is configured, so the evaluator reports goal not met (passed=false) for any valid result. See README.md in this example.",
   "inputs": {
     "panels": "/REPLACE/public/T3/panel",
     "training": "/REPLACE/public/T3/training",

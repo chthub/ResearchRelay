@@ -7,6 +7,11 @@ import json
 from .plugins import contributions
 from .requests import experiment_label
 
+_DEADLINE_NOTICE = (
+    "The run ends when the time is up; without a selected candidate that has passed "
+    "finish review nothing is delivered."
+)
+
 
 def _label(label: str, value) -> str:
     return f"{label}: {value}" if value else ""
@@ -19,10 +24,13 @@ def _score(evaluation: dict) -> str:
     if not evaluation.get("valid"):
         status = "invalid"
     elif evaluation.get("passed"):
-        status = "valid, passes the evaluator's goal"
+        status = "valid; goal met"
     else:
-        status = "valid, does not pass the evaluator's goal"
-    return f"Score {score:.4g} ({status})." if score is not None else f"Evaluation {status}."
+        status = "valid; goal not met"
+    verdict = f"Score {score:.4g} ({status})." if score is not None else f"Evaluation {status}."
+    if feedback := evaluation.get("feedback"):
+        return f"{verdict} {feedback}"
+    return verdict
 
 
 def _metrics(evaluation: dict) -> str:
@@ -124,6 +132,7 @@ def _task_blocks(role: str, request: dict) -> list[str]:
             )
             if limits
             else "",
+            _DEADLINE_NOTICE if limits else "",
         ),
     ]
 
@@ -181,10 +190,14 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
         and "remaining_candidates" in request
     ):
         status.append(f"Experiments left: {request['remaining_candidates']}.")
+    deadline_notice = request.get("deadline_notice")
     if "remaining_wall_seconds" in request and (
-        round(request["remaining_wall_seconds"] / 60) != round(limits.get("seconds", -60) / 60)
+        deadline_notice
+        or round(request["remaining_wall_seconds"] / 60) != round(limits.get("seconds", -60) / 60)
     ):
         status.append(f"Time left: {request['remaining_wall_seconds'] / 60:.0f} min.")
+        if deadline_notice and not limits:
+            status.append(_DEADLINE_NOTICE)
     if "remaining_model_calls" in request:
         if request["remaining_model_calls"] != limits.get("calls"):
             status.append(f"Model calls left: {request['remaining_model_calls']}.")
@@ -252,7 +265,10 @@ def _review_update(update: dict, result: dict) -> str:
     if update["status"] == "accepted":
         return _lines(
             f"{label} was accepted after review."
-            + (f" Updated {_score(evaluation or {}).lower()}" if update["score_changed"] else ""),
+            + (
+                " Updated " + _score(evaluation or {}).replace("Score ", "score ", 1)
+                if update["score_changed"] else ""
+            ),
             _metrics(evaluation or {}) if update["score_changed"] else "",
             update.get("feedback") or "",
         )
@@ -343,9 +359,6 @@ def _repair(request: dict, previous: dict, initial: bool) -> list[str]:
         if feedback != already_sent
         else "The review findings still apply.",
         _evaluation(evaluation, request.get("evaluation_path")),
-        _label("Previous evaluation feedback", evaluation.get("feedback"))
-        if evaluation.get("feedback") != feedback
-        else "",
         "Repair the implementation in place without changing the hypothesis.",
     ]
 

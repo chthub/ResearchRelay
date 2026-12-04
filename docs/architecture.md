@@ -61,7 +61,10 @@ flowchart LR
    evidence and submit a conclusion without generation or scoring. The reviewer checks each study
    immediately; an approved study is `accepted`, and its finding goes to the planner.
    Batch mode reports once the submitted batch finishes. Rolling mode reports new results as
-   experiments finish and groups arrivals while the planner is busy.
+   experiments finish and groups arrivals while the planner is busy. Once per run, the rolling
+   wait also ends when only 10 % of the wall-time budget remains and there is no selection.
+   The planner gets a normal turn even when no worker slot is free. The reminder explains
+   that delivery requires a selection approved in finish review.
 3. **Review on use.** Naming a scored candidate as a parent, delivery selection, or contribution
    claim triggers review.
    `_dispatch_ready` runs one review for a parent even if several children are waiting. Independent
@@ -75,15 +78,16 @@ flowchart LR
    evaluation was invalid. Fingerprints cover relative paths, SHA-256 file digests and symlink
    target text, with the same documentation and cache exclusions as before.
 4. **Stop and select.** Delivery can use the baseline or a candidate; studies cannot be selected.
-   If a selection cannot be accepted, the planner chooses again. The host never ranks candidates
-   or stops on its own. In rolling mode a stop while work remains drains admitted experiments;
+   If a selection cannot be accepted, the planner chooses again. The host never ranks or
+   selects candidates. In rolling mode a stop while work remains drains admitted experiments;
    the planner then sees the remaining results and makes its final decision. Tasks can declare
    contribution kinds and a command (`harness/plugins/contributions.py`). After the selection
    is accepted, the plugin settles review-on-use for claimed candidates and sends a snapshot of
    the claims, experiments, full evaluations and measured costs to the command. The command
    decides task-specific merit; a claim cannot stand if its experiment was not accepted.
-   A command pass records `checked` rather than `accepted`. A claim keeps its `statement`
+   A command pass records `checked` until wording review. A claim keeps its `statement`
    separately from `checked`, the command's reason or the finish reviewer's finding.
+   `checked_attempts` identifies the scoring execution or study attempt behind each reference.
    Command failures and malformed output leave affected claims unassessed without changing
    the selection. Assessment runs are recorded by `contribution_assessment_start` and
    `contribution_assessment_end`.
@@ -97,7 +101,10 @@ flowchart LR
    the review of its wording goes in `feedback`. The planner can correct or withdraw claims
    rejected at assessment or for overbroad wording in one follow-up turn. Edited claims run
    through the command and, if needed, return to finish review without reopening delivery.
-   Unchanged claims retain their verdicts. A delivery repair does not reopen claim assessment.
+   After a successful delivery repair, the command reassesses claims that name the repaired
+   experiment as their subject or comparator. The second finish review sees the updated facts;
+   rejected claims keep the command's new reasons without another planner correction round.
+   Claims unrelated to the repair retain their verdicts.
    Only an approved delivery is published, with an atomic directory rename to `delivery/`.
 
 The budgets are run-wide: wall-clock seconds, experiment count (`candidates` counts both
@@ -235,9 +242,10 @@ role mounts against private paths (see [audit plugins](#offline-audit)).
 
 ### Statistical gates are task policy
 
-The core treats `score` as a number to report and `passed` as the evaluator's own verdict.
-A task that wants a stricter definition of improvement implements it in its scorer.
-`examples/vec/t1_score.py` is one example. It pairs candidate and baseline over 10 training
+The core treats `score` as a number to report and shows `passed` as `goal met` or `goal not met`
+for valid evaluations, followed by any evaluator feedback. The finish reviewer decides the
+run's `goal_met` separately. A task that wants a stricter definition of improvement implements
+it in its scorer. `examples/vec/t1_score.py` is one example. It pairs candidate and baseline over 10 training
 and generation seeds × 10 scoring subsamples. It averages within generation seed and reports
 a 95% t interval of the seed-level gain. `effective_improvement` is true only when the lower
 bound is above zero, and below that the reported score is clamped to the baseline's. The VEC

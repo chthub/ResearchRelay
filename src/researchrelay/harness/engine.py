@@ -46,6 +46,8 @@ from .task import (
     write_text,
 )
 
+_PLANNER_DEADLINE_FRACTION = 0.10
+
 
 class Agents(Protocol):
     @property
@@ -240,6 +242,7 @@ class _Worker:
     attempt: int
     prior_evaluation: dict | None
     prior_fingerprint: dict[str, str] | None
+    prior_execution: str | None
 
 
 class Harness:
@@ -343,6 +346,8 @@ class Harness:
         if self.rolling:
             self.notified_experiments = set(restored["planner_notified_experiments"])
             self.deferred_stop = restored["planner_deferred_stop"]
+            if restored.get("planner_deadline_notice_sent"):
+                self.state["planner_deadline_notice_sent"] = True
         self.pending = list(resume.pending)
         self.requested_selection = restored.get("requested_selection")
         self.review_updates = list(restored.get("review_updates", []))
@@ -630,6 +635,7 @@ class Harness:
             attempt,
             prior_evaluation,
             prior_fingerprint,
+            previous.get("evaluation_execution") if previous else None,
         )
 
     def _work(self, job: _Worker) -> dict:
@@ -722,6 +728,7 @@ class Harness:
 
     def _score_candidate(self, job: _Worker) -> dict:
         candidate = job.workspace / "output"
+        execution = None
         try:
             candidate.mkdir(exist_ok=True)
             fingerprint = evaluation_fingerprint(self.task, candidate)
@@ -735,6 +742,7 @@ class Harness:
                 and fingerprint == job.prior_fingerprint
             ):
                 evaluation = job.prior_evaluation
+                execution = job.prior_execution
                 with span(
                     self.directory,
                     "scoring",
@@ -745,13 +753,15 @@ class Harness:
                     self._record("evaluation_reused", experiment=job.number, attempt=job.attempt)
             else:
                 self._record("evaluating", candidate=str(candidate.relative_to(self.directory)))
-                evaluation = self.evaluator.evaluate(candidate, experiment=job.number).to_dict()
+                scored = self.evaluator.evaluate(candidate, experiment=job.number)
+                evaluation, execution = scored.to_dict(), scored.execution
         evaluation_file = job.workspace / "evaluation.json"
         evaluation_path = self._shared_path(evaluation_file)
         write_json(evaluation_file, evaluation)
         return {
             "evaluation": evaluation,
             "evaluation_fingerprint": fingerprint,
+            "evaluation_execution": execution,
             "reported_metrics": self.task.reported_metrics(evaluation["metrics"]),
             "evaluation_path": evaluation_path,
         }
@@ -930,7 +940,7 @@ class Harness:
         pending = {item["number"] for item in self.pending}
         return [item for item in self.history if item["number"] not in pending]
 
-    def _plan(self) -> bool:
+    def _plan(self, *, deadline_notice: bool = False) -> bool:
         with self.planner_lock:
             with self.lock:
                 history = self._finished_history()
@@ -976,6 +986,7 @@ class Harness:
                         "experiment_limit": self.limits.candidates,
                         "remaining_candidates": self.limits.candidates - self.admitted,
                         "remaining_wall_seconds": max(0, self.deadline - time.monotonic()),
+                        **({"deadline_notice": True} if deadline_notice else {}),
                         "remaining_model_calls": remaining_calls,
                         "completed_experiments": completed,
                         "review_updates": updates,
@@ -1082,11 +1093,24 @@ class Harness:
                         self._deferred_review, parent, trigger="parent"
                     )
 
-    def _wait_for_work(self, futures: dict[int, Future[dict]]) -> None:
+    def _planner_notice_at(self) -> float | None:
+        if (
+            self.selection is not None
+            or self.requested_selection is not None
+            or self.deferred_stop
+            or self.state.get("planner_deadline_notice_sent")
+        ):
+            return None
+        return self.deadline - self.state["effective_seconds"] * _PLANNER_DEADLINE_FRACTION
+
+    def _wait_for_work(
+        self, futures: dict[int, Future[dict]], *, wake_at: float | None = None
+    ) -> None:
+        until = self.deadline if wake_at is None else wake_at
         if not wait(
-            futures.values(), timeout=max(0, self.deadline - time.monotonic()),
+            futures.values(), timeout=max(0, until - time.monotonic()),
             return_when=FIRST_COMPLETED,
-        ).done:
+        ).done and time.monotonic() >= self.deadline:
             raise TimeoutError("Run time budget exhausted")
 
     def _rolling_research(self) -> None:
@@ -1096,16 +1120,20 @@ class Harness:
             futures: dict[int, Future[dict]] = {}
             while True:
                 self._dispatch_ready(pool, futures)
+                notice_at = self._planner_notice_at()
+                deadline_notice = notice_at is not None and time.monotonic() >= notice_at
                 with self.lock:
-                    plan = not self.pending or (
+                    plan = deadline_notice or not self.pending or (
                         not self.deferred_stop
                         and (self.review_updates or self._completed(self._finished_history()))
                     )
+                    if deadline_notice:
+                        self.state["planner_deadline_notice_sent"] = True
                 if plan:
-                    if self._plan():
+                    if self._plan(deadline_notice=deadline_notice):
                         break
                 else:
-                    self._wait_for_work(futures)
+                    self._wait_for_work(futures, wake_at=notice_at)
         self.agents.begin_worker_batch(1)
 
     def _run_pending(self) -> None:
@@ -1131,7 +1159,7 @@ class Harness:
             self.directory,
             claims,
             history=lambda: self.history,
-            baseline=self.baseline,
+            baseline=self.selection if self.selection["number"] == 0 else self.baseline,
             selection=self.selection,
             execute=self.evaluator.assess_contributions,
             review=partial(self._deferred_review, trigger="contribution"),
@@ -1239,6 +1267,15 @@ class Harness:
             if repaired["status"] != "accepted":
                 self._record("finish_repair_failed")
                 return False
+            reassessed = contributions.reassess(
+                self.state.get("contributions", []),
+                repaired["number"],
+                assess=partial(self._assess_contributions, round_number=2),
+            )
+            if reassessed:
+                self._record(
+                    "contributions_reassessed", **reassessed, contributions_reviewed=False,
+                )
         return False
 
     def _finish_contributions(
@@ -1251,7 +1288,7 @@ class Harness:
         assert declaration is not None
         records = contributions.apply_finish(request["contributions"], review)
         self._record("contributions_reviewed", contributions=records, contributions_reviewed=True)
-        if self.agents.available_model_calls < 2:
+        if request["repair_round"] or self.agents.available_model_calls < 2:
             return
         corrected = contributions.correct(
             records,
@@ -1311,6 +1348,7 @@ class Harness:
                     "summary": "Supplied baseline",
                     "evaluation_path": "/work/baseline-evaluation.json",
                     "evaluation": evaluation.to_dict(),
+                    "evaluation_execution": evaluation.execution,
                     "reported_metrics": self.task.reported_metrics(
                         evaluation.metrics, baseline=True
                     ),

@@ -426,10 +426,14 @@ def assess(
                     decided_by="experiment_reviewer" if evidence else None,
                     checked=f"{label} was not accepted: {reason}",
                 )
+        assessed_history = history()
+        by_number = {item["number"]: item for item in assessed_history}
+        if baseline is not None:
+            by_number[0] = baseline
         outcomes = {}
         try:
             raw = execute(
-                assessment_request(run, claims, history(), baseline, selection), selection
+                assessment_request(run, claims, assessed_history, baseline, selection), selection
             )
             outcomes = _verdicts(
                 raw.get("verdicts"),
@@ -446,13 +450,45 @@ def assess(
             elif index in outcomes:
                 verdict = outcomes[index]
                 status = "checked" if verdict["verdict"] == "accepted" else verdict["verdict"]
-                decision = dict(status=status, decided_by="command", checked=verdict["reason"])
+                attempts = {}
+                for number in (claim["experiment"], claim.get("versus")):
+                    if number is not None:
+                        item = by_number[number]
+                        attempt = item.get("evaluation_execution") or item.get("attempt")
+                        if attempt is not None:
+                            attempts[str(number)] = attempt
+                decision = dict(
+                    status=status, decided_by="command", checked=verdict["reason"],
+                    checked_attempts=attempts,
+                )
             else:
                 decision = dict(status="not_assessed", decided_by=None, checked=None)
             records.append({**claim, "index": index, **decision})
     return {
         "contributions": records,
         **({"contributions_error": error} if error is not None else {}),
+    }
+
+
+def reassess(records: list[dict], experiment: int, *, assess: Callable[[list[dict]], dict]) -> dict:
+    affected = [
+        record for record in records
+        if experiment in (record["experiment"], record.get("versus"))
+    ]
+    if not affected:
+        return {}
+    claims = [
+        {key: record[key] for key in ("experiment", "kind", "statement", "versus") if key in record}
+        for record in affected
+    ]
+    assessment = assess(claims)
+    updated = {
+        before["index"]: {**after, "index": before["index"]}
+        for before, after in zip(affected, assessment["contributions"], strict=True)
+    }
+    return {
+        **assessment,
+        "contributions": [updated.get(record["index"], record) for record in records],
     }
 
 

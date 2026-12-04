@@ -6,7 +6,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import file_digest, sha256
 from pathlib import Path
@@ -330,7 +330,7 @@ class EvaluatorRunner:
                 error_type=type(error).__name__,
             )
             raise RelayError(f"Invalid evaluator result at {result}: {error}") from error
-        return evaluation
+        return replace(evaluation, execution=result.parent.parent.name)
 
     def assess_contributions(self, request: dict, selection: dict) -> dict:
         declaration = self.task.contributions

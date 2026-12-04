@@ -482,6 +482,8 @@ class Evaluation:
     passed: bool = False
     metrics: dict = field(default_factory=dict)
     feedback: str = ""
+    # Host execution metadata is not part of the scorer's JSON contract.
+    execution: str | None = field(default=None, compare=False)
 
     @classmethod
     def parse(cls, value: dict) -> Evaluation:

@@ -8,15 +8,17 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import wait as wait_futures
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 
 import pytest
 from harness_role_helpers import ScriptedRole, feed_scripted_requests
 
 from researchrelay.harness import agents as agent_module
-from researchrelay.harness import pi_launch
+from researchrelay.harness import engine, pi_launch
 from researchrelay.harness.agents import PiAgents
 from researchrelay.harness.engine import Harness, run_role
 from researchrelay.harness.resume import load_resume
@@ -214,7 +216,9 @@ def harness(
         tmp_path / "run",
         agents=agents,
         evaluator=evaluator,
-        limits=Limits(candidates=candidates, max_workers=workers, planner_mode=planner_mode),
+        limits=Limits(
+            seconds=15, candidates=candidates, max_workers=workers, planner_mode=planner_mode,
+        ),
         deadline=time.monotonic() + 15,
     )
     original = instance._record
@@ -561,6 +565,61 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path,
     assert waited["experiments"] == []
     assert waited.get("text") == ("Waiting for the remaining results." if plain_text else None)
     assert agents.peak == 3
+
+
+def test_rolling_wakes_planner_once_at_deadline_threshold(tmp_path: Path, monkeypatch):
+    trace = Trace()
+    agents = GatedAgents([proposal("A", "B"), proposal()], ["A", "B"], trace)
+    instance = harness(
+        tmp_path, agents, OrderedEvaluator(trace), candidates=2, workers=1, planner_mode="rolling",
+    )
+    now = instance.deadline - 15
+    timeouts = []
+    notices = []
+
+    def wait_for_work(futures, *, timeout, return_when):
+        nonlocal now
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            wait(agents.started["A"])
+            now += timeout
+            return wait_futures(futures, timeout=0, return_when=return_when)
+        for release in agents.release.values():
+            release.set()
+        return wait_futures(futures, timeout=3, return_when=return_when)
+
+    planning = agents.reply
+
+    def reply(role, request, *, message, **kwargs):
+        if role == "planner" and request.get("deadline_notice"):
+            assert request["free_worker_slots"] == 0
+            assert [item["number"] for item in request["running_experiments"]] == [1]
+            assert [item["number"] for item in request["queued_experiments"]] == [2]
+            assert not request["completed_experiments"]
+            notices.append(message(False, False, {}, ""))
+        return planning(role, request, **kwargs)
+
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(engine, "wait", wait_for_work)
+    monkeypatch.setattr(agents, "reply", reply)
+    assert instance.run()["status"] == "completed"
+    assert timeouts[:2] == [13.5, 1.5]
+    assert len(notices) == 1
+    assert (
+        "Time left: 0 min. The run ends when the time is up; without a selected candidate "
+        "that has passed finish review nothing is delivered."
+    ) in notices[0]
+
+
+def test_rolling_deadline_notice_skips_existing_selection(tmp_path: Path):
+    trace = Trace()
+    agents = GatedAgents([], [], trace)
+    instance = harness(
+        tmp_path, agents, OrderedEvaluator(trace), candidates=1, workers=1, planner_mode="rolling",
+    )
+    assert instance._planner_notice_at() is not None
+    instance.selection = {"number": 1}
+    assert instance._planner_notice_at() is None
 
 
 def test_rolling_children_share_one_parent_review_across_plans(tmp_path: Path):

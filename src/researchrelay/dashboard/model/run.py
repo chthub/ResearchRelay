@@ -399,6 +399,7 @@ def summary(run, profiles) -> dict:
                                 "statement",
                                 "versus",
                                 "checked",
+                                "checked_attempts",
                                 "feedback",
                                 "decided_by",
                                 "reason",

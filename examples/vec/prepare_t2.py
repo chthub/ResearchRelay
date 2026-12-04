@@ -29,9 +29,10 @@ heart.h5ad for T2:heart:test_extrap (E12.5). Development truth is private to
 evaluator; do not search for or infer it. Public training stages and development
 references are listed in inputs. fraction=0.1 and scorer seed=1000 are an
 abbreviated engineering-flow smoke check, not the full official or prior
-evaluation protocol. No goal_score is configured: goal_met is judged by
-successful execution, valid scoring records, and both correctly named,
-structurally valid delivery files; numerical improvement is not required.
+evaluation protocol. No numeric target is configured, so the evaluator reports goal not met
+(passed=false) for any valid result. Finish review judges goal_met by successful execution,
+valid scoring records, and both correctly named, structurally valid delivery files; numerical
+improvement is not required.
 Report that this is an engineering workflow result, not an official score. Do
 not claim test performance without test truth.
 """
@@ -68,7 +69,9 @@ Research success additionally needs at least two genuinely different implemented
 that pass result review and evidence for the selected independent contribution.
 Valid negative results count toward method coverage; tuning and combinations do not
 by themselves add methods. Below 80, deliver the best supported usable result and
-report goal_met=false. Passed checks only the numeric target; review judges research criteria.
+report goal_met=false. The evaluator reports goal met (passed=true) when the weighted mean
+of the development board scores across the scoring draws reaches 80 points. Finish review
+also judges the research criteria.
 
 The fixed baseline in /materials/baseline is experiment 1 from prior run 8608888.
 The default package's original development mean is 67.0499614846879 across 30 rows.
@@ -162,7 +165,9 @@ Research success additionally needs at least two genuinely different implemented
 that pass result review and evidence for the selected independent contribution.
 Valid negative results count toward method coverage; tuning and combinations do not
 by themselves add methods. Below 80, deliver the best supported usable result and
-report goal_met=false. Passed checks only the numeric target; review judges research criteria.
+report goal_met=false. The evaluator reports goal met (passed=true) when the mean embryo
+interpolation score across the development scoring draws reaches 80 points. Finish review
+also judges the research criteria.
 
 The fixed baseline in /materials/baseline is experiment 1 from prior run 8608888, the officially
 scored embryo code. Its embryo development mean is 70.94 over 10 rows (fraction=0.1,

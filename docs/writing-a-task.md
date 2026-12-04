@@ -119,7 +119,11 @@ The scorer writes one JSON object:
 - `passed`: the evaluator's own verdict that the goal is met; defaults to `false`.
 - `metrics`: a JSON object with finite values. Include at least two meaningful sub-metrics
   so the planner can see what changed even when the total score stays the same.
-- `feedback`: diagnostic text; defaults to an empty string.
+- `feedback`: diagnostic text shown immediately after the verdict; defaults to an empty string.
+
+Task instructions must explain in plain words what the evaluator's `passed` verdict means for
+this task: what the goal is and how it is measured. Roles see it as `goal met` or `goal not met`
+for valid evaluations.
 
 Use `report_metrics` to select the sub-metrics shown next to the score. Dots address nested
 values, for example `by_dataset_mae_pp.dataset_a`. A key naming an object reports its direct
@@ -197,24 +201,29 @@ with `phase: "contributions"` and these extra fields:
 Each `cost` includes `gpu_job_count`, `gpu_seconds` (device count times recorded run
 duration, excluding queue time; null if unknown), and `worker_wall_seconds` (sum of
 recorded worker turns, including repairs). `model_calls` and `model_cost_usd` are included
-when measured and attributable; USD is Pi's API-equivalent cost. Assessment uses the
-evidence available at stop, before any delivery repair.
+when measured and attributable; USD is Pi's API-equivalent cost. Assessment first uses the
+evidence available at stop.
 
 Write `{"verdicts": [{"index": 0, "verdict": "accepted", "reason": "..."}]}` with exactly
 one verdict per request claim. Use `accepted`, `rejected`, or `needs_review` when the
 command cannot decide from its inputs. Reasons are shown to research roles; include
 no private inputs or truth. Describe the measured fact and its scope (data, metric and
-comparator) in the reason for an `accepted` verdict. The host records that verdict as
-`checked` until the finish reviewer confirms the planner's wording stays within the fact.
+comparator) in the reason for an `accepted` verdict. For a measured claim that fails, include
+the measurements in the rejection reason. The host records a command acceptance as `checked`
+until the finish reviewer confirms the planner's wording stays within the fact.
 The finish reviewer decides `needs_review` claims from the run's evidence. Both checks
 are independent of the delivery verdict.
 
 The planner may keep, revise or withdraw claims rejected at assessment or for
 overbroad wording in one correction round. Edited claims are sent in one new batch,
-indexed within that batch, then reviewed if needed. Unchanged claims retain their verdicts.
+indexed within that batch, then reviewed if needed. After a successful delivery repair, the
+command reassesses only claims referencing the repaired experiment, before the second finish
+review. There is no additional planner correction round.
 Command errors and invalid output leave affected claims `not_assessed` without changing
 the selection. Final `result.json` records the planner's `statement`, `checked` fact,
-status and deciding role or command, with separate `feedback` for wording reviews.
+status and deciding role or command, with separate `feedback` for wording reviews. For command
+verdicts, `checked_attempts` maps experiment numbers (including `0` for the baseline) to scoring
+execution IDs such as `execution_2` or to worker attempt numbers for evidence without scoring.
 Tasks that omit the declaration do not get contribution fields.
 
 For the single-kind declaration above, an example `assess.py` is:

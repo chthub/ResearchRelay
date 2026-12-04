@@ -3,6 +3,7 @@
 import json
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -317,6 +318,74 @@ def test_stop_review_assessment_correction_and_finish(tmp_path, task_path, repea
     ]
 
 
+@pytest.mark.parametrize("answer", [43, 44], ids=["updated-fact", "rejected-claim"])
+def test_finish_repair_reassesses_referenced_contributions(tmp_path, task_path, answer):
+    enable(task_path, declaration())
+    unaffected = claim(2, "At least as good as the baseline", versus=0)
+    subject = claim(1, "At least as good as the baseline", versus=0)
+    comparator = claim(2, "At least as good as Experiment 1", versus=1)
+    agents = ClaimAgents(
+        [unaffected, subject, comparator], [],
+        reviews=("approve", "approve", "revise", "approve", "approve"),
+    )
+    agents.answers = iter((42, 42, answer))
+    agents.proposals[0]["experiments"].append(
+        {"instruction": "Comparator", "kind": "candidate", "parent": 0}
+    )
+    agents.proposals[1]["selection"] = 1
+
+    class RepairEvaluator(FakeEvaluator):
+        def __init__(self):
+            super().__init__()
+            self.requests: list[dict] = []
+
+        def evaluate(self, candidate, *, experiment):
+            evaluation = super().evaluate(candidate, experiment=experiment)
+            return replace(evaluation, execution=f"execution_{len(self.evaluated)}")
+
+        def assess_contributions(self, request, selection):
+            self.requests.append(request)
+            scores = {
+                item["number"]: item["evaluation"]["score"] for item in request["experiments"]
+            }
+            scores[0] = request["baseline"]["score"]
+            rows = []
+            for index, row in enumerate(request["claims"]):
+                score, versus = scores[row["experiment"]], scores[row["versus"]]
+                rows.append({
+                    "index": index,
+                    "verdict": "accepted" if score >= versus else "rejected",
+                    "reason": f"Development score {score} vs. {versus} (gain {score - versus}).",
+                })
+            return {"verdicts": rows}
+
+    evaluator = RepairEvaluator()
+    result, _, _, _ = run(
+        tmp_path, task=Task.load(task_path), agents=agents, evaluator=evaluator, candidates=2,
+    )
+    assert result["status"] == "completed", result
+    assert len(agents.calls["planner"]) == 2  # No correction round after repair.
+    assert [r["claims"] for r in evaluator.requests] == [
+        [unaffected, subject, comparator], [subject, comparator],
+    ]
+    first, second = [call["request"] for call in agents.calls["finish_reviewer"]]
+    assert first["contributions"][1]["checked_attempts"] == {"1": "execution_2", "0": "execution_1"}
+    rows = second["contributions"]
+    assert [row["index"] for row in rows] == [0, 1, 2]
+    assert rows[0] == result["contributions"][0]
+    assert rows[0]["status"] == "accepted"
+    assert rows[0]["checked"] == first["contributions"][0]["checked"]
+    assert rows[1]["checked_attempts"] == {"1": "execution_4", "0": "execution_1"}
+    assert rows[2]["checked_attempts"] == {"2": "execution_3", "1": "execution_4"}
+    assert rows[1]["checked"] == (
+        f"Development score {42 - answer} vs. -1 (gain {43 - answer})."
+    )
+    assert rows[1]["status"] == ("checked" if answer == 43 else "rejected")
+    assert [row["status"] for row in result["contributions"]] == [
+        "accepted", "accepted" if answer == 43 else "rejected", "accepted",
+    ]
+
+
 def test_nonaccepted_candidate_cannot_carry_a_claim(tmp_path, task_path):
     enable(task_path, declaration())
     row = claim()
@@ -427,6 +496,11 @@ assert payload['experiments'][0]['evaluation']['score'] > payload['baseline']['s
     ]
     if scenario == "accepted":
         assert event["status"] == "ok" and "contributions_error" not in result
+        assert records[0]["checked_attempts"] == {
+            str(event["experiment"]): event["execution"]
+            for _, event in read_jsonl(root / "events.jsonl")
+            if event["type"] == "scoring_end"
+        }
     else:
         assert event["status"] == "error" and event["error"] == result["contributions_error"]
         assert (

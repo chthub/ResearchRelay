@@ -46,8 +46,11 @@ The selected package and host evaluation are authoritative when a package overri
 The final development-score target is 80 headline points. Maximize performance
 within the experiment allowance; a gain of +1 is not a stopping or success target.
 The scoring baseline stays fixed. effective_improvement means the 95% seed-level
-gain interval is above zero. metrics.score_target_met checks headline >=80;
-meaningful_improvement is a retained legacy +1 diagnostic, not the current goal.
+gain interval is above zero. metrics.score_target_met checks whether the mean headline score
+across the 100 paired rows is at least 80. With method review required, the evaluator reports
+goal not met (passed=false) for every valid result. Finish review checks the numeric target,
+the improvement gate, and the research criteria. meaningful_improvement is a legacy +1
+diagnostic, not the current goal.
 Read metrics.headline as actual performance; the evaluator's score encodes the
 effective gate. Select the best supported accepted result even if 80 is not
 reached, and report the unmet goal honestly. Local E10.5 evidence does not measure
