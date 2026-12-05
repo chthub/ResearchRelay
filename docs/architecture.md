@@ -95,9 +95,10 @@ flowchart LR
    If a selection cannot be accepted, the planner chooses again. The host never ranks or
    selects candidates. In rolling mode a stop while work remains drains admitted experiments;
    the planner then sees the remaining results and makes its final decision. Tasks can declare
-   contribution kinds and a command (`harness/plugins/contributions.py`). After the selection
-   is accepted, the plugin settles review-on-use for claimed candidates and sends a snapshot of
-   the claims, experiments, full evaluations and measured costs to the command. The command
+   contribution kinds and a command (`harness/plugins/contributions.py`). The first planner
+   message includes the declared kind descriptions. After the selection is accepted, the
+   plugin settles review-on-use for claimed candidates and sends a snapshot of the claims,
+   experiments, full evaluations and measured costs to the command. The command
    decides task-specific merit; a claim cannot stand if its experiment was not accepted.
    A command pass records `checked` until wording review. A claim keeps its `statement`
    separately from `checked`, the command's reason or the finish reviewer's finding.
@@ -113,8 +114,10 @@ flowchart LR
    whether the wording stays within the fact's scope, data, metric and comparator. A claim
    becomes `accepted` when its wording passes. The command's fact stays in `checked` and
    the review of its wording goes in `feedback`. The planner can correct or withdraw claims
-   rejected at assessment or for overbroad wording in one follow-up turn. Edited claims run
-   through the command and, if needed, return to finish review without reopening delivery.
+   rejected at assessment or for overbroad wording in one follow-up turn. The planner sees
+   the full reason from the command; task authors use it to say what was missing and what
+   would qualify. Edited claims run through the command and, if needed, return to finish
+   review without reopening delivery.
    After a successful delivery repair, the command reassesses claims that name the repaired
    experiment as their subject or comparator. The second finish review sees the updated facts;
    rejected claims keep the command's new reasons without another planner correction round.

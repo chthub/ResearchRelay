@@ -208,8 +208,10 @@ Write `{"verdicts": [{"index": 0, "verdict": "accepted", "reason": "..."}]}` wit
 one verdict per request claim. Use `accepted`, `rejected`, or `needs_review` when the
 command cannot decide from its inputs. Reasons are shown to research roles; include
 no private inputs or truth. Describe the measured fact and its scope (data, metric and
-comparator) in the reason for an `accepted` verdict. For a measured claim that fails, include
-the measurements in the rejection reason. The host records a command acceptance as `checked`
+comparator) in the reason for an `accepted` verdict. The planner gets one correction round,
+so every rejection reason must say what was missing or failed and what would qualify. Name
+any required control or missing field explicitly, and include the measurements if available.
+The host records a command acceptance as `checked`
 until the finish reviewer confirms the planner's wording stays within the fact.
 The finish reviewer decides `needs_review` claims from the run's evidence. Both checks
 are independent of the delivery verdict.
@@ -244,8 +246,12 @@ for index, claim in enumerate(request["claims"]):
     parent = experiment["parent"]
     current = experiment["evaluation"] or {}
     reference = records.get(parent, {}).get("evaluation") or {}
-    if claim.get("versus") != parent or not (current.get("valid") and reference.get("valid")):
-        verdict, reason = "rejected", "Name the actual parent and provide two valid scores."
+    if claim.get("versus") != parent:
+        verdict, reason = "rejected", f"Set versus to {parent}, the actual parent."
+    elif not current.get("valid"):
+        verdict, reason = "rejected", "The claimed experiment needs a valid locked score."
+    elif not reference.get("valid"):
+        verdict, reason = "rejected", f"Parent {parent} needs a valid locked score."
     else:
         gain = current["score"] - reference["score"]
         verdict = "accepted" if gain >= 0.01 else "rejected"
