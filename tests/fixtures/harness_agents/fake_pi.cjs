@@ -142,9 +142,11 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   const quotaStart = request.quota_failure_at || 1;
   const quotaFailure = sessionPrompts >= quotaStart &&
     sessionPrompts < quotaStart + (request.quota_failures || 0);
-  if (request.provider_error || authFailure || quotaFailure) {
+  const providerFailure = request.provider_error &&
+    (!request.provider_error_at || sessionPrompts === request.provider_error_at);
+  if (providerFailure || authFailure || quotaFailure) {
     out({type:'message_end',message:{role:'assistant',stopReason:'error',
-      errorMessage:request.provider_error || (quotaFailure
+      errorMessage:providerFailure ? request.provider_error : (quotaFailure
         ? 'Codex error: The usage limit has been reached'
         : 'Your authentication token has expired. Please try refreshing it.')}});
     out({type:'agent_end'});

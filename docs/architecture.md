@@ -375,6 +375,14 @@ installation and global configuration untouched.
   exponential back-off from 10 s capped at 15 minutes (about 96 minutes in total), enough to
   ride out network outages (`agents.py`, the `retry` settings). Each attempt counts against
   `model_calls`.
+- **Provider errors left after a turn** (`harness/agents.py`): in both the roles and single
+  loops, if Pi still reports a provider error and provider-specific recovery does not handle
+  it, the host resends the current prompt in the same native session without restarting Pi.
+  The host uses the same back-off and allows up to 12 additional resends per role request,
+  stopping if the next delay would reach the run deadline. Each resend counts against
+  `model_calls` when it makes a model call and records a `provider_retry` event with the error
+  text, attempt number, and delay. Exhaustion returns the last provider error to the caller;
+  provider recovery errors such as failed auth refresh remain final.
 - **Quota exhaustion** (`providers/codex.py`): Codex lists accounts as `auth_file` +
   `auth_fallbacks`. Its run-scoped recovery policy owns account selection and cooldowns,
   records recovery events, and asks the role runner to restart with a note when needed. On a usage-limit error the run switches to the next account and resends

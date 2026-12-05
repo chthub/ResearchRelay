@@ -45,6 +45,14 @@ from .requests import HOST_FIELDS, append_request
 from .role_runtime import ManagedHandle, RuntimeContext, RuntimePoll, RuntimeRegistry
 from .worker_resources import worker_resource_message
 
+_RETRY_MAX_ATTEMPTS = 12
+_RETRY_BASE_DELAY_MS = 10_000
+_RETRY_MAX_DELAY_MS = 900_000
+_PROVIDER_RETRY_NOTE = (
+    "The previous turn ended with a provider error. This request is being resent in the same "
+    "session.\n\n"
+)
+
 
 class AgentError(RelayError):
     """A role failed, exhausted its budget, or did not produce a JSON response."""
@@ -762,9 +770,9 @@ class PiAgents:
                 "enableAnalytics": False,
                 "retry": {
                     "enabled": True,
-                    "maxRetries": 12,
-                    "baseDelayMs": 10000,
-                    "maxAgentDelayMs": 900000,
+                    "maxRetries": _RETRY_MAX_ATTEMPTS,
+                    "baseDelayMs": _RETRY_BASE_DELAY_MS,
+                    "maxAgentDelayMs": _RETRY_MAX_DELAY_MS,
                     "provider": {"maxRetries": 0},
                 },
             },
@@ -1147,6 +1155,7 @@ class PiAgents:
                     else partial(self._command, due_message=due_message)
                 )
                 retries: set[str] = set()
+                resends = 0
                 reminded = waiting = False
                 while True:
                     if note := session.provider_run.restart_note(session.provider):
@@ -1172,9 +1181,27 @@ class PiAgents:
                     except RecoveryError as error:
                         raise AgentError(str(error)) from error.__cause__
                     if restart is None:
-                        if session.last_provider_error is None and (
-                            retry_prompt := follow_up(session.reply_text)
-                        ):
+                        if (error_text := session.last_provider_error) is not None:
+                            if resends >= _RETRY_MAX_ATTEMPTS:
+                                break
+                            delay_ms = min(_RETRY_BASE_DELAY_MS * 2**resends, _RETRY_MAX_DELAY_MS)
+                            delay = delay_ms / 1000
+                            with self._condition:
+                                if delay >= effective - time.monotonic():
+                                    break
+                                if self._condition.wait_for(lambda: self._closed, timeout=delay):
+                                    raise AgentError("Role runner closed")
+                            if time.monotonic() >= effective:
+                                break
+                            resends += 1
+                            emit(
+                                self.root.parent, "provider_retry", **fields,
+                                attempt=resends, max_attempts=_RETRY_MAX_ATTEMPTS,
+                                delay_ms=delay_ms, error=error_text,
+                            )
+                            restart_note, waiting = _PROVIDER_RETRY_NOTE, False
+                            continue
+                        if retry_prompt := follow_up(session.reply_text):
                             if role == "worker" and (
                                 session.handle.state.async_bash_pending
                                 or session.gpu_notices_pending

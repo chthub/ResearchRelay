@@ -685,15 +685,64 @@ def test_pi_native_retry_settings(setup, tmp_path):
     }
 
 
-def test_final_provider_error_is_reported_without_a_reprompt(setup, tmp_path):
-    make, _ = setup
+PROVIDER_ERROR = "Codex error: Unable to verify model access right now. Please retry."
+
+
+def test_unrecognized_provider_error_resends_in_same_session(setup, tmp_path, monkeypatch):
+    make, released = setup
     runner = make()
     work = tmp_path / "shared/work"
-    error = "Codex error: Our servers are currently overloaded. Please try again later."
+    monkeypatch.setattr(runner._condition, "wait_for", lambda predicate, timeout: predicate())
+
+    result = act(runner, work, number=7, provider_error=PROVIDER_ERROR, provider_error_at=1)
+
+    assert result["summary"] == "done" and result["session_prompts"] == 2
+    assert runner.model_calls == 2 and len(released) == 1
+    first, resent = prompt_rows(work)
+    assert resent["message"] == (
+        "The previous turn ended with a provider error. This request is being resent in the same "
+        "session.\n\n" + first["message"]
+    )
+    events = request_records(runner.root.parent / "events.jsonl")
+    (retry,) = [event for event in events if event["type"] == "provider_retry"]
+    (launch,) = [event for event in events if event["type"] == "role_launch"]
+    assert {k: v for k, v in retry.items() if k != "timestamp"} == {
+        "type": "provider_retry", "phase": "provider_retry", "role": "worker",
+        "instance": "work-worker", "instance_id": launch["instance_id"], "experiment": 7,
+        "attempt": 1, "max_attempts": 12, "delay_ms": 10_000, "error": PROVIDER_ERROR,
+    }
+    from researchrelay.harness.builtin_audit import audit
+
+    out = tmp_path / "audit"
+    out.mkdir()
+    report = audit(runner.root.parent, out)
+    assert report["anomalies"]["provider_retries"] == [retry | {"line": events.index(retry) + 1}]
+    assert PROVIDER_ERROR in (out / "report.md").read_text()
+
+
+def test_provider_error_after_retry_bound_is_reported(setup, tmp_path, monkeypatch):
+    make, released = setup
+    runner = make(seconds=3600)
+    work = tmp_path / "shared/work"
+    waits = []
+
+    def wait_for(predicate, timeout):
+        waits.append(timeout)
+        return predicate()
+
+    monkeypatch.setattr(runner._condition, "wait_for", wait_for)
     with pytest.raises(AgentError, match="No accepted response") as caught:
-        act(runner, work, provider_error=error)
-    assert str(caught.value).endswith(f"last provider error: {error}")
-    assert len(prompt_rows(work)) == 1 and runner.model_calls == 1
+        run_role(
+            runner, "worker", request(workspace=work, provider_error=PROVIDER_ERROR),
+            inputs={}, materials={}, workspace=work, deadline=runner.deadline, experiment=None,
+        )
+    assert str(caught.value).endswith(f"last provider error: {PROVIDER_ERROR}")
+    assert len(prompt_rows(work)) == runner.model_calls == 13 and len(released) == 1
+    assert waits == [10, 20, 40, 80, 160, 320, 640] + [900] * 5
+    events = request_records(runner.root.parent / "events.jsonl")
+    retries = [event for event in events if event["type"] == "provider_retry"]
+    assert [event["attempt"] for event in retries] == list(range(1, 13))
+    assert all(event["error"] == PROVIDER_ERROR for event in retries)
 
 
 @pytest.fixture
@@ -958,7 +1007,7 @@ def test_auth_failure_after_relaunch_is_not_retried_again(codex_setup, tmp_path)
         "restarted",
         "retry_exhausted",
     ]
-    assert not [e for e in events if e["type"] == "format_correction"]
+    assert not [e for e in events if e["type"] in {"format_correction", "provider_retry"}]
     assert not runner._sessions
 
 

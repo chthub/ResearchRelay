@@ -491,7 +491,7 @@ def _closeout(state, roles, events, requests, unpaired, errors, tool_rows, termi
         if c["experiment"] is not None and c["role"] in {"worker", "experiment_reviewer"}
     )
     denominator = len(all_requests)
-    active, interrupts = set(), []
+    active, interrupts, provider_retries = set(), [], []
     for line, event in events:
         if event.get("type") in {"assumption_start", "experiment_dispatch"}:
             active.add(event.get("experiment"))
@@ -506,6 +506,8 @@ def _closeout(state, roles, events, requests, unpaired, errors, tool_rows, termi
                     "unfinished_source": "dispatch_or_assumption_events",
                 }
             )
+        elif event.get("type") == "provider_retry":
+            provider_retries.append({**event, "line": line})
     pending = [e["number"] for e in state.get("pending_experiments", [])]
     if interrupts:
         unfinished = interrupts[-1]["unfinished_experiments"]
@@ -612,6 +614,7 @@ def _closeout(state, roles, events, requests, unpaired, errors, tool_rows, termi
             if state.get("status") == "interrupted"
             else "none_recorded",
             "provider_errors": error_groups,
+            "provider_retries": provider_retries,
             "host_errors": host_errors,
             "provider_error_source": "native assistant stopReason=error, "
             "excluding host budget exhaustion",
@@ -959,6 +962,11 @@ def _closeout_markdown(report: dict) -> list[str]:
         *[
             f"{e['category']}: {e['count']}; first={e['first']}; last={e['last']}"
             for e in anomalies["provider_errors"]
+        ],
+        *[
+            f"Provider retry {e['attempt']} / {e['max_attempts']} ({e['timestamp']}, "
+            f"{e['instance']}, events.jsonl line {e['line']}): {e['error']}"
+            for e in anomalies["provider_retries"]
         ],
         f"Top experiments (denominator={anomalies['request_denominator']} all native starts): "
         f"{anomalies['top_experiments']}",

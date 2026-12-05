@@ -96,9 +96,8 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   let response;
   if (role === 'planner' && request.fake_planner_unanswered && request.completed_experiments?.length) {
     entry('research_model_call', {phase: 'end', call_id, outcome: 'failed'});
-    emit({type: 'message_end', message: {role: 'assistant', stopReason: 'error',
-      errorMessage: 'Synthetic planner interruption before writing response'}});
-    emit({type: 'agent_settled'});
+    // Simulate a process interruption after flushing the failed call, not a provider error.
+    process.stdout.write('', () => process.exit(1));
     return;
   }
   if (role === 'worker' && request.task.instructions.includes('Use the fake GPU backend')) {
