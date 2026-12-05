@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 
 from .plugins import contributions
 from .requests import experiment_label
@@ -374,35 +373,11 @@ def _review_parent(request: dict) -> str:
     return f"Parent (starting point of the work): {parent}"
 
 
-_CONTROL_EXPERIMENT = re.compile(
-    r"\b(?:control(?: experiment)?|comparison experiment)\s*(?:[:=]\s*|is\s+)"
-    r"(?:experiment\s+|e)(\d+)\b"
-    r"|\b(?:compared (?:against|with|to)|versus)\s+(?:experiment\s+|e)(\d+)\b"
-    r"|\b(?:experiment\s+|e)(\d+)\s+is\s+the\s+"
-    r"(?:(?:matched|training|direct|unchanged)\s+)*(?:source/)?control\b",
-    re.IGNORECASE,
-)
-
-
 def _review_worker_facts(request: dict, previous: dict) -> str:
     summary = request.get("summary")
     if not summary or summary == previous.get("summary"):
         return ""
-    # The worker summary is free text. Surface explicit declarations as reported, not
-    # other experiment numbers mentioned in the same summary.
-    controls = dict.fromkeys(
-        number
-        for number in map("".join, _CONTROL_EXPERIMENT.findall(summary))
-        if number != str(request.get("parent"))
-    )
-    return _lines(
-        *(
-            "Control (what the result is compared against, as reported by the worker): "
-            f"Experiment {number}"
-            for number in controls
-        ),
-        _label("Worker summary", summary),
-    )
+    return _label("Worker summary", summary)
 
 
 def _review(request: dict, previous: dict, initial: bool) -> list[str]:

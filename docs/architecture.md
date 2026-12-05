@@ -291,8 +291,8 @@ host. The host saves the accepted review in the experiment directory as `review.
 for the worker. The review message names the parent and links the worker response.
 For a candidate it includes the evaluator score, verdict and evaluation file. For a study
 it states that there is no evaluator score and shows the evidence locations from the
-worker's summary. An explicitly named comparison experiment different from the parent
-is labelled as the worker-reported control.
+worker's summary. The parent is labelled as the starting point of the work; the control
+the result is compared against is whatever the worker's summary and response name.
 The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
 

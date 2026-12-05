@@ -386,7 +386,6 @@ Assignment: Fit a polynomial.
 Parent (starting point of the work): Experiment 1 at /work/worker_reviewer1/output
 Candidate: /work/worker_reviewer2/output
 Worker response: /work/worker_reviewer2/worker-response.json
-Control (what the result is compared against, as reported by the worker): Experiment 3
 Worker summary: Experiment 3 is the matched training source/control; Experiment 1 was replay-only.
 Score 0.9617 (valid; goal met). \
 Evaluation file: /work/worker_reviewer2/evaluation.json
