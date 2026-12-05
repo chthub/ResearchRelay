@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from .plugins import contributions
 from .requests import experiment_label
@@ -363,6 +364,47 @@ def _repair(request: dict, previous: dict, initial: bool) -> list[str]:
     ]
 
 
+def _review_parent(request: dict) -> str:
+    number = request.get("parent")
+    if number is None:
+        return ""
+    parent = "baseline" if number == 0 else experiment_label(number, request.get("parent_kind"))
+    if path := request.get("parent_output_directory"):
+        parent += f" at {path}"
+    return f"Parent (starting point of the work): {parent}"
+
+
+_CONTROL_EXPERIMENT = re.compile(
+    r"\b(?:control(?: experiment)?|comparison experiment)\s*(?:[:=]\s*|is\s+)"
+    r"(?:experiment\s+|e)(\d+)\b"
+    r"|\b(?:compared (?:against|with|to)|versus)\s+(?:experiment\s+|e)(\d+)\b"
+    r"|\b(?:experiment\s+|e)(\d+)\s+is\s+the\s+"
+    r"(?:(?:matched|training|direct|unchanged)\s+)*(?:source/)?control\b",
+    re.IGNORECASE,
+)
+
+
+def _review_worker_facts(request: dict, previous: dict) -> str:
+    summary = request.get("summary")
+    if not summary or summary == previous.get("summary"):
+        return ""
+    # The worker summary is free text. Surface explicit declarations as reported, not
+    # other experiment numbers mentioned in the same summary.
+    controls = dict.fromkeys(
+        number
+        for number in map("".join, _CONTROL_EXPERIMENT.findall(summary))
+        if number != str(request.get("parent"))
+    )
+    return _lines(
+        *(
+            "Control (what the result is compared against, as reported by the worker): "
+            f"Experiment {number}"
+            for number in controls
+        ),
+        _label("Worker summary", summary),
+    )
+
+
 def _review(request: dict, previous: dict, initial: bool) -> list[str]:
     incremental = request.get("incremental")
     subject = (
@@ -376,16 +418,17 @@ def _review(request: dict, previous: dict, initial: bool) -> list[str]:
         *(
             [
                 _label("Assignment", request.get("instruction")),
-                _source(request),
+                _review_parent(request),
                 _label("Candidate", request.get("current_candidate")),
+                f"Worker response: {workspace}/worker-response.json"
+                if (workspace := request.get("workspace"))
+                else "",
                 _label("Earlier findings", (request.get("prior_findings") or {}).get("feedback")),
             ]
             if initial
             else []
         ),
-        _label("Worker summary", request.get("summary"))
-        if request.get("summary") != previous.get("summary")
-        else "",
+        _review_worker_facts(request, previous),
         _evaluation(request.get("evaluation"), request.get("evaluation_path")),
         "Re-check the earlier findings against the repaired files."
         if incremental
@@ -409,11 +452,14 @@ def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
     return [
         f"{experiment_label(request['number'], request.get('kind'))} "
         + ("has been revised." if incremental else "is ready for review."),
+        "This study has no evaluator score. It is judged on whether the evidence answers "
+        "the question.",
         *(
             [
                 _label("Question", request["question"]),
                 _label("How", request.get("instruction")),
-                _source(request),
+                _review_parent(request),
+                _label("Study workspace", request.get("workspace")),
                 _label("Earlier findings", (request.get("prior_findings") or {}).get("feedback")),
             ]
             if initial
@@ -422,7 +468,8 @@ def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
         f"Conclusion: {request['conclusion']}. {request['statement']}"
         if initial or any(request[key] != previous.get(key) for key in ("conclusion", "statement"))
         else "The conclusion is unchanged.",
-        _label("Worker summary and evidence paths", request.get("summary_path")),
+        _review_worker_facts(request, previous),
+        _label("Worker response with evidence paths", request.get("summary_path")),
         "Check whether the saved evidence supports the stated conclusion.",
     ]
 

@@ -288,7 +288,11 @@ in its own bubblewrap sandbox with fixed directories:
 Every role can read the shared `/work` tree. The experiment reviewer has read-only access
 to all of `/work` and inspects the candidate, checks and evaluation saved by the worker and
 host. The host saves the accepted review in the experiment directory as `review.json`
-for the worker.
+for the worker. The review message names the parent and links the worker response.
+For a candidate it includes the evaluator score, verdict and evaluation file. For a study
+it states that there is no evaluator score and shows the evidence locations from the
+worker's summary. An explicitly named comparison experiment different from the parent
+is labelled as the worker-reported control.
 The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
 

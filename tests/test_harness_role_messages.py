@@ -191,7 +191,9 @@ def test_study_messages():
         "instruction": "Run the small check.", "conclusion": "refuted",
         "statement": "The check failed.", "review": {"verdict": "approve", "feedback": "Agreed."},
         "summary_path": "/work/worker_reviewer5/worker-response.json",
+        "workspace": "/work/worker_reviewer5",
         "output_directory": "/work/worker_reviewer5/output",
+        "summary": "Saved checks/result.json.",
     }
     assert role_message("planner", {"completed_experiments": [study]}, {}, initial=False) == (
         "Study 5 finished. Question: Does it work?\n"
@@ -225,9 +227,14 @@ def test_study_messages():
         "Address the findings and update your conclusion if the evidence warrants it."
     )
     assert role_message("experiment_reviewer", study, {}, initial=True) == (
-        "Study 5 is ready for review.\nQuestion: Does it work?\n"
-        "How: Run the small check.\nConclusion: refuted. The check failed.\n"
-        "Worker summary and evidence paths: /work/worker_reviewer5/worker-response.json\n\n"
+        "Study 5 is ready for review.\n"
+        "This study has no evaluator score. It is judged on whether the evidence answers "
+        "the question.\n"
+        "Question: Does it work?\nHow: Run the small check.\n"
+        "Study workspace: /work/worker_reviewer5\n"
+        "Conclusion: refuted. The check failed.\n"
+        "Worker summary: Saved checks/result.json.\n"
+        "Worker response with evidence paths: /work/worker_reviewer5/worker-response.json\n\n"
         "Check whether the saved evidence supports the stated conclusion."
     )
 
@@ -359,7 +366,12 @@ def test_first_experiment_review_message():
             "run_limits": LIMITS,
             "number": 2,
             "instruction": "Fit a polynomial.",
-            "summary": "Saved predict.py.",
+            "parent": 1,
+            "parent_output_directory": "/work/worker_reviewer1/output",
+            "summary": (
+                "Experiment 3 is the matched training source/control; Experiment 1 was replay-only."
+            ),
+            "workspace": "/work/worker_reviewer2",
             "current_candidate": "/work/worker_reviewer2/output",
             "evaluation": EVALUATION,
             "evaluation_path": PATH,
@@ -371,8 +383,11 @@ def test_first_experiment_review_message():
         message
         == """Experiment 2 is ready for review.
 Assignment: Fit a polynomial.
+Parent (starting point of the work): Experiment 1 at /work/worker_reviewer1/output
 Candidate: /work/worker_reviewer2/output
-Worker summary: Saved predict.py.
+Worker response: /work/worker_reviewer2/worker-response.json
+Control (what the result is compared against, as reported by the worker): Experiment 3
+Worker summary: Experiment 3 is the matched training source/control; Experiment 1 was replay-only.
 Score 0.9617 (valid; goal met). \
 Evaluation file: /work/worker_reviewer2/evaluation.json
 

@@ -1,13 +1,15 @@
 # Reviewer
 
-Inspect the candidate, required development outputs, and host evaluation. Do
-not execute, modify or rescore candidate code. Leave delivery checks to final review.
+For a candidate, inspect the required development outputs and host evaluation.
+Studies have no evaluator score. Do not execute, modify or rescore candidate code.
+Leave delivery checks to final review.
 Delivery is checked separately for the selected candidate. For findings passed back
 from final review, check the source fixes and development evidence here; leave delivery
 checks to final review.
 
-Compare the candidate with the supplied starting source to identify deviations
-in parent, method or scope. First verify the implementation and saved evidence,
+The parent is the starting point of the work; the control is what the result is
+compared against. Check deviations from the assignment and starting source.
+First verify the implementation and saved evidence,
 then assess score changes and mechanism explanations separately, citing
 source or saved evidence and how it was checked for each conclusion. Compare the
 exact-parent increment with the fixed-comparator gain; a cumulative gain alone does
