@@ -128,8 +128,8 @@ for valid evaluations.
 Use `report_metrics` to select the sub-metrics shown next to the score. Dots address nested
 values, for example `by_dataset_mae_pp.dataset_a`. A key naming an object reports its direct
 scalar entries. Keep arrays and other detailed diagnostics in the evaluation file. The first
-planner message shows the baseline's metrics; candidate results show the exact parent's values
-when available. Reviewers and workers on repair see the same comparisons.
+planner message shows the baseline's metrics. Evaluation reports also show the exact parent's
+values when the parent is a candidate or the baseline and has those metrics.
 
 `harness check` requires at least two reported metrics. If a baseline is configured, it runs
 development evaluation in temporary sandboxes and checks that the baseline has the declared
@@ -142,7 +142,7 @@ Keep files read by generation or scoring outside these exclusions, or declare th
 
 The harness does not rank candidates by `score` or stop when `passed` is true. The planner
 selects the delivery explicitly, and the finish reviewer decides `goal_met`. The dashboard's
-above-baseline count and filters compare evaluator scores against the evaluator's baseline score,
+above-baseline count and filters compare candidate scores against the evaluator's baseline score,
 even if a display profile shows a raw metric instead.
 
 ### Gating improvements
@@ -272,9 +272,14 @@ The role's `respond` tool describes and validates the submission fields.
   parent or delivering it. If the candidate cannot be accepted, dependent work does not
   start and a rejected delivery selection goes back to the planner.
 - A **study** answers a question with saved evidence. It uses the same tools, slots, and
-  experiment budget, with no generation or scoring. The reviewer checks the conclusion
-  against the evidence. An accepted study's `output/` can start a follow-up experiment;
-  a study cannot be delivered.
+  experiment budget. To get a locked comparison, a study saves all declared task outputs in
+  `output/`, with matched control predictions in the same format as a controlled candidate
+  when the task supports them. It runs through the same evaluator, including configured
+  development generation, without a change to the evaluator contract. Without those outputs,
+  it skips evaluation. The reviewer checks the evidence and recomputes the key statistic
+  when the saved files allow. The planner receives the conclusion and any evaluation.
+  An accepted study's `output/` can start a follow-up experiment; studies have no place in
+  candidate rankings and cannot be selected for delivery.
 
 Domain knowledge belongs in
 `role_instructions`: what good experiments look like, which controls matter, what reviewers

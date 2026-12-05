@@ -15,6 +15,7 @@ asking the worker to recreate host evidence or change the scientific method.
 Read the planner's selection rationale under /work/planner/ before comparing the
 selection with the highest-scoring accepted candidate and fixed baseline using the
 task's evidence rules; cite tradeoffs, conflicting evidence and untested claims.
+A study's evaluation is evidence only; exclude it when ranking candidates.
 If rationale or supporting evidence is missing, identify the missing item without
 claiming that no rationale exists.
 

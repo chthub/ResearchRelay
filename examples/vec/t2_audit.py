@@ -518,12 +518,14 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
                 },
             }
         )
+    candidates_only = [e for e in experiments if candidates[e["number"]].get("kind") != "study"]
     accepted = [
-        e for e in experiments if e["accepted"] and e["score"] is not None and not e["row_problems"]
+        e for e in candidates_only
+        if e["accepted"] and e["score"] is not None and not e["row_problems"]
     ]
     best = max(accepted, key=lambda e: e["score"], default=None)
     lineage = []
-    for e in experiments:
+    for e in candidates_only:
         if not e["accepted"]:
             continue
         n = e["number"]
@@ -560,7 +562,7 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
     size = int(options.get("half_size", 20))
     if size < 1:
         raise ValueError("half_size must be positive")
-    numbered = [e for e in experiments if e["number"]]
+    numbered = [e for e in candidates_only if e["number"]]
     windows = {
         "size": size,
         "candidate_denominator": len(numbered),
@@ -581,7 +583,7 @@ def analyze(run: Path, task: str, options: dict, excerpt) -> dict:
         )
     return {
         "experiments": experiments,
-        "implementation_counts": implementation_counts(experiments),
+        "implementation_counts": implementation_counts(candidates_only),
         "score_schema": {
             "row_key": ["board", "seed"],
             "boards": boards,

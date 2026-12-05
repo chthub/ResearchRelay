@@ -576,7 +576,7 @@ def collect(run) -> dict:
         elif review_status == "under_review" and not pending and nodes["worker"] != "active":
             stage = "reviewing"
             nodes["review"] = "active"
-        if kind == "study":
+        if kind == "study" and not (pending or evaluation):
             nodes["eval"] = "todo"
         if stale:
             stage = "modifying"

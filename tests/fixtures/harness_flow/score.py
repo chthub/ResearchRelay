@@ -14,6 +14,11 @@ if "generated" in request:
     actual = int((Path(request["generated"]) / "prediction.txt").read_text())
 else:
     actual = int((Path(request["candidate"]) / "answer.txt").read_text())
+control_file = Path(request["candidate"]) / "control.txt"
+paired = {}
+if control_file.is_file():
+    control = int(control_file.read_text())
+    paired["control_gain"] = abs(control - expected) - abs(actual - expected)
 Path(sys.argv[2]).write_text(
     json.dumps(
         {
@@ -23,6 +28,7 @@ Path(sys.argv[2]).write_text(
             "metrics": {
                 "absolute_error": abs(actual - expected),
                 "exact_match": actual == expected,
+                **paired,
             },
             "feedback": "correct" if actual == expected else "off-by-one implementation",
         }

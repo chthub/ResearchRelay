@@ -11,6 +11,8 @@ For combinations, name each component's exact source, observed complementarity a
 
 A candidate produces outputs judged by the evaluator. A study answers a question: test a
 hypothesis, diagnose a result, or try the core of a new method on a smaller problem.
+A study can submit predictions with matched control predictions in the task's usual format to
+obtain a locked comparison. Its evaluation is evidence; the study remains ineligible for selection.
 Judge a study by its evidence. A new line of attack need not beat the best score on the
 first attempt; compare it with the baseline or its own control and follow up before
 deciding whether to drop it. Use an accepted study as the parent when its output directory

@@ -575,7 +575,8 @@ def test_above_baseline_uses_evaluator_score_not_raw_display_metric(tmp_path):
     assert [e["baseline_relation"] for e in summary["experiments"]] == [1, 0, None]
 
 
-def test_study_finding_and_scored_candidate_have_distinct_dashboard_states(tmp_path):
+@pytest.mark.parametrize("study_score", [None, 40])
+def test_study_finding_and_scored_candidate_have_distinct_dashboard_states(tmp_path, study_score):
     path = write_run(tmp_path, status="running")
     state_path = path / "state.json"
     state = json.loads(state_path.read_text())
@@ -589,6 +590,9 @@ def test_study_finding_and_scored_candidate_have_distinct_dashboard_states(tmp_p
     )
     study.pop("accepted")
     study.pop("evaluation")
+    if study_score is not None:
+        study["evaluation"] = {"valid": True, "score": study_score}
+        study["reported_metrics"] = {"control_gain": 1}
     state["history"].append({
         "number": 3, "kind": "candidate", "status": "under_review",
         "candidate": "work/worker_reviewer3/output",
@@ -597,7 +601,11 @@ def test_study_finding_and_scored_candidate_have_distinct_dashboard_states(tmp_p
     state_path.write_text(json.dumps(state))
     run = Registry([tmp_path], []).scan()[0]
     profiles = Profiles()
-    rows = views.summary(run, profiles)["experiments"]
+    summary = views.summary(run, profiles)
+    rows = summary["experiments"]
+    assert summary["result"]["best"] == {"n": 3, "score": 15, "gain": 5}
+    assert views.card(run, profiles)["best"] == 15
+    assert rows[1]["score"] is None and rows[1]["baseline_relation"] is None
     assert [(row["kind"], row["state"], row["review_status"]) for row in rows] == [
         ("candidate", "done", "scored"),
         ("study", "done", "accepted"),
@@ -609,6 +617,8 @@ def test_study_finding_and_scored_candidate_have_distinct_dashboard_states(tmp_p
     assert finding["study_question"] == "Does the control work?"
     assert finding["conclusion"] == "inconclusive"
     assert finding["statement"] == "The samples disagree."
+    assert finding["evaluation"]["score"] == study_score
+    assert finding["reported_metrics"] == ({"control_gain": 1} if study_score else {})
     timeline = views.timeline(run, profiles)
     assert timeline["experiments"][1]["kind"] == "study"
     assert timeline["experiments"][1]["score"] is None
@@ -1567,6 +1577,20 @@ def test_graph_file_in_the_closeout_directory_is_read(tmp_path, wrapped):
     ]
     assert not (path / "experiment-graph.json").exists()
     assert view["times"] is None  # the fixture run has no timed experiment spans
+
+
+def test_graph_keeps_study_comparison_but_excludes_study_from_best_and_selected():
+    from researchrelay.dashboard.model.graph import parse_graph
+
+    study = {**GRAPH["experiments"][0], "score": 40, "control": "better", "control_gain": 1}
+    data = {**GRAPH, "best": 1, "selected": 1, "experiments": [study, *GRAPH["experiments"][1:]]}
+    graph, warnings = parse_graph(data)
+    assert graph["best"] is None and graph["selected"] is None
+    assert warnings == ["selected 1 is a study", "best 1 is a study"]
+    study = graph["experiments"][0]
+    assert (study["kind"], study["score"], study["control"], study["control_gain"]) == (
+        "study", 40, "better", 1,
+    )
 
 
 def test_graph_times_come_from_the_run_records(tmp_path):

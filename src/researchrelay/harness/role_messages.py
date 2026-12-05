@@ -73,12 +73,14 @@ def _input_locations(inputs: dict[str, str]) -> str:
     return ", ".join(f"{key} at {path}" for key, path in inputs.items())
 
 
-def _generator_context(contract: dict) -> str:
+def _generator_context(contract: dict, *, study: bool = False) -> str:
     if not contract:
         return ""
     request = contract["request"]
     before_scoring = "development" in contract["phases"]
-    at_delivery = "delivery" in contract["phases"]
+    if study and not before_scoring:
+        return ""
+    at_delivery = not study and "delivery" in contract["phases"]
     if before_scoring and at_delivery:
         timing = "before scoring and again at delivery if your submission is selected"
         phase = "development before scoring and delivery when producing the delivery outputs"
@@ -107,8 +109,8 @@ def _generator_context(contract: dict) -> str:
 def _task_blocks(role: str, request: dict) -> list[str]:
     task = request.get("task", {})
     study = request.get("kind") == "study"
-    outputs = [] if study else task.get("outputs", [])
-    delivery = [] if study else task.get("delivery_outputs", outputs)
+    outputs = task.get("outputs", []) if not study or role == "worker" else []
+    delivery = outputs if study else task.get("delivery_outputs", outputs)
     baseline = request.get("baseline") or {}
     limits = request.get("run_limits", {}) if role == "planner" else {}
     inputs = _input_locations(task.get("inputs", {}))
@@ -117,11 +119,15 @@ def _task_blocks(role: str, request: dict) -> list[str]:
         (task.get("role_instruction") or "").strip(),
         _lines(
             _label("Inputs", inputs),
-            _label("Required outputs", ", ".join(outputs)),
+            _label(
+                "Files for optional locked evaluation" if study else "Required outputs",
+                ", ".join(outputs),
+            ),
             _label("Delivery outputs", ", ".join(delivery)) if delivery != outputs else "",
             _label("Documentation", ", ".join(task.get("documentation_files", []))),
         ),
-        "" if study else _generator_context(task.get("execution_contract", {})),
+        _generator_context(task.get("execution_contract", {}), study=study)
+        if not study or role == "worker" else "",
         _lines(
             _label(
                 "Baseline", _evaluation(baseline.get("evaluation"), baseline.get("evaluation_path"))
@@ -177,7 +183,7 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
         if (parent := result.get("blocked_by")) is not None:
             lines.append(_blocked(result, history.get(parent, {}).get("kind")))
         elif result.get("kind") == "study":
-            lines.append(_finding(result))
+            lines.append(_finding(result, history.get(number, {}).get("evaluation")))
         else:
             lines.append(_candidate_result(result, history.get(number, {}).get("evaluation")))
     pending = _pending_experiments(request)
@@ -285,7 +291,7 @@ def _blocked(result: dict, parent_kind: str | None) -> str:
     return f"{label} did not start because its parent, {parent}, could not be accepted."
 
 
-def _finding(result: dict) -> str:
+def _finding(result: dict, evaluation: dict | None) -> str:
     review = result["review"]
     return _lines(
         f"{experiment_label(result['number'], result.get('kind'))} finished. "
@@ -293,6 +299,7 @@ def _finding(result: dict) -> str:
         f"Conclusion: {result['conclusion']}. {result['statement']}",
         f"Review: {review['verdict']}. {review['feedback']}".rstrip(),
         _label("Worker summary and evidence paths", result.get("summary_path")),
+        _evaluation(evaluation, result.get("evaluation_path")),
     )
 
 
@@ -330,7 +337,7 @@ def _study_worker(request: dict, previous: dict, initial: bool) -> list[str]:
         _label("Question", request["question"]),
         *_assignment(request),
         "Save evidence others can read. Save any files meant for a follow-up in your output "
-        "directory. This study does not need the task's required outputs and will not be scored.",
+        "directory. The task outputs are optional for a study.",
         "Answer the question and submit your conclusion.",
     ]
 
@@ -427,6 +434,7 @@ def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
     return [
         f"{experiment_label(request['number'], request.get('kind'))} "
         + ("has been revised." if incremental else "is ready for review."),
+        "" if request.get("evaluation") else
         "This study has no evaluator score. It is judged on whether the evidence answers "
         "the question.",
         *(
@@ -445,6 +453,7 @@ def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
         else "The conclusion is unchanged.",
         _review_worker_facts(request, previous),
         _label("Worker response with evidence paths", request.get("summary_path")),
+        _evaluation(request.get("evaluation"), request.get("evaluation_path")),
         "Check whether the saved evidence supports the stated conclusion.",
     ]
 

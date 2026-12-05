@@ -16,10 +16,11 @@ import pytest
 from harness_role_helpers import feed_scripted_requests
 
 from researchrelay import memguard
+from researchrelay.common import RelayError
 from researchrelay.harness import agents, cli
 from researchrelay.harness.requests import HOST_FIELDS, request_records
 from researchrelay.harness.role_runtime import RuntimeContext, RuntimeRegistry
-from researchrelay.harness.task import RESPONSE_FIELDS
+from researchrelay.harness.task import RESPONSE_FIELDS, selected_result
 from researchrelay.runtime.providers import ProviderResources
 
 PROJECT = Path(__file__).parents[1]
@@ -86,6 +87,8 @@ def prepare(
     shutil.copytree(PROJECT / "tests/fixtures/sum", task)
     value = json.loads((task / "task.json").read_text())
     value["instructions"] += " " + instructions
+    if "Score the study" in instructions:
+        value["report_metrics"].append("control_gain")
     if baseline:
         reference = tmp_path / "baseline"
         reference.mkdir()
@@ -622,6 +625,50 @@ def test_study_runs_without_task_outputs_and_can_start_a_candidate(tmp_path, mon
         e["type"] == "host_message" and e["role"] == "planner"
         and "Study 1 finished." in e["message"] for e in events
     )
+
+
+def test_study_gets_locked_pair_evaluation_as_evidence(tmp_path, monkeypatch):
+    result, out, events, observations, _, _, _ = prepare(
+        tmp_path, monkeypatch, instructions="Study first. Score the study.", candidates=2,
+    )
+    assert result["status"] == "completed", result
+    study, candidate = result["history"]
+    assert study["kind"] == "study" and study["status"] == "accepted"
+    evaluation = study["evaluation"]
+    assert evaluation["valid"] and evaluation["score"] == 0
+    assert evaluation["metrics"]["control_gain"] == 1
+    assert study["reported_metrics"]["control_gain"] == 1
+    pair = out / "work/worker_reviewer1"
+    assert "control.txt" in study["evaluation_fingerprint"]
+    assert json.loads((pair / "evaluation.json").read_text()) == evaluation
+    assert any(e.get("latest") == study for e in events)
+    scoring = [e for e in events if e["type"] == "scoring_end" and e["experiment"] == 1]
+    original, reused = scoring
+    assert original["execution"] == study["evaluation_execution"]
+    assert reused["kind"] == "study" and reused["reused_from"] == original["execution"]
+    assert [
+        e["trigger"] for e in events if e["type"] == "review_start" and e["experiment"] == 1
+    ] == ["study", "study"]
+    for role in ("planner", "experiment_reviewer"):
+        assert any(
+            e["type"] == "host_message" and e["role"] == role and all(
+                fragment in e["message"] for fragment in (
+                    "Study 1", "Conclusion: refuted", "Score 0 (valid; goal met)",
+                    "control_gain: 1", study["evaluation_path"],
+                )
+            ) for e in events
+        )
+    planner_study = next(
+        item for o in observations if o["role"] == "planner"
+        for item in o["request"].get("completed_experiments", []) if item["kind"] == "study"
+    )
+    assert "score" not in planner_study
+    with pytest.raises(RelayError, match="Study 1 cannot be selected for delivery"):
+        selected_result({"selection": 1}, None, result["history"], allow_scored=True)
+    assert candidate["parent"] == 1 and result["selection"] == candidate
+    finish = next(o["request"] for o in observations if o["role"] == "finish_reviewer")
+    assert finish["selection"]["number"] == 2
+    assert not finish["selection"]["evaluation"]["parent_metrics"]
 
 
 @pytest.fixture

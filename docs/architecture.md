@@ -48,10 +48,12 @@ runs have no planner, reviews, or finish-approval records.
 ```mermaid
 flowchart LR
     P[Planner] -- "candidate or study" --> W[Worker]
-    W -- "candidate files" --> G[Generation sandbox<br/>runs candidate on public inputs]
-    G -- "generated outputs" --> S[Scoring sandbox<br/>locked evaluator + private truth]
-    S -- "score and reported metrics" --> P
-    W -- "study evidence" --> R[Experiment reviewer]
+    W -- "candidate or optional study outputs" --> G[Generation sandbox<br/>when configured]
+    W -- "submitted outputs when no generation" --> S[Scoring sandbox<br/>locked evaluator + private truth]
+    G -- "generated outputs" --> S
+    S -- "candidate score and reported metrics" --> P
+    S -- "study evaluation, when present" --> R[Experiment reviewer]
+    W -- "study evidence" --> R
     P -- "use a scored candidate" --> R
     R -- "revise" --> W
     R -- "finding or review outcome" --> P
@@ -72,8 +74,12 @@ flowchart LR
 2. **Execute.** Candidates produce task outputs. A successful evaluation finishes the experiment
    as `scored` and frees its slot; the planner receives the score and declared sub-metrics.
    Studies use the same workspace, tools, and budgets, including configured GPU jobs. They save
-   evidence and submit a conclusion without generation or scoring. The reviewer checks each study
-   immediately; an approved study is `accepted`, and its finding goes to the planner.
+   evidence and submit a conclusion. If the study saves all declared task outputs in `output/`,
+   it takes the same locked evaluation path as a candidate, including any development generation.
+   A task that accepts paired predictions uses the same format and control files for either kind.
+   Without the full set of outputs, the study skips evaluation. The reviewer checks each study
+   immediately; an approved study is `accepted`, and the planner receives its finding together
+   with any evaluation.
    Batch mode reports once the submitted batch finishes. Rolling mode reports new results as
    experiments finish and groups arrivals while the planner is busy. Once per run, the rolling
    wait also ends when only 10 % of the wall-time budget remains and there is no selection.
@@ -88,13 +94,14 @@ flowchart LR
    still go to review immediately. The `review_start` and `review_end` events record the
    `trigger`: `parent`, `selection`, `contribution`, `study`, or `invalid_evaluation`. The dashboard shows
    it in the Events list. A `revise` reopens the same worker and reviewer sessions, up to
-   `max_worker_retries`. A candidate repair reuses a valid evaluation when its fingerprint
+   `max_worker_retries`. A repair of either kind reuses a valid evaluation when its fingerprint
    matches. The fingerprint covers declared outputs and other candidate files mounted for
    generation and scoring, including sidecars, with the documented cache and documentation
    exclusions. It records relative paths, SHA-256 file digests and symlink target text.
    Reuse keeps the original execution, skips generation and scoring, and emits a scoring span
    with `reused: true`. Its `scoring_end` event links to the original execution in `reused_from`.
-4. **Stop and select.** Delivery can use the baseline or a candidate; studies cannot be selected.
+4. **Stop and select.** Delivery can use the baseline or a candidate. Study evaluations are
+   evidence only and are excluded from candidate rankings and delivery selection.
    If a selection cannot be accepted, the planner chooses again. The host never ranks or
    selects candidates. In rolling mode a stop while work remains drains admitted experiments;
    the planner then sees the remaining results and makes its final decision. Tasks can declare
@@ -289,9 +296,10 @@ Every role can read the shared `/work` tree. The experiment reviewer has read-on
 to all of `/work` and inspects the candidate, checks and evaluation saved by the worker and
 host. The host saves the accepted review in the experiment directory as `review.json`
 for the worker. The review message names the parent and links the worker response.
-For a candidate it includes the evaluator score, verdict and evaluation file. For a study
-it states that there is no evaluator score and shows the evidence locations from the
-worker's summary. The parent is labelled as the starting point of the work; the control
+It includes the evaluator score, verdict and evaluation file when available. For a study
+it also shows the conclusion and links the worker's summary and evidence. When the saved files
+permit it, the reviewer recomputes the key statistic and says which numbers it recomputed and
+which it only read. The parent is labelled as the starting point of the work; the control
 the result is compared against is whatever the worker's summary and response name.
 The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
@@ -316,8 +324,8 @@ The `respond` tool registers a schema for the role and the host validates and sa
 error to the same model turn for correction; formal review repairs are separate. An accepted
 standalone `respond` ends the turn using Pi's native tool termination flag. If the turn
 ends without an accepted submission or provider error, the host prompts once more in the
-same session, within the existing budgets. The evaluator receives the experiment number
-explicitly; the supplied baseline is experiment 0.
+same session, within the existing budgets. The evaluator runner records the experiment number
+in its lifecycle events; the supplied baseline is experiment 0.
 
 The `harness-bridge` Pi extension sends host-backed tools over one channel: a native
 `harness_tool_request` entry records the tool name, call ID and arguments. The role runner
@@ -468,8 +476,9 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   `type`. Lifecycle pairs (`planning_*`, `worker_*`, `generation_*`, `scoring_*`, `review_*`,
   `delivery_*`, …) carry `status` and error type. Generation and scoring spans track
   sandbox execution; `scoring_result_invalid` records a validation failure after a scorer
-  exits successfully. A `host_message` includes its request line and the appended role
-  prompt in `system_prompt`. Those records and the role trajectory describe the context for
+  exits successfully. The scoring spans identify the experiment by number. Phase snapshots and
+  run history retain the evaluation along with its experiment `kind`, including `study`.
+  A `host_message` includes its request line and the appended role prompt in `system_prompt`. Those records and the role trajectory describe the context for
   each role turn. Pi's native system sections and request-time extension edits are separate.
   Event writing is best-effort and never changes a run's outcome.
 - **Accounting** (`pi-extensions/harness-bridge/accounting.ts`): the host supplies the
@@ -550,8 +559,9 @@ drawn shows a one-line error; optional fields that are malformed are dropped and
 
 The view is a tree table: one row per experiment under its parent (children in number order), with
 the selected experiment's parent chain drawn heavier. Each row shows the family, the method and what
-it was compared with, and on a score axis shared by all rows the candidate's score with its verdict
-against its own control (filled when accepted by review); a study shows its conclusion instead. The
+it was compared with. A shared axis shows each candidate's score and the verdict against its own
+control (filled when accepted by review). A study shows its conclusion on the row and any locked
+score and paired comparison in its details, off the candidate score axis. The
 baseline is a reference line on the axis. A time column between the method and the score shows each
 experiment from dispatch to end on an axis shared by all rows, with a later review (review on use)
 as a separate mark. These times come from the run's own records (the whole-experiment and review
@@ -564,11 +574,11 @@ relation notes; a second click, a click elsewhere or Esc unpins it. Text fields 
 | Field | Required | Meaning |
 |---|---|---|
 | `version` | no | `1` |
-| `baseline_score`, `selected`, `best` | no | baseline score; delivered experiment; best-scoring experiment |
+| `baseline_score`, `selected`, `best` | no | baseline score; delivered candidate; best-scoring candidate |
 | `note` | no | short remark shown under the table, e.g. why the best score was not delivered; the legend already explains the fields |
 | `experiments[].number`, `.parent`, `.kind` | yes | positive integer; parent number, `0` for the baseline; `candidate` or `study` |
 | `.status` | no | `scored`, `under_review`, `accepted` or `not_accepted` |
-| `.score` | no | evaluator score of a candidate, higher is better |
+| `.score` | no | evaluator score, higher is better; for a study, shown as evidence |
 | `.control`, `.control_gain` | no | paired comparison with the experiment's own control: `better`, `indistinguishable` or `worse`; gain in percentage points |
 | `.conclusion` | no | study result: `supported`, `refuted` or `inconclusive` |
 | `.family`, `.method`, `.versus` | no | method family (the column); short description of what was tried; what it was compared with or started from |
@@ -579,6 +589,7 @@ relation notes; a second click, a click elsewhere or Esc unpins it. Text fields 
   "version": 1, "baseline_score": -16.5, "selected": 3, "best": 3,
   "experiments": [
     {"number": 1, "parent": 0, "kind": "study", "status": "accepted", "conclusion": "supported",
+     "score": -15.6, "control": "better", "control_gain": 0.2,
      "family": "kernel regression", "method": "Update the metric once from output gradients",
      "versus": "control keeps the original metric"},
     {"number": 2, "parent": 0, "kind": "candidate", "status": "scored", "score": -15.9,
@@ -596,7 +607,7 @@ relation notes; a second click, a click elsewhere or Esc unpins it. Text fields 
 
 | Path | Contents |
 |---|---|
-| `state.json`, `result.json` | status, history, selection, optional contributions, budgets, quota waits |
+| `state.json`, `result.json` | status, history (including evaluation when present and `kind` for each experiment), selection, optional contributions, budgets, quota waits |
 | `events.jsonl` | typed lifecycle events |
 | `run-plan.md`, `runtime-config.json`, `task-view.json` | what was approved and what roles saw |
 | `evaluation-contract.json` | host-only evaluator settings, evaluator file digest, input paths, and baseline presence required for resume |

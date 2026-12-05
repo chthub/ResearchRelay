@@ -139,6 +139,9 @@ def parse_graph(data) -> tuple[dict, list[str]]:
         if data.get(key) is not None and value not in by_number:
             warnings.append(f"{key} {data.get(key)!r} is not an experiment in the file")
             value = None
+        elif value is not None and by_number[value]["kind"] == "study":
+            warnings.append(f"{key} {value} is a study")
+            value = None
         graph[key] = value
     return graph, warnings
 

@@ -88,7 +88,7 @@ function egAxisCell(r, m, g) {
     if (a && g.baseline_score != null) parts.push(label(a.x(g.baseline_score), `${egScore(g.baseline_score)} baseline`, "eg-score eg-dim"));
   } else if (e.kind === "study") {
     const c = e.conclusion, icon = {supported: "✓", refuted: "✗", inconclusive: "?"}[c] || "";
-    // Studies have no score: the conclusion starts just right of the baseline line.
+    // A study's comparison belongs in its details, off the candidate score axis.
     const x = a && g.baseline_score != null ? `${a.x(g.baseline_score)}%" dx="8` : "4";
     parts.push(`<text class="eg-concl eg-c-${c || "none"}" x="${x}" y="${y + 4}">${icon ? `<tspan class="eg-ci">${icon}</tspan> ` : ""}${esc(c ? T.conclusion[c] : "no conclusion")}${EG_UNREVIEWED[e.status] ? ` · ${EG_UNREVIEWED[e.status]}` : ""}</text>`);
   } else if (a && e.score != null) {
@@ -177,8 +177,9 @@ function egDetail(e, m, g, a, down, treeW) {
       <dt>Experiment</dt><dd>${e.number} · ${T.kind[e.kind]}${e.family ? ` · ${e.family}` : ""}${e.status ? ` · ${T.review_status[e.status]}` : ""}</dd>
       <dt>Parent</dt><dd>${e.parent ? go(e.parent) : "baseline"}${kids.length ? html` · children ${kids.map((k, i) => html`${i ? ", " : ""}${go(k)}`)}` : ""}</dd>
       ${x ? html`<dt>Time</dt><dd>dispatched ${egClock(a.rel(x.start))}, ${x.end == null ? "still running" : `ended ${egClock(a.rel(x.end))}`}${x.reviews.map(r => `, reviewed ${egClock(a.rel(r[0]))}`).join("")} (h:mm since the run started)</dd>` : ""}
-      ${e.kind === "study" ? html`<dt>Conclusion</dt><dd>${e.conclusion ? T.conclusion[e.conclusion] : "—"}</dd>`
-        : html`<dt>Score</dt><dd>${egScore(e.score)}${e.control ? ` · ${EG_VS[e.control]}` : ""}${e.control_gain != null ? ` (${egSigned(e.control_gain)} percentage points)` : ""}</dd>`}
+      ${e.kind === "study" ? html`<dt>Conclusion</dt><dd>${e.conclusion ? T.conclusion[e.conclusion] : "—"}</dd>` : ""}
+      ${e.kind !== "study" || e.score != null || e.control || e.control_gain != null
+        ? html`<dt>${e.kind === "study" ? "Study evaluation" : "Score"}</dt><dd>${egScore(e.score)}${e.control ? ` · ${EG_VS[e.control]}` : ""}${e.control_gain != null ? ` (${egSigned(e.control_gain)} percentage points)` : ""}</dd>` : ""}
       ${e.method ? html`<dt>Method</dt><dd>${e.method}</dd>` : ""}
       ${e.versus ? html`<dt>Compared with</dt><dd>${e.versus}</dd>` : ""}
       ${rel.length ? html`<dt>Relations</dt><dd>${rel.map(p => html`<div>${go(p.from)} → ${go(p.to)} · ${T.relation[p.type]?.[1] || p.type}${p.note ? html` <span class="dim">— ${p.note}</span>` : ""}</div>`)}</dd>` : ""}

@@ -218,7 +218,7 @@ def test_study_messages():
         "Study 5.\nQuestion: Does it work?\nHow: Run the small check.\n"
         "Your output directory: /work/worker_reviewer5/output\n"
         "Save evidence others can read. Save any files meant for a follow-up in your output "
-        "directory. This study does not need the task's required outputs and will not be scored."
+        "directory. The task outputs are optional for a study."
         "\n\nAnswer the question and submit your conclusion."
     )
     assert role_message("worker", {**study, "repair": {"feedback": "Add the control."}},

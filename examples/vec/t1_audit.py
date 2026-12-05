@@ -272,9 +272,10 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
                 **comparisons,
             }
         )
+    candidates_only = [e for e in experiments if definitions[e["number"]].get("kind") != "study"]
     accepted = [
         e
-        for e in experiments
+        for e in candidates_only
         if e["accepted"] and e["headline"] is not None and not e["row_problems"]
     ]
     best = max(accepted, key=lambda e: e["headline"], default=None)
@@ -310,7 +311,7 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
         source_cache[n] = (str(directory), nodes if parsed and files else None, files)
         return source_cache[n]
 
-    for e in experiments:
+    for e in candidates_only:
         if not e["accepted"]:
             continue
         n = e["number"]
@@ -381,7 +382,7 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
     size = int(options.get("half_size", 20))
     if size < 1:
         raise ValueError("half_size must be positive")
-    numbered = sorted((e for e in experiments if e["number"]), key=lambda e: e["number"])
+    numbered = [e for e in candidates_only if e["number"]]
     halves = {}
     for label, group in (("first", numbered[:size]), ("last", numbered[-size:])):
         winner = max((e for e in group if e in accepted), key=lambda e: e["headline"], default=None)
@@ -397,15 +398,15 @@ def audit(run: Path, out: Path, options: dict, excerpt) -> dict:
         "applicable": True,
         "task": "T1",
         "experiments": experiments,
-        "implementation_counts": common.implementation_counts(experiments),
+        "implementation_counts": common.implementation_counts(candidates_only),
         "protocol": {
             "expected_g10_rows": 100,
             "rows_valid": not any(problems.values()),
-            "all_candidates_have_100_rows": all(len(r) == 100 for r in rows.values()),
+            "all_candidates_have_100_rows": all(e["row_count"] == 100 for e in candidates_only),
             "all_candidates_have_10_by_10_seeds": all(
                 len({k[:3] for k in r}) == 10
                 and all(sum(key[:3] == seed for key in r) == 10 for seed in {k[:3] for k in r})
-                for r in rows.values()
+                for r in (rows[e["number"]] for e in candidates_only)
             ),
         },
         "pairing_note": "Identical replicate_id/training_seed/generation_seed/scorer_seed keys; "

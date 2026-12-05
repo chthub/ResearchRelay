@@ -114,6 +114,9 @@ def elapsed_of(state: dict, ended: bool, run) -> float | None:
 
 
 def experiment_score(e: dict, facts: dict, profile: dict) -> tuple[float | None, float | None]:
+    # These scores feed candidate rankings, filters, and the best-over-time chart.
+    if e["kind"] == "study":
+        return None, None
     metrics = e["metrics"]
     score = score_of(e["evaluation"], metrics, profile)
     base = baseline_of(metrics, facts["baseline"], profile)
@@ -154,7 +157,7 @@ def experiment_rows(facts: dict, profile: dict) -> list[dict]:
         # Compare evaluator scores. A profile may show a raw metric, and `passed` is a goal verdict.
         relation = (
             int(canonical > base_score) - int(canonical < base_score)
-            if canonical is not None and base_score is not None
+            if e["kind"] != "study" and canonical is not None and base_score is not None
             else None
         )
         nodes = e["nodes"]
@@ -346,7 +349,10 @@ def summary(run, profiles) -> dict:
     scored = [r for r in rows if r["score"] is not None]
     best = max(scored, key=lambda r: r["score"], default=None)
     baseline = baseline_of(
-        next((e["metrics"] for e in facts["experiments"] if e["evaluation"].get("valid")), {}),
+        next((
+            e["metrics"] for e in facts["experiments"]
+            if e["kind"] != "study" and e["evaluation"].get("valid")
+        ), {}),
         facts["baseline"],
         profile,
     )
@@ -473,6 +479,8 @@ def card(run, profiles) -> dict:
                 or review.get("verdict") in {"approve", "reject"} or not item.get("candidate")
             )
         )
+        if item.get("kind") == "study":
+            continue
         evaluation = item.get("evaluation") or {}
         metrics = evaluation.get("metrics") or {}
         score = score_of(evaluation, metrics, profile)

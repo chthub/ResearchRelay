@@ -92,6 +92,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
   const extension = request.task.instructions.includes('Extend previous worker');
   const repairParent = request.task.instructions.includes('Repair the parent');
   const studyFirst = request.task.instructions.includes('Study first');
+  const lockedStudy = request.task.instructions.includes('Score the study');
   const toy = request.task.name === 'toy_curve_fit';  // examples/toy end-to-end test
   let response;
   if (role === 'planner' && request.fake_planner_unanswered && request.completed_experiments?.length) {
@@ -158,6 +159,10 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     const values = fs.readFileSync(request.task.inputs.numbers, 'utf8').trim().split(/\s+/).map(Number);
     const sum = values.reduce((a,b) => a + b, 0);
     fs.writeFileSync(path.join(request.output_directory, 'sum.txt'), sum + '\n');
+    if (lockedStudy) {
+      fs.writeFileSync(path.join(request.output_directory, 'answer.txt'), sum + '\n');
+      fs.writeFileSync(path.join(request.output_directory, 'control.txt'), (sum + 1) + '\n');
+    }
     response = {conclusion: 'refuted', statement: 'The sum is positive.',
       summary: 'Summed the public numbers. Evidence: output/sum.txt.'};
   } else if (role === 'worker') {
@@ -216,9 +221,12 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     response = {summary: request.repair ? 'Fixed off-by-one implementation.' : 'Implemented the sum task.'};
   } else if (role === 'experiment_reviewer' && request.kind === 'study') {
     const sum = Number(fs.readFileSync(request.current_candidate + '/sum.txt', 'utf8'));
-    if (request.evaluation || !(sum > 0) || request.conclusion !== 'refuted')
-      throw Error('Study lacks evidence or was scored');
-    response = {verdict: 'approve', feedback: 'The saved sum is positive.', implementation: 'as_planned'};
+    if (!(sum > 0) || request.conclusion !== 'refuted' ||
+        (lockedStudy ? request.evaluation?.reported_metrics.control_gain !== 1 : request.evaluation))
+      throw Error('Study lacks expected evidence');
+    response = lockedStudy && !request.incremental
+      ? {verdict: 'revise', feedback: 'Clarify the evidence without changing the submitted files.', implementation: 'as_planned'}
+      : {verdict: 'approve', feedback: 'The saved sum is positive.', implementation: 'as_planned'};
   } else if (role === 'experiment_reviewer') {
     if (request.task.instructions.includes('Request one delivery repair')) {
       const stage = {source_readable: fs.existsSync(request.current_candidate + '/solve.py'),

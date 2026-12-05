@@ -394,7 +394,10 @@ class Harness:
             **{key: value for key, value in evaluation.items() if key != "metrics"},
             "reported_metrics": self.task.reported_metrics(evaluation["metrics"]),
             "parent": parent,
-            "parent_metrics": (reference or {}).get("reported_metrics", {}),
+            "parent_metrics": (
+                reference.get("reported_metrics", {})
+                if reference and reference.get("kind") != "study" else {}
+            ),
             "parent_kind": (reference or {}).get("kind"),
         }
 
@@ -568,7 +571,7 @@ class Harness:
                 False,
                 None,
                 metrics={"evaluation_stale": True},
-                feedback="Candidate modification started; evaluation stale.",
+                feedback="Output modification started; evaluation stale.",
             ).to_dict()
             stale = {
                 **previous, "status": "under_review", "evaluation_stale": True,
@@ -593,6 +596,7 @@ class Harness:
                 "evaluation_invalidated",
                 experiment=number,
                 attempt=attempt,
+                kind=kind,
                 history=self.history,
                 selection=self.selection,
             )
@@ -726,8 +730,9 @@ class Harness:
                 record["status"] = "not_accepted"
                 record["delivery_error"] = str(error)
 
-    def _score_candidate(self, job: _Worker) -> dict:
+    def _score_submission(self, job: _Worker) -> dict:
         candidate = job.workspace / "output"
+        kind = job.request["kind"]
         execution = None
         try:
             candidate.mkdir(exist_ok=True)
@@ -748,13 +753,19 @@ class Harness:
                     "scoring",
                     experiment=job.number,
                     attempt=job.attempt,
+                    kind=kind,
                     reused=True,
                 ) as end:
                     if execution is not None:
                         end["reused_from"] = execution
-                    self._record("evaluation_reused", experiment=job.number, attempt=job.attempt)
+                    self._record(
+                        "evaluation_reused", experiment=job.number, attempt=job.attempt, kind=kind,
+                    )
             else:
-                self._record("evaluating", candidate=str(candidate.relative_to(self.directory)))
+                self._record(
+                    "evaluating", experiment=job.number, attempt=job.attempt, kind=kind,
+                    candidate=str(candidate.relative_to(self.directory)),
+                )
                 scored = self.evaluator.evaluate(candidate, experiment=job.number)
                 evaluation, execution = scored.to_dict(), scored.execution
         evaluation_file = job.workspace / "evaluation.json"
@@ -770,19 +781,28 @@ class Harness:
 
     def _submission(self, job: _Worker, response: dict, repair_round: int) -> dict:
         study = job.request["kind"] == "study"
+        output = job.workspace / "output"
+        evaluation = {}
+        if not study or (
+            self.task.outputs and all((output / name).is_file() for name in self.task.outputs)
+        ):
+            evaluation = self._score_submission(job)
+        elif job.prior_evaluation is not None:
+            (job.workspace / "evaluation.json").unlink(missing_ok=True)
         return {
             **{key: job.request[key] for key in (
                 "number", "attempt", "kind", "instruction", "parent", "parent_output_directory",
             )},
-            "candidate": str(job.workspace / "output"),
+            "candidate": str(output),
             "summary": response["summary"],
+            **evaluation,
             "repair_round": repair_round,
             **({
                 "question": job.request["question"],
                 "conclusion": response["conclusion"],
                 "statement": response["statement"],
                 "summary_path": self._shared_path(job.workspace / "worker-response.json"),
-            } if study else self._score_candidate(job)),
+            } if study else {}),
         }
 
     def _review_result(
@@ -1031,7 +1051,7 @@ class Harness:
             "question", "conclusion", "statement", "summary_path", "evaluation_path",
             "review", "retries_exhausted",
         ) if key in result}
-        if "evaluation" in result:
+        if result.get("kind") != "study" and "evaluation" in result:
             view["score"] = result["evaluation"]["score"]
         if "review" in result:
             view["implementation"] = result["review"].get("implementation")

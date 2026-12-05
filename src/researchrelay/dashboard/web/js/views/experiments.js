@@ -13,12 +13,12 @@ function GpuJobTable(jobs) {
 }
 function ExperimentDrawer(d, row) {
   const ev = d.evaluation || {}, rv = d.review || {}, study = d.kind === "study";
-  const metrics = Object.entries(d.reported_metrics || {});
+  const metrics = Object.entries(d.reported_metrics || {}), evaluated = typeof ev.valid === "boolean";
   return html`<div class="scrim" data-close></div><aside class="sheet" aria-label="Experiment details">
     <div class="sheet-h"><h2>${expLabel(d.n, d.kind)}</h2>${row?.selected ? html`<span class="badge sm t-run">Selected</span>` : ""}<button class="btn" data-close>Close</button></div>
     <dl class="kv">
       <dt>Kind</dt><dd>${T.kind[d.kind] || d.kind}</dd>
-      ${study ? "" : html`<dt>Score</dt><dd>${fmtScore(row?.score)}</dd>
+      ${study ? (evaluated ? html`<dt>Study evaluation</dt><dd>${ev.valid ? fmtScore(ev.score) : "Invalid"}</dd>` : "") : html`<dt>Score</dt><dd>${fmtScore(row?.score)}</dd>
       <dt>vs baseline</dt><dd><span class="${gainTone(row?.gain)}">${fmtGain(row?.gain)}</span></dd>`}
       ${d.review_status ? html`<dt>Status</dt><dd>${T.review_status[d.review_status]}</dd>` : ""}
       <dt>Stage</dt><dd>${row ? stageLabel(row) : "—"}</dd>
@@ -39,6 +39,6 @@ function ExperimentDrawer(d, row) {
     ${d.gpu_jobs?.length ? html`<h3>GPU jobs</h3>${GpuJobTable(d.gpu_jobs)}<p class="viewnote">Queued is the wait from submission until the job started; ran is the time the job held its GPUs.</p>` : ""}
     ${d.members.length ? html`<h3>Sessions</h3><div class="chips" style="margin-top:0">${d.members.map(m => html`<button class="btn" data-inst="${m.id}">${T.roles[m.role] || m.role} · ${m.calls} replies</button>`)}</div>` : ""}
     ${d.execution ? html`<p class="viewnote">Legacy scheduler record: ${d.execution}</p>` : ""}
-    ${study ? "" : html`<h3>Raw evaluation fields</h3><details><summary>Show</summary><pre class="code">${JSON.stringify({evaluation: ev, metrics: d.metrics}, null, 2)}</pre></details>`}
+    ${study && !evaluated ? "" : html`<h3>Raw evaluation fields</h3><details><summary>Show</summary><pre class="code">${JSON.stringify({evaluation: ev, metrics: d.metrics}, null, 2)}</pre></details>`}
   </aside>`;
 }
