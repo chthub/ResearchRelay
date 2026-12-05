@@ -749,7 +749,9 @@ class Harness:
                     experiment=job.number,
                     attempt=job.attempt,
                     reused=True,
-                ):
+                ) as end:
+                    if execution is not None:
+                        end["reused_from"] = execution
                     self._record("evaluation_reused", experiment=job.number, attempt=job.attempt)
             else:
                 self._record("evaluating", candidate=str(candidate.relative_to(self.directory)))

@@ -123,6 +123,9 @@ class FakeEvaluator:
             metrics={"absolute_error": abs(number - 42), "exact_match": number == 42},
         )
 
+    def assess_contributions(self, request: dict, selection: dict) -> dict:
+        raise AssertionError("No contribution assessment was expected")
+
     def deliver(self, candidate, destination, *, experiment) -> dict[str, Path]:
         destination.mkdir()
         shutil.copyfile(candidate / "answer.txt", destination / "answer.txt")
@@ -641,6 +644,7 @@ def test_repair_rescores_when_symlink_changes(tmp_path, retarget):
         (("METHOD.md", "../checks/check.py", "../checks/result.json"), ("METHOD.md",), 1),
         (("nested/METHOD.md",), (), 2),
         (("nested/check.log",), (), 2),
+        (("control.txt",), ("METHOD.md",), 2),
         (
             (
                 "nested/cache.pyc",
@@ -671,11 +675,17 @@ def test_repair_reuses_only_valid_scores_with_unchanged_evaluation_files(
                     path.write_text(f"attempt {request['attempt']}\n")
             return response
 
+    class TrackedEvaluator(FakeEvaluator):
+        def evaluate(self, candidate, *, experiment):
+            evaluation = super().evaluate(candidate, experiment=experiment)
+            return replace(evaluation, execution=f"execution_{len(self.evaluated)}")
+
     task = replace(Task.load(EXAMPLE), documentation_files=documentation_files)
     result, agents, evaluator, root = run(
         tmp_path,
         task=task,
         agents=RepairFiles((42, 42), ("revise", "approve")),
+        evaluator=TrackedEvaluator(),
     )
     assert result["status"] == "completed", result
     assert len(evaluator.evaluated) == expected_calls
@@ -685,7 +695,9 @@ def test_repair_reuses_only_valid_scores_with_unchanged_evaluation_files(
         if event["phase"] == "evaluation_reused"
     ]
     reuse_spans = [e for e in events(root) if e["type"] == "scoring_end" and e.get("reused")]
-    assert len(reuse_spans) == (1 if expected_calls == 1 else 0)
+    assert [event["reused_from"] for event in reuse_spans] == (
+        ["execution_1"] if expected_calls == 1 else []
+    )
     assert reused == (
         [{"phase": "evaluation_reused", "experiment": 1, "attempt": 1}]
         if expected_calls == 1
@@ -693,6 +705,7 @@ def test_repair_reuses_only_valid_scores_with_unchanged_evaluation_files(
     )
     latest = result["history"][0]
     assert latest == result["selection"]
+    assert latest["evaluation_execution"] == f"execution_{expected_calls}"
     assert latest["status"] == "accepted" and latest["attempt"] == 1
     assert "evaluation_stale" not in latest
     assert "evaluation_stale" not in latest["evaluation"]["metrics"]

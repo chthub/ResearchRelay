@@ -88,9 +88,12 @@ flowchart LR
    still go to review immediately. The `review_start` and `review_end` events record the
    `trigger`: `parent`, `selection`, `contribution`, `study`, or `invalid_evaluation`. The dashboard shows
    it in the Events list. A `revise` reopens the same worker and reviewer sessions, up to
-   `max_worker_retries`. Candidate repairs only rescore if the fingerprint changed or the previous
-   evaluation was invalid. Fingerprints cover relative paths, SHA-256 file digests and symlink
-   target text, with the same documentation and cache exclusions as before.
+   `max_worker_retries`. A candidate repair reuses a valid evaluation when its fingerprint
+   matches. The fingerprint covers declared outputs and other candidate files mounted for
+   generation and scoring, including sidecars, with the documented cache and documentation
+   exclusions. It records relative paths, SHA-256 file digests and symlink target text.
+   Reuse keeps the original execution, skips generation and scoring, and emits a scoring span
+   with `reused: true`. Its `scoring_end` event links to the original execution in `reused_from`.
 4. **Stop and select.** Delivery can use the baseline or a candidate; studies cannot be selected.
    If a selection cannot be accepted, the planner chooses again. The host never ranks or
    selects candidates. In rolling mode a stop while work remains drains admitted experiments;
