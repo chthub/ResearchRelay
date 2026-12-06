@@ -398,10 +398,7 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode, fake_gpu):
         if e["type"] == "host_message" and e["role"] == "planner"
         and e["request"].get("completed_experiments")
     )
-    assert (
-        "Not reviewed yet: choosing it as a parent or as the selection starts its review."
-        in planner_message
-    )
+    assert "Not reviewed yet." in planner_message
     assert completed["evaluation_path"] in planner_message
     first_review = next(
         e for e in events if e["type"] == "host_message" and e["role"] == "experiment_reviewer"

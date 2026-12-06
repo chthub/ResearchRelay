@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from researchrelay.harness.role_messages import planner_stop_ack, role_message
+from researchrelay.harness.role_messages import _metrics, planner_stop_ack, role_message
 from researchrelay.harness.task import Evaluator, Task
 
 EVALUATION = {"valid": True, "passed": True, "score": 0.9616802575, "metrics": {"private": []}}
@@ -105,6 +105,39 @@ def test_planner_receives_results_and_active_numbers(parent, label):
     )
 
 
+def test_metrics_parent_comparison_only_for_scalars():
+    evaluation = {
+        "parent": 1,
+        "reported_metrics": {
+            "score": 0.85,
+            "count": 4,
+            "improved": True,
+            "missing": None,
+            "verdict": "better",
+            "summary": "mean 0.85 (+0.05 vs base)",
+            "compact": "0.85",
+        },
+        "parent_metrics": {
+            "score": 0.8,
+            "count": 3,
+            "improved": False,
+            "missing": 0.1,
+            "verdict": "worse",
+            "summary": "mean 0.80",
+            "compact": "mean 0.80",
+        },
+    }
+    assert _metrics(evaluation) == (
+        "score: 0.85 (Experiment 1: 0.8)\n"
+        "count: 4 (Experiment 1: 3)\n"
+        "improved: True (Experiment 1: False)\n"
+        "missing: unavailable (Experiment 1: 0.1)\n"
+        "verdict: better (Experiment 1: worse)\n"
+        "summary: mean 0.85 (+0.05 vs base)\n"
+        "compact: 0.85"
+    )
+
+
 def test_scored_candidate_is_reported_before_review():
     result = {"number": 2, "kind": "candidate", "status": "scored", "evaluation_path": PATH}
     request = {
@@ -112,7 +145,7 @@ def test_scored_candidate_is_reported_before_review():
     }
     assert role_message("planner", request, {}, initial=False) == (
         "Experiment 2 finished. Score 0.9617 (valid; goal met). "
-        "Not reviewed yet: choosing it as a parent or as the selection starts its review.\n"
+        "Not reviewed yet.\n"
         f"Evaluation file: {PATH}"
     )
     assert "Decide what to try next" not in role_message("planner", request, {}, initial=True)
@@ -397,27 +430,46 @@ Review the implementation and saved evidence."""
 
 
 def test_incremental_experiment_review_message():
-    message = role_message(
+    request = {
+        "number": 2,
+        "incremental": True,
+        "summary": "Fixed the header.\nRe-ran the fixture.",
+        "instruction": "Fit a polynomial.",
+        "prior_findings": {"feedback": "Old reviewer text"},
+        "evaluation": {**EVALUATION, "reported_metrics": {"r2": 0.9617}},
+        "evaluation_path": PATH,
+    }
+    changed = role_message(
         "experiment_reviewer",
+        request,
         {
-            "number": 2,
-            "incremental": True,
-            "summary": "Fixed the header.\nRe-ran the fixture.",
-            "instruction": "Fit a polynomial.",
-            "prior_findings": {"feedback": "Old reviewer text"},
-            "evaluation": EVALUATION,
-            "evaluation_path": PATH,
+            "summary": "Saved predict.py.",
+            "evaluation": {**EVALUATION, "score": 0.91, "reported_metrics": {"r2": 0.91}},
         },
-        {"summary": "Saved predict.py."},
         initial=False,
     )
     assert (
-        message
+        changed
         == """Experiment 2 has been repaired.
 Worker summary: Fixed the header.
 Re-ran the fixture.
 Score 0.9617 (valid; goal met). \
 Evaluation file: /work/worker_reviewer2/evaluation.json
+r2: 0.9617
+Re-check the earlier findings against the repaired files."""
+    )
+    unchanged = role_message(
+        "experiment_reviewer",
+        request,
+        {"summary": "Saved predict.py.", "evaluation": request["evaluation"]},
+        initial=False,
+    )
+    assert (
+        unchanged
+        == """Experiment 2 has been repaired.
+Worker summary: Fixed the header.
+Re-ran the fixture.
+Evaluation unchanged.
 Re-check the earlier findings against the repaired files."""
     )
 
@@ -462,25 +514,46 @@ def test_finish_review_message_after_repair():
         "number": 2,
         "candidate": "/work/worker_reviewer2/output",
         "instruction": "Fit a polynomial.",
-        "evaluation": EVALUATION,
+        "evaluation": {**EVALUATION, "reported_metrics": {"r2": 0.9617}},
     }
-    message = role_message(
+    request = {
+        "selection": selected,
+        "evaluation_path": PATH,
+        "delivery_execution": execution,
+        "repair_round": 1,
+        "prior_findings": {"feedback": "Earlier delivery findings"},
+    }
+    unchanged = role_message(
         "finish_reviewer",
-        {
-            "selection": selected,
-            "evaluation_path": PATH,
-            "delivery_execution": execution,
-            "repair_round": 1,
-            "prior_findings": {"feedback": "Earlier delivery findings"},
-        },
+        request,
         {"selection": selected, "delivery_execution": execution},
         initial=False,
     )
     assert (
-        message
+        unchanged
+        == """The repaired delivery is ready.
+Evaluation unchanged.
+The host generated the delivery to /materials/delivery.
+Re-check your earlier findings against the repaired delivery."""
+    )
+    changed = role_message(
+        "finish_reviewer",
+        request,
+        {
+            "selection": {
+                **selected,
+                "evaluation": {**EVALUATION, "score": 0.91, "reported_metrics": {"r2": 0.91}},
+            },
+            "delivery_execution": execution,
+        },
+        initial=False,
+    )
+    assert (
+        changed
         == """The repaired delivery is ready.
 Score 0.9617 (valid; goal met). \
 Evaluation file: /work/worker_reviewer2/evaluation.json
+r2: 0.9617
 The host generated the delivery to /materials/delivery.
 Re-check your earlier findings against the repaired delivery."""
     )

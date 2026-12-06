@@ -128,8 +128,11 @@ for valid evaluations.
 Use `report_metrics` to select the sub-metrics shown next to the score. Dots address nested
 values, for example `by_dataset_mae_pp.dataset_a`. A key naming an object reports its direct
 scalar entries. Keep arrays and other detailed diagnostics in the evaluation file. The first
-planner message shows the baseline's metrics. Evaluation reports also show the exact parent's
-values when the parent is a candidate or the baseline and has those metrics.
+planner message shows the baseline's metrics. Evaluation reports also append the exact parent's
+values inline when the parent is a candidate or the baseline, has those metrics, and both the
+candidate and parent values are scalars (numbers, booleans, `null`, or single-token strings
+without whitespace). Multi-word summary strings are shown as-is without inline parent
+comparison, so tasks can format compact one-line summaries when needed.
 
 `harness check` requires at least two reported metrics. If a baseline is configured, it runs
 development evaluation in temporary sandboxes and checks that the baseline has the declared

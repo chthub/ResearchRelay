@@ -40,12 +40,21 @@ def _metrics(evaluation: dict) -> str:
             return f"{value:.4g}"
         return "unavailable" if value is None else str(value)
 
+    def scalar(value) -> bool:
+        if value is None or isinstance(value, (bool, int, float)):
+            return True
+        return isinstance(value, str) and bool(value) and not any(ch.isspace() for ch in value)
+
     parent = evaluation.get("parent")
     source = experiment_label(parent, evaluation.get("parent_kind")) if parent else "baseline"
     parent_metrics = evaluation.get("parent_metrics", {})
     return _lines(*(
         f"{key}: {readable(value)}"
-        + (f" ({source}: {readable(parent_metrics[key])})" if key in parent_metrics else "")
+        + (
+            f" ({source}: {readable(parent_metrics[key])})"
+            if key in parent_metrics and scalar(value) and scalar(parent_metrics[key])
+            else ""
+        )
         for key, value in evaluation.get("reported_metrics", {}).items()
     ))
 
@@ -56,6 +65,18 @@ def _evaluation(evaluation: dict | None, path: str | None) -> str:
         " ".join(filter(None, (_score(evaluation), _label("Evaluation file", path)))),
         _metrics(evaluation),
     )
+
+
+def _review_evaluation(
+    evaluation: dict | None,
+    previous_evaluation: dict | None,
+    path: str | None,
+    *,
+    initial: bool,
+) -> str:
+    if not initial and evaluation and evaluation == previous_evaluation:
+        return "Evaluation unchanged."
+    return _evaluation(evaluation, path)
 
 
 def _study_evaluation(evaluation: dict | None, path: str | None) -> str:
@@ -274,12 +295,7 @@ def _candidate_result(result: dict, evaluation: dict | None) -> str:
                 (
                     f"{experiment_label(result['number'], result.get('kind'))} finished.",
                     score,
-                    (
-                        "Not reviewed yet: choosing it as a parent or as the selection "
-                        "starts its review."
-                        if result.get("status") == "scored"
-                        else ""
-                    ),
+                    "Not reviewed yet." if result.get("status") == "scored" else "",
                     verdict,
                     f"Implementation: {implementation}." if implementation else "",
                     review.get("feedback"),
@@ -437,7 +453,12 @@ def _review(request: dict, previous: dict, initial: bool) -> list[str]:
             else []
         ),
         _review_worker_facts(request, previous),
-        _evaluation(request.get("evaluation"), request.get("evaluation_path")),
+        _review_evaluation(
+            request.get("evaluation"),
+            previous.get("evaluation"),
+            request.get("evaluation_path"),
+            initial=initial,
+        ),
         "Re-check the earlier findings against the repaired files."
         if incremental
         else "Review the implementation and saved evidence.",
@@ -512,7 +533,12 @@ def _finish(request: dict, previous: dict, initial: bool) -> list[str]:
         if initial and selected.get("number")
         else "",
         _source(selected) if initial else "",
-        _evaluation(selected.get("evaluation"), request.get("evaluation_path")),
+        _review_evaluation(
+            selected.get("evaluation"),
+            before.get("evaluation"),
+            request.get("evaluation_path"),
+            initial=initial,
+        ),
         _label("Experiment review", (selected.get("review") or {}).get("feedback"))
         if selected.get("review") != before.get("review")
         else "",
