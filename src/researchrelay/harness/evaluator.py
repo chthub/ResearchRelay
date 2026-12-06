@@ -14,6 +14,7 @@ from pathlib import Path
 from .. import memguard
 from ..agentbox import RestrictedMount
 from ..common import RelayError
+from .cancellation import check_cancelled
 from .events import emit, span
 from .plugins.contributions import sandbox_command
 from .role_runtime import RuntimeContext, RuntimeRegistry
@@ -182,6 +183,7 @@ class EvaluatorRunner:
         generated: Path | None = None,
         request_fields: dict | None = None,
     ) -> Path:
+        check_cancelled()
         if self._closed:
             raise RelayError("Evaluator runner is closed")
         if time.monotonic() >= self.deadline:
@@ -256,6 +258,7 @@ class EvaluatorRunner:
             raise RelayError(f"Evaluator sandbox startup failed: {error}") from error
         try:
             while True:
+                check_cancelled()
                 observed = handle.poll()
                 if self._guard is not None:
                     self._guard.dispatch()

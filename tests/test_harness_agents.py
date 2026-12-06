@@ -300,6 +300,24 @@ def test_worker_gpu_completion_wakes_and_submission_cancels_jobs(setup, monkeypa
     assert len(backend.cancelled) <= 1  # The second job might still be in the host queue.
 
 
+@pytest.mark.parametrize("early_end", [True, False], ids=["cancelled-early", "normal-reply"])
+def test_queued_bridge_end_does_not_block_later_request(setup, tmp_path, early_end):
+    make, _ = setup
+    runner = make(seconds=5)
+    steps = []
+
+    def probe(_, args):
+        steps.append(args["step"])
+        return args
+
+    reply = act(
+        runner, tmp_path / "shared/work", tools={"bridge_probe": probe},
+        fake="queued_tool_end", early_end=early_end,
+    )
+    assert reply["summary"] == "done"
+    assert steps == (["first", "final"] if early_end else ["first", "second", "final"])
+
+
 @pytest.mark.parametrize("end_after_notice", [False, True])
 def test_worker_waits_for_async_bash_before_reminding(setup, tmp_path, end_after_notice):
     make, _ = setup
@@ -1156,7 +1174,8 @@ def test_invalid_response_field_gets_one_same_session_correction(
     assert result["prompts"] == 1 and runner.model_calls == 2
 
 
-def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, tmp_path):
+@pytest.mark.parametrize("pending", [False, True], ids=["final", "deferred"])
+def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, tmp_path, pending):
     make, _ = setup
     runner = make()
     workspace = tmp_path / "shared/planner"
@@ -1167,6 +1186,7 @@ def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, t
         fake="planner_selection_once",
         invalid_selection=1,
         history=[{"number": 1, "status": "not_accepted"}],
+        running_experiments=[{"number": 2, "kind": "candidate"}] if pending else [],
         baseline={"number": 0, "status": "accepted"},
         response={"stop": True, "experiments": [], "selection": 0},
     )
@@ -2584,11 +2604,11 @@ def test_rolling_workers_and_planner_share_the_run_budget(setup, tmp_path):
                 runner,
                 planner,
                 "planner",
-                history=[],
+                history=[{"number": 2, "status": "scored"}],
                 running_experiments=pending,
-                response={"stop": True, "experiments": [], "selection": 1},
+                response={"stop": True, "experiments": [], "selection": 2},
             )
-            assert early["selection"] == 1 and early["prompts"] == 3
+            assert early["selection"] == 2 and early["prompts"] == 3
             before_release = runner.available_model_calls
             release[0].set()
             workers[0].result(timeout=5)

@@ -7,6 +7,7 @@ import json
 from .plugins import contributions
 from .requests import experiment_label
 
+PLANNER_DEADLINE_FRACTION = 0.10
 _DEADLINE_NOTICE = (
     "The run ends when the time is up; without a selected candidate that has passed "
     "finish review nothing is delivered."
@@ -55,6 +56,25 @@ def _evaluation(evaluation: dict | None, path: str | None) -> str:
         " ".join(filter(None, (_score(evaluation), _label("Evaluation file", path)))),
         _metrics(evaluation),
     )
+
+
+def _study_evaluation(evaluation: dict | None, path: str | None) -> str:
+    if not evaluation:
+        return ""
+    status = "valid" if evaluation["valid"] else "invalid"
+    metrics = _metrics({"reported_metrics": evaluation.get("reported_metrics", {})})
+    return _lines(
+        f"Locked study evaluation ({status})." + (f" Evaluation file: {path}" if path else ""),
+        "Task-reported evidence (including any matched-control comparison):" if metrics else "",
+        metrics,
+    )
+
+
+def _study_conclusion(result: dict, *, evaluated: bool) -> str:
+    label = (
+        "Worker conclusion (written before the locked evaluation)" if evaluated else "Conclusion"
+    )
+    return f"{label}: {result['conclusion']}. {result['statement']}"
 
 
 def _source(request: dict) -> str:
@@ -131,7 +151,7 @@ def _task_blocks(role: str, request: dict) -> list[str]:
         _lines(
             _label(
                 "Baseline", _evaluation(baseline.get("evaluation"), baseline.get("evaluation_path"))
-            ),
+            ) if not (study and role == "experiment_reviewer") else "",
             (
                 f"Run limits: {limits['seconds'] / 60:.0f} min, "
                 f"{limits['experiments']} experiments, {limits['calls']} model calls."
@@ -161,7 +181,10 @@ def planner_stop_ack(request: dict, response: dict) -> str:
         return " ".join((
             f"Recorded {choice} as your provisional selection.",
             *pending,
-            "Make your final decision when these experiments finish.",
+            "The host stops waiting when all admitted experiments finish or when "
+            f"{PLANNER_DEADLINE_FRACTION:.0%} of the run time remains, whichever comes first. "
+            "If they finish first, make your final decision then. Otherwise, the host cancels "
+            "the remaining experiments and proceeds with this selection.",
         ))
     return ""
 
@@ -180,7 +203,10 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
             label = experiment_label(number, result.get("kind"))
             lines.append(f"{label} finished; see the earlier result.")
             continue
-        if (parent := result.get("blocked_by")) is not None:
+        if result.get("status") == "cancelled":
+            label = experiment_label(number, result.get("kind"))
+            lines.append(f"{label} was cancelled by the host for your deferred stop.")
+        elif (parent := result.get("blocked_by")) is not None:
             lines.append(_blocked(result, history.get(parent, {}).get("kind")))
         elif result.get("kind") == "study":
             lines.append(_finding(result, history.get(number, {}).get("evaluation")))
@@ -296,10 +322,10 @@ def _finding(result: dict, evaluation: dict | None) -> str:
     return _lines(
         f"{experiment_label(result['number'], result.get('kind'))} finished. "
         f"Question: {result['question']}",
-        f"Conclusion: {result['conclusion']}. {result['statement']}",
+        _study_conclusion(result, evaluated=bool(evaluation)),
         f"Review: {review['verdict']}. {review['feedback']}".rstrip(),
         _label("Worker summary and evidence paths", result.get("summary_path")),
-        _evaluation(evaluation, result.get("evaluation_path")),
+        _study_evaluation(evaluation, result.get("evaluation_path")),
     )
 
 
@@ -431,10 +457,11 @@ def _deferred_review(request: dict, previous: dict, initial: bool) -> list[str]:
 
 def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
     incremental = request.get("incremental")
+    evaluation = request.get("evaluation")
     return [
         f"{experiment_label(request['number'], request.get('kind'))} "
         + ("has been revised." if incremental else "is ready for review."),
-        "" if request.get("evaluation") else
+        "" if evaluation else
         "This study has no evaluator score. It is judged on whether the evidence answers "
         "the question.",
         *(
@@ -448,12 +475,14 @@ def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
             if initial
             else []
         ),
-        f"Conclusion: {request['conclusion']}. {request['statement']}"
-        if initial or any(request[key] != previous.get(key) for key in ("conclusion", "statement"))
-        else "The conclusion is unchanged.",
+        _study_conclusion(request, evaluated=bool(evaluation)) if (
+            evaluation or initial or any(
+                request[key] != previous.get(key) for key in ("conclusion", "statement")
+            )
+        ) else "The conclusion is unchanged.",
         _review_worker_facts(request, previous),
         _label("Worker response with evidence paths", request.get("summary_path")),
-        _evaluation(request.get("evaluation"), request.get("evaluation_path")),
+        _study_evaluation(evaluation, request.get("evaluation_path")),
         "Check whether the saved evidence supports the stated conclusion.",
     ]
 

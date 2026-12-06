@@ -127,7 +127,9 @@ def test_deferred_stop_ack_names_running_and_queued_experiments():
     assert planner_stop_ack(request, response) == (
         "Recorded Experiment 3 as your provisional selection. Still running: Experiment 2, "
         "Study 4. Queued: Study 5. "
-        "Make your final decision when these experiments finish."
+        "The host stops waiting when all admitted experiments finish or when 10% of the run time "
+        "remains, whichever comes first. If they finish first, make your final decision then. "
+        "Otherwise, the host cancels the remaining experiments and proceeds with this selection."
     )
     assert planner_stop_ack({}, response) == ""
     assert planner_stop_ack(request, {"stop": False}) == ""

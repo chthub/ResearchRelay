@@ -10,6 +10,7 @@ const Stat = ({k, v, s, big, meter, live}) => html`<div class="stat"><div class=
 const GainBar = (g, span) => g == null ? html`<span class="gbar"></span>` : html`<span class="gbar"><i class="${g >= 0 ? "up" : "down"}" style="width:${Math.min(50, Math.abs(g) / span * 50)}%"></i></span>`;
 const Item = i => html`<div class="item t-${i.tone}"><span class="ic"><i class="glyph ${i.glyph || "done"}"></i></span><div><b>${i.title}</b>${i.sub ? html`<div class="sub" title="${i.sub}">${i.sub}</div>` : ""}</div></div>`;
 function StageSteps(e) {
+  if (e.review_status === "cancelled") return "";
   const order = e.kind === "study" ? ["worker", "review"] : ["worker", "eval", "review"], cur = order.indexOf(e.stage);
   const cells = order.map((s, i) => e.state === "done" ? (s === "review" && e.review_status === "scored" ? "" : "d") : e.state === "unfinished" ? (i < Math.max(cur, 0) ? "d" : i === Math.max(cur, 0) ? "x" : "") : cur < 0 ? "" : i < cur ? "d" : i === cur ? "a" : "");
   return html`<span class="ss" aria-hidden="true">${cells.map(c => html`<i class="${c}"></i>`)}</span>`;

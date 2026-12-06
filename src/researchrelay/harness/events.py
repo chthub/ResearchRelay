@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
 
+from .cancellation import ExperimentCancelled
+
 _LOCK = RLock()
 _LOG = logging.getLogger(__name__)
 
@@ -38,6 +40,9 @@ def span(run_dir: Path, stage: str, **fields) -> Iterator[dict]:
     emit(run_dir, stage + "_start", **fields)
     try:
         yield end
+    except ExperimentCancelled:
+        end["status"] = "cancelled"
+        raise
     except BaseException as error:
         end.update(status="error", error_type=type(error).__name__)
         raise

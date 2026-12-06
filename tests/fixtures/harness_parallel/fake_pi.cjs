@@ -26,9 +26,10 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   if (command.message?.startsWith('/__harness_tool_reply ')) {
     const answer = JSON.parse(command.message.slice('/__harness_tool_reply '.length));
     reply({disposition:'handled'});
-    out({type:'tool_execution_end',toolName:'respond',toolCallId:answer.call_id,
+    const toolName = answer.call_id === 'gpu-hang' ? 'run_gpu' : 'respond';
+    out({type:'tool_execution_end', toolName, toolCallId:answer.call_id,
       isError:Boolean(answer.error)});
-    out({type:'agent_settled'});
+    if (toolName === 'respond') out({type:'agent_settled'});
     return;
   }
   if (command.type !== 'prompt') { reply({}); return; }
@@ -37,6 +38,12 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   const request = fixture_requests.at(-1);
   fs.writeFileSync(request.workspace + '/parallel-started',request.instruction);
   if (request.parallel_mode === 'hang') return;
+  if (request.parallel_mode === 'gpu-hang') {
+    fs.writeFileSync(request.output_directory + '/fake.py', 'pass\n');
+    entry('harness_tool_request', {name:'run_gpu', call_id:'gpu-hang',
+      args:{interpreter:'python', script:'output/fake.py', minutes:1}});
+    return;
+  }
   const finish = () => {
     if (!fs.existsSync('/inputs/data/signals/go')) { setTimeout(finish,10); return; }
     if (used >= budget.max_calls || Date.now() >= budget.deadline_ms) {

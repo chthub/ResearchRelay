@@ -30,6 +30,7 @@ from ..common import RelayError
 from ..host_timeouts import NAMESPACE_STARTUP_SECONDS
 from ..providers.base import ProviderRun, RecoveryError
 from ..runtime.providers import ProviderResources, provider_runtime
+from .cancellation import check_cancelled, is_cancelled, wake_on_cancel
 from .events import emit
 from .pi_launch import (
     DEFAULT_TOOLS,
@@ -156,6 +157,7 @@ class _Session:
     request_line: int = 0
     prompt: str = ""
     tool_requests: deque[dict] = field(default_factory=deque)
+    ended_queued_tools: set[str] = field(default_factory=set)
     background_replies: dict[str, Future[dict]] = field(default_factory=dict)
     gpu_notices_pending: set[str] = field(default_factory=set)
     pending_tool: str | None = None
@@ -301,6 +303,7 @@ class PiAgents:
 
     def _claim(self, role: str, deadline: float) -> _Reservation:
         with self._condition:
+            check_cancelled()
             if self._closed or role not in {
                 "planner", "worker", "experiment_reviewer", "finish_reviewer"
             }:
@@ -315,6 +318,7 @@ class PiAgents:
                 self._reservations.append(reservation)
             elif role == "worker" and (self._batch_count > 1 or self._rolling):
                 while True:
+                    check_cancelled()
                     if self._closed:
                         raise AgentError("Role runner closed")
                     if time.monotonic() >= deadline:
@@ -370,7 +374,7 @@ class PiAgents:
             if provider.name not in self._provider_runs:
                 self._provider_runs[provider.name] = provider.start_run(
                     self.config, self.runtime_env, self.node_modules, self._condition,
-                    lambda: self._closed, partial(emit, self.root.parent),
+                    lambda: self._closed or is_cancelled(), partial(emit, self.root.parent),
                 )
             self._provider_runs[provider.name].configure(value)
         tools = list(value["default_tools"])
@@ -521,10 +525,14 @@ class PiAgents:
                         if message.get("stopReason") == "error"
                         else None
                     )
-            if event.get("type") == "tool_execution_end" and (
-                event.get("toolCallId") == session.pending_tool
-            ):
-                session.tool_finished = True
+            if event.get("type") == "tool_execution_end":
+                call_id = event.get("toolCallId")
+                if call_id == session.pending_tool:
+                    session.tool_finished = True
+                elif isinstance(call_id, str) and any(
+                    request["call_id"] == call_id for request in session.tool_requests
+                ):
+                    session.ended_queued_tools.add(call_id)
             if event.get("type") != "entry_appended":
                 continue
             entry = event.get("entry", {})
@@ -646,6 +654,7 @@ class PiAgents:
         settle=False, ready=False, tool_reply=False,
         due_message: Callable[[], str | None] | None = None,
     ):
+        check_cancelled()
         if time.monotonic() >= deadline:
             raise AgentError("Role deadline exceeded")
         state = session.handle.state
@@ -654,6 +663,7 @@ class PiAgents:
         ticket = self._send(session, command) if command is not None else None
         starts_before_notice = None
         while True:
+            check_cancelled()
             observation = self._poll(session)
             if settle:
                 self._dispatch_pending_tools(session, deadline)
@@ -687,7 +697,13 @@ class PiAgents:
 
     def _dispatch_pending_tools(self, session: _Session, deadline: float) -> None:
         while session.tool_requests:
-            self._dispatch_tool(session, session.tool_requests.popleft(), deadline)
+            check_cancelled()
+            request = session.tool_requests.popleft()
+            call_id = request["call_id"]
+            if call_id in session.ended_queued_tools:
+                session.ended_queued_tools.remove(call_id)
+                continue
+            self._dispatch_tool(session, request, deadline)
 
     def _wait_for_rpc(
         self, session: _Session, observation: RuntimePoll, deadline: float
@@ -1174,22 +1190,28 @@ class PiAgents:
                         "experiment": session.experiment,
                     }
                     try:
-                        restart = session.provider_run.after_prompt(
-                            session.provider, session.last_provider_error, effective,
-                            fields, retries,
-                        )
+                        with wake_on_cancel(self._condition):
+                            restart = session.provider_run.after_prompt(
+                                session.provider, session.last_provider_error, effective,
+                                fields, retries,
+                            )
                     except RecoveryError as error:
+                        check_cancelled()
                         raise AgentError(str(error)) from error.__cause__
+                    check_cancelled()
                     if restart is None:
                         if (error_text := session.last_provider_error) is not None:
                             if resends >= _RETRY_MAX_ATTEMPTS:
                                 break
                             delay_ms = min(_RETRY_BASE_DELAY_MS * 2**resends, _RETRY_MAX_DELAY_MS)
                             delay = delay_ms / 1000
-                            with self._condition:
+                            with wake_on_cancel(self._condition), self._condition:
                                 if delay >= effective - time.monotonic():
                                     break
-                                if self._condition.wait_for(lambda: self._closed, timeout=delay):
+                                if self._condition.wait_for(
+                                    lambda: self._closed or is_cancelled(), timeout=delay,
+                                ):
+                                    check_cancelled()
                                     raise AgentError("Role runner closed")
                             if time.monotonic() >= effective:
                                 break

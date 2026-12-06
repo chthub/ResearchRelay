@@ -1692,6 +1692,35 @@ def test_graph_route_and_snapshot(server, tmp_path):
     assert '"relations"' in page_path.read_text()
 
 
+def test_study_drawer_shows_locked_evidence_and_labels_worker_conclusion(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to test the page script")
+    study = {
+        "n": 1, "kind": "study", "reported_metrics": {"control_gain": 1},
+        "evaluation": {"valid": True, "score": 8, "passed": False,
+                       "feedback": "Candidate was valid; goal not met."},
+        "conclusion": "inconclusive", "statement": "Awaiting the comparison.", "members": [],
+    }
+    sources = [
+        "js/core/strings.js", "js/core/format.js", "js/core/html.js", "js/views/experiments.js",
+    ]
+    script = tmp_path / "study.cjs"
+    script.write_text(
+        "const vm = require('vm'), fs = require('fs');\n"
+        "const ctx = vm.createContext({document: {addEventListener() {}}});\n"
+        f"for (const f of {json.dumps([str(page.WEB / s) for s in sources])}) "
+        "vm.runInContext(fs.readFileSync(f, 'utf8'), ctx);\n"
+        f"ctx.study = {json.dumps(study)};\n"
+        "console.log(vm.runInContext('String(ExperimentDrawer(study))', ctx));\n"
+    )
+    html = subprocess.run([node, str(script)], check=True, capture_output=True, text=True).stdout
+    assert "Locked study evaluation" in html and "control_gain" in html
+    assert "Worker conclusion (written before the locked evaluation): inconclusive" in html
+    assert "Awaiting the comparison." in html
+    assert "Candidate" not in html and "goal not met" not in html
+
+
 def test_graph_relation_chips_use_plain_wording(tmp_path):
     node = shutil.which("node")
     if node is None:

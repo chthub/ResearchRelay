@@ -454,6 +454,9 @@ def collect(run) -> dict:
         spec = pending_experiments.get(n, {})
         kind = latest.get("kind") or spec.get("kind") or "candidate"
         review_status = latest.get("status")
+        cancelled = review_status == "cancelled"
+        if cancelled:
+            stale = False
         accepted = review_status == "accepted" if review_status else bool(latest.get("accepted"))
         repair = max(
             [r.get("repair_round", 0) for r in rounds]
@@ -479,7 +482,7 @@ def collect(run) -> dict:
             not stale
             and bool(latest)
             and (
-                review_status in {"scored", "accepted", "not_accepted"}
+                review_status in {"scored", "accepted", "not_accepted", "cancelled"}
                 if review_status
                 else (
                     accepted or latest.get("retries_exhausted")
@@ -493,7 +496,9 @@ def collect(run) -> dict:
             not review_status and bool(latest) and not latest.get("candidate") and terminal
         )
         stage = (
-            "design_rejected"
+            "cancelled"
+            if cancelled
+            else "design_rejected"
             if design_rejected
             else "accepted"
             if accepted
@@ -540,7 +545,7 @@ def collect(run) -> dict:
         # An evaluating event names its own candidate even while other assumptions continue working.
         candidate_events = [e for e in experiment_events if e.get("candidate")]
         pending = False
-        if candidate_events:
+        if candidate_events and not cancelled:
             candidate = Path(candidate_events[-1]["candidate"])
             candidate_path = candidate if candidate.is_absolute() else run.path / candidate
             known = {
@@ -620,7 +625,7 @@ def collect(run) -> dict:
                 issue = f"Did not start: parent experiment {parent} could not be accepted."
             elif review.get("verdict") in {"revise", "reject"}:
                 issue = review.get("feedback") or ""
-            elif evaluation.get("valid") is False:
+            elif kind != "study" and evaluation.get("valid") is False:
                 issue = evaluation.get("feedback") or ""
         rows.append(
             {
@@ -641,7 +646,7 @@ def collect(run) -> dict:
                     "",
                 ),
                 "stage": stage,
-                "completed": terminal and (executed or bool(latest.get("blocked_by"))),
+                "completed": terminal and (cancelled or executed or bool(latest.get("blocked_by"))),
                 "executed": executed,
                 "design_rejected": design_rejected,
                 "accepted": not stale and not pending and accepted,

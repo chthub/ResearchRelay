@@ -650,14 +650,19 @@ def test_study_gets_locked_pair_evaluation_as_evidence(tmp_path, monkeypatch):
         e["trigger"] for e in events if e["type"] == "review_start" and e["experiment"] == 1
     ] == ["study", "study"]
     for role in ("planner", "experiment_reviewer"):
-        assert any(
-            e["type"] == "host_message" and e["role"] == role and all(
-                fragment in e["message"] for fragment in (
-                    "Study 1", "Conclusion: refuted", "Score 0 (valid; goal met)",
-                    "control_gain: 1", study["evaluation_path"],
-                )
-            ) for e in events
-        )
+        messages = [
+            e["message"] for e in events if e["type"] == "host_message" and e["role"] == role
+            and "Study 1" in e["message"] and "Locked study evaluation" in e["message"]
+        ]
+        assert messages
+        for message in messages:
+            assert all(fragment in message for fragment in (
+                "Worker conclusion (written before the locked evaluation): refuted",
+                "Locked study evaluation (valid).", "matched-control comparison",
+                "control_gain: 1", study["evaluation_path"],
+            ))
+            assert "goal met" not in message and "goal not met" not in message
+            assert "Candidate" not in message
     planner_study = next(
         item for o in observations if o["role"] == "planner"
         for item in o["request"].get("completed_experiments", []) if item["kind"] == "study"

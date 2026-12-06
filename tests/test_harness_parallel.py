@@ -21,6 +21,8 @@ from researchrelay.harness import agents as agent_module
 from researchrelay.harness import engine, pi_launch
 from researchrelay.harness.agents import PiAgents
 from researchrelay.harness.engine import Harness, run_role
+from researchrelay.harness.gpu import GPUJobs
+from researchrelay.harness.gpu_backends import JobStatus, LocalBackend
 from researchrelay.harness.resume import load_resume
 from researchrelay.harness.role_runtime import RuntimeRegistry, live_namespace_members
 from researchrelay.harness.runfiles import read_jsonl
@@ -483,7 +485,7 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path,
             proposal(*"ABC"),
             proposal(*"DEF"),
             proposal(),
-            {"stop": True, "experiments": [], "selection": 6},
+            {"stop": True, "experiments": [], "selection": 1},
             {"stop": True, "experiments": [], "selection": 4},
         ],
         list("ABCDEF"),
@@ -552,11 +554,14 @@ def test_rolling_planning_notifies_refills_waits_and_defers_stop(tmp_path: Path,
     assert [r["planner_deferred_stop"] for r in requests] == [False] * 4 + [True]
     assert receipts[-2] == {
         "accepted": True,
-        "message": "Recorded Experiment 6 as your provisional selection. "
+        "message": "Recorded Experiment 1 as your provisional selection. "
         "Still running: Experiment 5, Experiment 6. "
-        "Make your final decision when these experiments finish.",
+        "The host stops waiting when all admitted experiments finish or when 10% of the run time "
+        "remains, whichever comes first. If they finish first, make your final decision then. "
+        "Otherwise, the host cancels the remaining experiments and proceeds with this selection.",
     }
     assert receipts[-1] == {"accepted": True}
+    assert not any(e["status"] == "cancelled" for e in result["history"])
     (waited,) = [
         event
         for _, event in read_jsonl(instance.directory / "events.jsonl")
@@ -609,6 +614,33 @@ def test_rolling_wakes_planner_once_at_deadline_threshold(tmp_path: Path, monkey
         "Time left: 0 min. The run ends when the time is up; without a selected candidate "
         "that has passed finish review nothing is delivered."
     ) in notices[0]
+
+
+def test_rolling_without_stop_still_interrupts_on_budget_exhaustion(tmp_path, monkeypatch):
+    trace = Trace()
+    agents = GatedAgents([proposal("A"), proposal()], ["A"], trace)
+    instance = harness(
+        tmp_path, agents, OrderedEvaluator(trace), candidates=1, workers=1, planner_mode="rolling",
+    )
+    now = instance.deadline - 15
+
+    def advance_clock(futures, *, timeout, return_when):
+        nonlocal now
+        wait(agents.started["A"])
+        now += timeout
+        return wait_futures(futures, timeout=0, return_when=return_when)
+
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(engine, "wait", advance_clock)
+    result = instance.run()
+    assert result["status"] == "interrupted" and not result["delivered"]
+    assert result["error"] == {"type": "TimeoutError", "message": "Run time budget exhausted"}
+    assert result["requested_selection"] is None
+    assert not (instance.directory / "delivery").exists()
+    assert not any(
+        e["type"] == "experiment_cancelled"
+        for _, e in read_jsonl(instance.directory / "events.jsonl")
+    )
 
 
 def test_rolling_deadline_notice_skips_existing_selection(tmp_path: Path):
@@ -706,7 +738,7 @@ def test_rolling_resume_keeps_out_of_order_results_and_pending_experiments(tmp_p
     assert {1, 4} <= set(resume.restart_workers) <= {1, 4, 5}
     assert not (source.directory / "work/worker_reviewer6").exists()
 
-    # An early stop with a still-pending selection drains all the recovered work.
+    # An early stop with a valid selection drains all the pending recovered work.
     stop = {"stop": True, "experiments": [], "selection": 2}
     continued = GatedAgents([stop, stop], labels, trace, gated=False)
     continued.model_calls = resume.model_calls
@@ -940,3 +972,103 @@ def test_real_namespaces_overlap_and_close_without_real_models(
             assert (instance.directory / "delivery/answer.txt").read_text() == "A"
     finally:
         backend.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "inside_window", [False, True], ids=["wait-to-cutoff", "already-in-window"],
+)
+def test_deferred_stop_cancels_native_worker_and_gpu_then_delivers(
+    tmp_path, monkeypatch, inside_window,
+):
+    backend, released = native_backend(tmp_path, monkeypatch)
+    trace = Trace()
+    gpu_started = threading.Event()
+    gpu_cancelled = []
+    snapshots = []
+
+    class Backend(LocalBackend):
+        def submit(self, spec):
+            gpu_started.set()
+            return "fake-job"
+
+        def poll(self, handles):
+            return {handle: JobStatus("running") for handle in handles}
+
+        def cancel(self, handle):
+            gpu_cancelled.append(handle)
+            return JobStatus("cancelled")
+
+    class StopAgents(NativeWorkers):
+        def _work(self, label, request, workspace, deadline):
+            if label == "A":
+                return GatedAgents._work(self, label, request, workspace, deadline)
+            assert label == "B"
+            return run_role(
+                self.backend, "worker", {**request, "parallel_mode": "gpu-hang"},
+                inputs={}, experiment=2, materials={}, workspace=workspace, deadline=deadline,
+                tools=gpu.tools(2),
+            )
+
+        def act(self, role, request, *, tools, **kwargs):
+            def respond(context, args):
+                receipt = tools["respond"](context, args)
+                if role == "planner" and args["response"]["stop"]:
+                    snapshots.append(json.loads((instance.directory / "state.json").read_text()))
+                return receipt
+
+            return super().act(role, request, tools={**tools, "respond": respond}, **kwargs)
+
+        def reply(self, role, request, **kwargs):
+            nonlocal now
+            response = super().reply(role, request, **kwargs)
+            if role == "planner" and response["stop"]:
+                wait(gpu_started)
+                now = instance._delivery_window_at() + (0.1 if inside_window else -1)
+            return response
+
+    agents = StopAgents(backend, trace, fail=False)
+    stop = {"stop": True, "experiments": [], "selection": 1}
+    agents.proposals = deque([proposal("A", "B", "C"), stop])
+    evaluator = OrderedEvaluator(trace, passed={"A"})
+    instance = harness(tmp_path, agents, evaluator, candidates=3, workers=1, planner_mode="rolling")
+    instance.directory.mkdir()
+    gpu = GPUJobs(instance.directory, {
+        "backend": "local", "max_gpus_per_job": 1, "max_minutes_per_job": 1,
+        "local": {"cpus_per_gpu": 1, "memory_per_gpu": "1G"},
+    }, RUNTIME, backend=Backend({}))
+    instance.gpu = gpu
+    now = instance.deadline - 4
+    stop_waits = []
+
+    def advance_if_deferred(futures, *, timeout, return_when):
+        nonlocal now
+        if instance.deferred_stop:
+            stop_waits.append(timeout)
+            assert not gpu_cancelled
+            now += timeout
+            timeout = 0
+        return wait_futures(futures, timeout=timeout, return_when=return_when)
+
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(engine, "wait", advance_if_deferred)
+    result = instance.run()
+    assert result["status"] == "completed", result.get("error")
+    assert result["delivered"] and result["goal_met"] and result["selection"]["number"] == 1
+    assert (instance.directory / "delivery/answer.txt").read_text() == "A"
+    assert len(agents.planner_requests) == 2 and stop_waits == ([] if inside_window else [1])
+    assert snapshots[0]["requested_selection"] == 1 and snapshots[0]["planner_deferred_stop"]
+    assert [e["status"] for e in result["history"]] == ["accepted", "cancelled", "cancelled"]
+    assert not result["pending_experiments"] and not result["running_experiments"]
+    assert gpu_cancelled == ["fake-job"] and len(released) == 1 and not backend._sessions
+    assert_closed(result, agents, evaluator)
+    events = [e for _, e in read_jsonl(instance.directory / "events.jsonl")]
+    assert [
+        (e["experiment"], e["started"], e["reason"])
+        for e in events if e["type"] == "experiment_cancelled"
+    ] == [(2, True, "deferred_stop"), (3, False, "deferred_stop")]
+    assert any(
+        e["type"] == "worker_end" and e["experiment"] == 2 and e["status"] == "cancelled"
+        for e in events
+    )
+    assert any(e["type"] == "final_review_end" and e["verdict"] == "approve" for e in events)

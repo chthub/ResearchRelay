@@ -79,7 +79,9 @@ flowchart LR
    A task that accepts paired predictions uses the same format and control files for either kind.
    Without the full set of outputs, the study skips evaluation. The reviewer checks each study
    immediately; an approved study is `accepted`, and the planner receives its finding together
-   with any evaluation.
+   with any evaluation. Study messages present the task-reported evidence, including matched-control
+   metrics declared in `report_metrics`, without the task goal verdict or scorer's candidate feedback.
+   The worker conclusion and statement are labelled as written before the locked evaluation.
    Batch mode reports once the submitted batch finishes. Rolling mode reports new results as
    experiments finish and groups arrivals while the planner is busy. Once per run, the rolling
    wait also ends when only 10 % of the wall-time budget remains and there is no selection.
@@ -103,9 +105,15 @@ flowchart LR
 4. **Stop and select.** Delivery can use the baseline or a candidate. Study evaluations are
    evidence only and are excluded from candidate rankings and delivery selection.
    If a selection cannot be accepted, the planner chooses again. The host never ranks or
-   selects candidates. In rolling mode a stop while work remains drains admitted experiments;
-   the planner then sees the remaining results and makes its final decision. Tasks can declare
-   contribution kinds and a command (`harness/plugins/contributions.py`). The first planner
+   selects candidates. In rolling mode a stop while work remains validates and records the
+   planner's provisional selection. The host drains admitted work until it finishes or only
+   10% of the run time remains, whichever comes first. If all work finishes first, the planner
+   sees the remaining results and makes its final decision. At the cutoff the host cancels
+   unfinished research and uses the recorded selection for normal selection review (if needed),
+   delivery and finish review, all within the same deadline. A request inside that window takes
+   effect immediately. In-flight review of the selected candidate counts as required selection
+   review and continues. Without an explicit stop and selection, budget exhaustion still interrupts
+   the run without delivery. Tasks can declare contribution kinds and a command (`harness/plugins/contributions.py`). The first planner
    message includes the declared kind descriptions. After the selection is accepted, the
    plugin settles review-on-use for claimed candidates and sends a snapshot of the claims,
    experiments, full evaluations and measured costs to the command. The command
@@ -293,11 +301,12 @@ in its own bubblewrap sandbox with fixed directories:
 | `/work/finish_reviewer/` | finish reviewer |
 
 Every role can read the shared `/work` tree. The experiment reviewer has read-only access
-to all of `/work` and inspects the candidate, checks and evaluation saved by the worker and
+to all of `/work` and inspects the outputs, checks and evaluation saved by the worker and
 host. The host saves the accepted review in the experiment directory as `review.json`
 for the worker. The review message names the parent and links the worker response.
-It includes the evaluator score, verdict and evaluation file when available. For a study
-it also shows the conclusion and links the worker's summary and evidence. When the saved files
+For a candidate it includes the score, task goal verdict and evaluation file when available.
+For a study it shows the worker's conclusion and evidence and, when evaluated, links the locked
+comparison without the task goal verdict. When the saved files
 permit it, the reviewer recomputes the key statistic and says which numbers it recomputed and
 which it only read. The parent is labelled as the starting point of the work; the control
 the result is compared against is whatever the worker's summary and response name.
@@ -330,7 +339,9 @@ in its lifecycle events; the supplied baseline is experiment 0.
 The `harness-bridge` Pi extension sends host-backed tools over one channel: a native
 `harness_tool_request` entry records the tool name, call ID and arguments. The role runner
 dispatches by name and returns the result to the pending tool through a native command,
-without a model call. The extension also rewrites the generic Pi system-prompt preamble
+without a model call. `harness/agents.py` retains an early `tool_execution_end` for a still-queued
+bridge request and skips that request when dequeuing, so a cancelled tool cannot block later calls.
+The extension also rewrites the generic Pi system-prompt preamble
 for research roles through a request hook. The rewrite is deterministic and leaves Pi's
 installation and global configuration untouched.
 
@@ -478,6 +489,12 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   sandbox execution; `scoring_result_invalid` records a validation failure after a scorer
   exits successfully. The scoring spans identify the experiment by number. Phase snapshots and
   run history retain the evaluation along with its experiment `kind`, including `study`.
+  For a deferred stop, `phase_snapshot` with phase `stop_deferred` carries `selection_number`.
+  At the cutoff, `experiment_cancelled` records `experiment`, `kind`, `started` and
+  `reason: deferred_stop` for each cancelled item, including queued work that never started.
+  End events for cancelled spans carry `status: cancelled`, distinct from errors. Cancellation
+  uses normal role, evaluator sandbox and GPU cleanup without closing the executors needed by
+  finish review.
   A `host_message` includes its request line and the appended role prompt in `system_prompt`. Those records and the role trajectory describe the context for
   each role turn. Pi's native system sections and request-time extension edits are separate.
   Event writing is best-effort and never changes a run's outcome.

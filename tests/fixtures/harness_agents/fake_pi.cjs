@@ -60,8 +60,10 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   }
   if (command.message?.startsWith('/__harness_tool_reply ')) {
     const answer = JSON.parse(command.message.slice('/__harness_tool_reply '.length));
-    const {name, resolve, background} = pendingTools.get(answer.call_id);
+    const pending = pendingTools.get(answer.call_id);
     reply({disposition:'handled'});
+    if (!pending) return; // The real bridge accepts late replies to cancelled tools.
+    const {name, resolve, background} = pending;
     if (name === 'ask_planner') await new Promise(resolve => setTimeout(resolve,100));
     if (!background) out({type:'tool_execution_end',toolName:name,toolCallId:answer.call_id,
       result:{content:[{type:'text',text:JSON.stringify(answer.result || answer.error)}]},
@@ -178,6 +180,20 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
       out({type:'agent_settled'});
       return;
     }
+  }
+  if (request.fake === 'queued_tool_end') {
+    const first = tool('bridge_probe', {step:'first'}, 'queued-first');
+    const second = tool('bridge_probe', {step:'second'}, 'queued-second');
+    if (request.early_end) {
+      // End the queued child while the host is still waiting for the first reply.
+      pendingTools.delete('queued-second');
+      out({type:'tool_execution_end', toolName:'bridge_probe', toolCallId:'queued-second',
+        isError:true});
+    }
+    await first;
+    if (!request.early_end) await second;
+    const final = await tool('bridge_probe', {step:'final'}, 'queued-final');
+    if (final.result?.step !== 'final') throw Error('Final bridge request got no result');
   }
   let gpuOutput;
   if (request.fake === 'gpu') {

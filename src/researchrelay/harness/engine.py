@@ -23,6 +23,13 @@ if TYPE_CHECKING:
     from .task import Limits
 
 from ..common import RelayError
+from .cancellation import (
+    Cancellation,
+    ExperimentCancelled,
+    check_cancelled,
+    is_cancelled,
+    wake_on_cancel,
+)
 from .evaluator import (
     _DeliveryOutputFailure,
     _ExecutionFailure,
@@ -33,7 +40,7 @@ from .evaluator import (
 )
 from .events import emit, span
 from .plugins import contributions
-from .role_messages import planner_stop_ack, role_message
+from .role_messages import PLANNER_DEADLINE_FRACTION, planner_stop_ack, role_message
 from .task import (
     RESPONSE_FIELDS,
     Evaluation,
@@ -45,8 +52,6 @@ from .task import (
     write_json,
     write_text,
 )
-
-_PLANNER_DEADLINE_FRACTION = 0.10
 
 
 class Agents(Protocol):
@@ -101,6 +106,7 @@ def run_role(
     validate_plan: Callable[[dict], None] | None = None,
 ) -> dict:
     """Supply the runner with the task's prompt and response rules for one role turn."""
+    check_cancelled()
     answering = role == "planner" and request.get("mode") == "answer_question"
     kind = request.get("kind", "candidate")
     correcting = role == "planner" and request.get("mode") == "correct_contributions"
@@ -212,12 +218,15 @@ def _parse_plan(
 ) -> tuple[list[dict], dict | None]:
     experiments = parse_experiments(
         proposal, remaining,
-        submitted={item["number"] for item in history if item.get("status") != "not_accepted"},
+        submitted={
+            item["number"] for item in history
+            if item.get("status") not in {"not_accepted", "cancelled"}
+        },
         allow_empty=pending,
     )
     selection = (
         selected_result(proposal, baseline, history, allow_scored=True)
-        if select and proposal["stop"] and not pending
+        if select and proposal["stop"]
         else None
     )
     return experiments, selection
@@ -666,7 +675,10 @@ class Harness:
                 submitted = True
             finally:
                 if gpu is not None:
-                    reason = "worker submitted result" if submitted else "worker stopped"
+                    reason = (
+                        "deferred stop" if is_cancelled() else
+                        "worker submitted result" if submitted else "worker stopped"
+                    )
                     gpu.cancel_experiment(job.number, reason)
             emit(
                 self.directory,
@@ -685,19 +697,21 @@ class Harness:
                 self._question_queue.remove(ticket)
                 self._questions.notify_all()
 
-        with self._questions:
+        with wake_on_cancel(self._questions), self._questions:
             self._question_queue.append(ticket)
             context.after_reply.callback(release)
             if not self._questions.wait_for(
-                lambda: self._question_queue[0] is ticket,
+                lambda: is_cancelled() or self._question_queue[0] is ticket,
                 timeout=max(0, context.deadline - time.monotonic()),
             ):
                 raise RelayError("Timed out waiting for the planner")
+            check_cancelled()
         question = args["question"]
         self._record("worker_question", experiment=job.number, question=question)
         if not self.planner_lock.acquire(timeout=max(0, context.deadline - time.monotonic())):
             raise RelayError("Timed out waiting for the planner")
         try:
+            check_cancelled()
             response = self._act(
                 "planner",
                 {
@@ -883,6 +897,7 @@ class Harness:
                     prior_findings=result.get("review"), trigger=trigger,
                 )
         with self.lock:
+            check_cancelled()
             self.running.discard(number)
             self.review_updates.append({
                 "number": number, "status": result["status"],
@@ -923,6 +938,7 @@ class Harness:
             else:
                 result["status"] = "scored"
         with self.lock:
+            check_cancelled()
             self.pending = [item for item in self.pending if item["number"] != job.number]
             self.running.discard(job.number)
             self._remember(result)
@@ -990,14 +1006,23 @@ class Harness:
                 )
             completed = [self._completion(result) for result in self._completed(history)]
             experiments: list[dict] = []
-            selection: dict | None = None
             remaining = self.limits.candidates - self.admitted
 
             def validate_plan(proposal: dict) -> None:
-                nonlocal experiments, selection
-                experiments, selection = _parse_plan(
-                    proposal, remaining, history, self.baseline, pending=self.rolling and pending,
-                )
+                nonlocal experiments
+                with self.lock:
+                    experiments, selection = _parse_plan(
+                        proposal, remaining,
+                        self._finished_history() if proposal.get("stop") else history,
+                        self.baseline, pending=self.rolling and pending,
+                    )
+                    if selection is not None:
+                        self.requested_selection = selection["number"]
+                        self.deferred_stop = pending
+                        if "contributions" in proposal:
+                            self.state["contribution_claims"] = proposal["contributions"]
+                        if self.deferred_stop:
+                            self._record("stop_deferred", selection_number=self.requested_selection)
 
             with span(self.directory, "planning", next_experiment=self.admitted + 1) as end:
                 proposal = self._act(
@@ -1029,14 +1054,13 @@ class Harness:
                 del self.review_updates[:len(updates)]
                 if self.rolling:
                     self.notified_experiments.update(item["number"] for item in completed)
-                self.deferred_stop = proposal["stop"] and pending
-                if proposal["stop"] and not pending:
-                    assert selection is not None
-                    self.requested_selection = selection["number"]
-                    if "contributions" in proposal:
-                        self.state["contribution_claims"] = proposal["contributions"]
-                    self._record("selection_requested")
-                    return True
+                if proposal["stop"]:
+                    assert self.requested_selection is not None
+                    self._record("planner_waiting" if self.deferred_stop else "selection_requested")
+                    return not self.deferred_stop
+                self.deferred_stop = False
+                self.requested_selection = None
+                self.state.pop("contribution_claims", None)
                 for experiment in experiments:
                     self.admitted += 1
                     experiment["number"] = self.admitted
@@ -1060,7 +1084,7 @@ class Harness:
 
     def _research(self) -> None:
         while self.selection is None:
-            if self.requested_selection is None:
+            if self.requested_selection is None or self.deferred_stop:
                 if self.rolling:
                     self._rolling_research()
                 else:
@@ -1090,12 +1114,21 @@ class Harness:
         return self._pipeline(job, self.limits.max_worker_retries)
 
     def _dispatch_ready(
-        self, pool: ThreadPoolExecutor, futures: dict[int, Future[dict]]
+        self, pool: ThreadPoolExecutor, futures: dict[int, Future[dict]],
+        cancellations: dict[int, Cancellation] | None = None,
     ) -> None:
+        def submit(number: int, work: Callable[[], dict]) -> None:
+            if cancellations is not None:
+                scope = cancellations[number] = Cancellation()
+                work = partial(scope.run, work)
+            futures[number] = pool.submit(work)
+
         for number, future in list(futures.items()):
             if future.done():
                 future.result()
                 del futures[number]
+                if cancellations is not None:
+                    del cancellations[number]
         with self.lock:
             parents = {item["number"]: item for item in self.history}
             for item in list(self.pending):
@@ -1109,11 +1142,56 @@ class Harness:
                         **item, "status": "not_accepted", "blocked_by": parent["number"],
                     })
                 elif parent is None or parent["status"] == "accepted":
-                    futures[number] = pool.submit(self._run_experiment, item)
+                    submit(number, partial(self._run_experiment, item))
                 elif parent["number"] not in futures:
-                    futures[parent["number"]] = pool.submit(
-                        self._deferred_review, parent, trigger="parent"
+                    submit(
+                        parent["number"], partial(self._deferred_review, parent, trigger="parent"),
                     )
+
+    def _finish_deferred_stop(
+        self, futures: dict[int, Future[dict]], cancellations: dict[int, Cancellation],
+    ) -> None:
+        cancelled = set()
+        for number, future in futures.items():
+            # An in-flight parent review of the selection is still needed to select it.
+            if number == self.requested_selection or future.done():
+                continue
+            if future.cancel():
+                cancelled.add(number)
+            else:
+                cancellations[number].cancel()
+        for number, future in futures.items():
+            if number not in cancelled:
+                try:
+                    future.result()
+                except ExperimentCancelled:
+                    cancelled.add(number)
+        cancelled.update(item["number"] for item in self.pending)
+        if self.gpu is not None:
+            # A restored job can still be active even if its worker never started here.
+            for number in sorted(cancelled):
+                self.gpu.cancel_experiment(number, "deferred stop")
+        with self.lock:
+            records = {item["number"]: item for item in self.history}
+            records.update((item["number"], item) for item in self.pending)
+            self.pending.clear()
+            self.deferred_stop = False
+            for number in sorted(cancelled):
+                item = records[number]
+                started = number in self.running
+                self.running.discard(number)
+                record = {key: item[key] for key in (
+                    "number", "kind", "parent", "instruction", "question",
+                ) if key in item}
+                self._remember({**record, "status": "cancelled", "cancel_reason": "deferred_stop"})
+                emit(
+                    self.directory, "experiment_cancelled", experiment=number,
+                    kind=item["kind"], started=started, reason="deferred_stop",
+                )
+            self._record("selection_requested")
+
+    def _delivery_window_at(self) -> float:
+        return self.deadline - self.state["effective_seconds"] * PLANNER_DEADLINE_FRACTION
 
     def _planner_notice_at(self) -> float | None:
         if (
@@ -1123,7 +1201,7 @@ class Harness:
             or self.state.get("planner_deadline_notice_sent")
         ):
             return None
-        return self.deadline - self.state["effective_seconds"] * _PLANNER_DEADLINE_FRACTION
+        return self._delivery_window_at()
 
     def _wait_for_work(
         self, futures: dict[int, Future[dict]], *, wake_at: float | None = None
@@ -1140,8 +1218,15 @@ class Harness:
         self.agents.begin_worker_batch(width, rolling=True)
         with self._worker_pool(width) as pool:
             futures: dict[int, Future[dict]] = {}
+            cancellations: dict[int, Cancellation] = {}
             while True:
-                self._dispatch_ready(pool, futures)
+                stop_at = (
+                    self._delivery_window_at() if self.deferred_stop and self.pending else None
+                )
+                if stop_at is not None and time.monotonic() >= stop_at:
+                    self._finish_deferred_stop(futures, cancellations)
+                    break
+                self._dispatch_ready(pool, futures, cancellations)
                 notice_at = self._planner_notice_at()
                 deadline_notice = notice_at is not None and time.monotonic() >= notice_at
                 with self.lock:
@@ -1155,7 +1240,8 @@ class Harness:
                     if self._plan(deadline_notice=deadline_notice):
                         break
                 else:
-                    self._wait_for_work(futures, wake_at=notice_at)
+                    wake_at = stop_at if stop_at is not None else notice_at
+                    self._wait_for_work(futures, wake_at=wake_at)
         self.agents.begin_worker_batch(1)
 
     def _run_pending(self) -> None:
