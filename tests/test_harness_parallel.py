@@ -11,6 +11,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
@@ -655,8 +656,8 @@ def wait_for_cancellation() -> None:
     check_cancelled()
 
 
-@pytest.mark.parametrize("stage", ["queued", "reviewing", "repairing"])
-def test_cutoff_preserves_scored_parent_when_review_is_cancelled(tmp_path, stage):
+@pytest.mark.parametrize("stage", ["queued", "reviewing", "reviewing-io-error", "repairing"])
+def test_cutoff_preserves_scored_parent_when_review_is_cancelled(tmp_path, monkeypatch, stage):
     trace = Trace()
     entered = threading.Event()
 
@@ -668,6 +669,7 @@ def test_cutoff_preserves_scored_parent_when_review_is_cancelled(tmp_path, stage
                         "verdict": "revise", "feedback": "Repair the output",
                         "implementation": "deviated",
                     }
+                (kwargs["workspace"] / "review.json").write_text("partial review")
                 entered.set()
                 wait_for_cancellation()
             return super().reply(role, request, **kwargs)
@@ -683,44 +685,89 @@ def test_cutoff_preserves_scored_parent_when_review_is_cancelled(tmp_path, stage
     instance = harness(
         tmp_path, agents, OrderedEvaluator(trace), candidates=2, workers=1, planner_mode="rolling",
     )
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "answer.txt").write_text("baseline")
+    instance.task = replace(instance.task, baseline=baseline)
     workspace = instance.directory / "work/worker_reviewer1"
     output = workspace / "output"
-    output.mkdir(parents=True)
-    (output / "answer.txt").write_text("A")
+    review_path = workspace / "review.json"
     evaluation = Evaluation(True, 1.0).to_dict()
-    write_json(workspace / "evaluation.json", evaluation)
-    result = {
-        "number": 1, "kind": "candidate", "parent": 0, "status": "scored",
-        "instruction": "A", "repair_round": 0, "candidate": str(output),
-        "evaluation": evaluation, "evaluation_fingerprint": evaluation_fingerprint(
-            instance.task, output,
-        ),
-    }
-    instance.history = [result]
-    instance.pending = [{"number": 2, "kind": "candidate", "parent": 1, "instruction": "B"}]
-    instance.requested_selection = 0
-    instance.deferred_stop = True
-    hold_slot = threading.Event()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        try:
-            if stage == "queued":
-                pool.submit(hold_slot.wait, 5)
-            futures, cancellations = {}, {}
-            instance._dispatch_ready(pool, futures, cancellations)
-            assert set(futures) == {1}
-            if stage != "queued":
-                wait(entered)
-            instance._finish_deferred_stop(futures, cancellations)
-        finally:
-            hold_slot.set()
-    assert instance.history[0] == result
-    verify_evaluation(instance.task, result)
-    assert json.loads((workspace / "evaluation.json").read_text()) == evaluation
-    assert not (workspace / "review.json").exists()
-    assert selected_result({"selection": 1}, None, instance.history, allow_scored=True) == result
+    research = instance._research
+
+    if stage == "reviewing-io-error":
+        unlink = Path.unlink
+
+        def fail_to_remove_review(path, *args, **kwargs):
+            if path == review_path:
+                raise OSError("Could not remove the partial review")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", fail_to_remove_review)
+
+    def research_at_cutoff():
+        output.mkdir(parents=True)
+        (output / "answer.txt").write_text("A")
+        write_json(workspace / "evaluation.json", evaluation)
+        original = {
+            "number": 1, "kind": "candidate", "parent": 0, "status": "scored",
+            "instruction": "A", "repair_round": 0, "candidate": str(output),
+            "evaluation": evaluation, "evaluation_fingerprint": evaluation_fingerprint(
+                instance.task, output,
+            ),
+        }
+        instance.history = [original]
+        instance.pending = [{"number": 2, "kind": "candidate", "parent": 1, "instruction": "B"}]
+        instance.requested_selection = 0
+        instance.deferred_stop = True
+        directories = {path for path in instance.directory.rglob("*") if path.is_dir()}
+        hold_slot = threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                if stage == "queued":
+                    pool.submit(hold_slot.wait, 5)
+                futures, cancellations = {}, {}
+                instance._dispatch_ready(pool, futures, cancellations)
+                assert set(futures) == {1}
+                if stage != "queued":
+                    wait(entered)
+                if stage == "repairing":
+                    assert {path for path in instance.directory.rglob("*") if path.is_dir()} == (
+                        directories
+                    )
+                instance._finish_deferred_stop(futures, cancellations)
+            finally:
+                hold_slot.set()
+        if stage == "repairing":
+            parent = instance.history[0]
+            assert parent["evaluation_stale"] and not parent["evaluation"]["valid"]
+            assert parent["delivery_error"] == "Repair interrupted by deferred stop."
+            assert (output / "answer.txt").read_text() == "unfinished repair"
+            assert json.loads((workspace / "evaluation.json").read_text()) == parent["evaluation"]
+            with pytest.raises(RelayError, match="Repair interrupted by deferred stop"):
+                selected_result(
+                    {"selection": 1}, None, instance.history,
+                    allow_scored=True, allow_under_review=True,
+                )
+        else:
+            assert instance.history[0] == original
+            verify_evaluation(instance.task, original)
+            assert json.loads((workspace / "evaluation.json").read_text()) == evaluation
+            assert review_path.exists() == (stage == "reviewing-io-error")
+            assert selected_result(
+                {"selection": 1}, None, instance.history, allow_scored=True,
+            ) == original
+        research()
+
+    monkeypatch.setattr(instance, "_research", research_at_cutoff)
+    result = instance.run()
+    assert result["status"] == "completed", result.get("error")
+    assert result["delivered"] and result["selection"]["number"] == 0
+    assert (instance.directory / "delivery/answer.txt").read_text() == "baseline"
     assert not instance.running
     events = [e for _, e in read_jsonl(instance.directory / "events.jsonl")]
     assert [e["experiment"] for e in events if e["type"] == "experiment_cancelled"] == [2]
+    assert any(e["type"] == "final_review_end" and e["verdict"] == "approve" for e in events)
 
 
 def test_deferred_stop_selects_candidate_under_parent_review(tmp_path, monkeypatch):

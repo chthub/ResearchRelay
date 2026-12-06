@@ -7,11 +7,10 @@ import time
 from collections import deque
 from collections.abc import Callable, Collection, Generator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Condition, RLock
 from typing import TYPE_CHECKING, Protocol
 
@@ -684,7 +683,7 @@ class Harness:
                     reason = "worker submitted result" if submitted else "worker stopped"
                     try:
                         gpu.cancel_experiment(job.number, reason)
-                    except RelayError:
+                    except (OSError, RelayError):
                         check_cancelled()
                         raise
             emit(
@@ -853,7 +852,7 @@ class Harness:
 
     def _review_and_repair(
         self, result: dict, max_retries: int, *, prior_findings: dict | None = None,
-        trigger: str | None = None, before_repair: Callable[[], None] | None = None,
+        trigger: str | None = None,
     ) -> dict:
         while True:
             result = {**result, "status": "under_review"}
@@ -872,8 +871,7 @@ class Harness:
                     **result, "status": "accepted" if accepted else "not_accepted",
                     **({"retries_exhausted": True} if revise else {}),
                 }
-            if before_repair is not None:
-                before_repair()
+            check_cancelled()
             self._remember(result, phase="reviewed")
             job = self._prepare_worker(
                 result["number"], result["instruction"], parent=result["parent"],
@@ -889,41 +887,38 @@ class Harness:
             result = submission
 
     @contextmanager
-    def _preserve_parent_result(self, result: dict) -> Generator[Callable[[], None]]:
-        candidate = Path(result["candidate"])
-        files = [candidate.parent / name for name in (
-            "evaluation.json", "review.json", "worker-response.json",
-        )]
-        saved = {path: path.read_bytes() if path.is_file() else None for path in files}
-        with ExitStack() as stack:
-            backup: Path | None = None
-
-            def before_repair() -> None:
-                nonlocal backup
-                check_cancelled()
-                if backup is None:
-                    temporary = stack.enter_context(TemporaryDirectory(dir=self.directory))
-                    copied = shutil.copytree(candidate, Path(temporary) / "output", symlinks=True)
-                    check_cancelled()
-                    backup = copied
-
-            try:
-                yield before_repair
-            except ExperimentCancelled:
-                if backup is not None:
-                    self._cancel_gpu_for_stop(result["number"])
-                    if candidate.is_symlink() or candidate.is_file():
-                        candidate.unlink()
-                    elif candidate.exists():
-                        shutil.rmtree(candidate)
-                    backup.rename(candidate)
+    def _preserve_parent_result(self, result: dict) -> Generator[None]:
+        number = result["number"]
+        attempt = self._attempts.get(number)
+        workspace = Path(result["candidate"]).parent
+        saved = {}
+        for name in ("evaluation.json", "review.json", "worker-response.json"):
+            path = workspace / name
+            with suppress(OSError):
+                saved[path] = path.read_bytes() if path.is_file() else None
+        try:
+            yield
+        except ExperimentCancelled:
+            if self._attempts.get(number) != attempt:
+                self._cancel_gpu_for_stop(number)
+                note = "Repair interrupted by deferred stop."
+                with self.lock, suppress(OSError):
+                    latest = next(item for item in self.history if item["number"] == number)
+                    self.review_updates.append({
+                        "number": number, "status": "not_accepted", "score_changed": False,
+                        "selection": False, "feedback": note,
+                    })
+                    self._remember({**latest, "status": "not_accepted", "delivery_error": note})
+            else:
                 for path, content in saved.items():
-                    if content is None:
-                        path.unlink(missing_ok=True)
-                    else:
-                        path.write_bytes(content)
-                self._remember(result)
-                raise
+                    with suppress(OSError):
+                        if content is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            path.write_bytes(content)
+                with suppress(OSError):
+                    self._remember(result)
+            raise
 
     def _deferred_review(self, result: dict, *, trigger: str) -> dict:
         number = result["number"]
@@ -932,9 +927,9 @@ class Harness:
             self.running.add(number)
         preserve = (
             self._preserve_parent_result(result)
-            if self.rolling and trigger == "parent" else nullcontext(None)
+            if self.rolling and trigger == "parent" else nullcontext()
         )
-        with preserve as before_repair:
+        with preserve:
             with self.agents.assumption():
                 if time.monotonic() >= self.deadline:
                     raise TimeoutError("Run time budget exhausted")
@@ -946,7 +941,6 @@ class Harness:
                     result = self._review_and_repair(
                         {**result, "score_before_review": score}, self.limits.max_worker_retries,
                         prior_findings=result.get("review"), trigger=trigger,
-                        before_repair=before_repair,
                     )
             with self.lock:
                 check_cancelled()
@@ -1206,7 +1200,7 @@ class Harness:
             return
         try:
             self.gpu.cancel_experiment(experiment, "deferred stop", retry_failed=False)
-        except RelayError as error:
+        except (OSError, RelayError) as error:
             emit(
                 self.directory, "deferred_stop_gpu_cancel_failed", experiment=experiment,
                 message=str(error),

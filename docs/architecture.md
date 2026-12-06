@@ -113,8 +113,10 @@ flowchart LR
    delivery and finish review, all within the same deadline. A request inside that window takes
    effect immediately. A deferred stop can select a scored candidate already under review; that
    review continues and counts as the required selection review. Cancelling another parent review
-   preserves its original scored record and restores the scored files if a repair began. A GPU
-   cancellation error at the cutoff is logged and does not prevent delivery or finish review.
+   before repair preserves its scored result. If a repair has started, its outputs and evaluation
+   record stay as written, with a note that the repair stopped and the candidate is not eligible
+   for selection. No output backup is made. A GPU cancellation error at the cutoff is logged and
+   does not prevent delivery or finish review.
    Final shutdown still reports an unconfirmed GPU cancellation if it cannot establish the terminal state.
    Without an explicit stop and selection, budget exhaustion still interrupts the run without
    delivery. Tasks can declare contribution kinds and a command (`harness/plugins/contributions.py`). The first planner
