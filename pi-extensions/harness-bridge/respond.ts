@@ -37,7 +37,7 @@ const contributionVerdicts = Type.Array(Type.Object({
 }));
 const formats = {
   planner: {
-    description: "Plan with stop=false and a list of experiments. To wait for running or queued work, you can end your turn with a plain text message or submit an empty list. Stop with stop=true, an empty list, and selection (0 for baseline or a scored or accepted candidate). When answering a worker question, supply only answer, the full reply sent to that worker.",
+    description: "Plan with stop=false and a list of experiments. To wait for running or queued work, you can end your turn with a plain text message or submit an empty list. Stop with stop=true, an empty list, and selection (0 for baseline or a scored or accepted candidate). While work remains, a candidate already under review can also be selected. When answering a worker question, supply only answer, the full reply sent to that worker.",
     schema: Type.Union([plan, Type.Object(stop), answer]),
   },
   worker: {

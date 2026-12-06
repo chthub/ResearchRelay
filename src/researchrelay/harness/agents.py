@@ -589,6 +589,11 @@ class PiAgents:
         workspace = session.handle.context.workspace
         reply = {"call_id": request["call_id"]}
         with ExitStack() as after_reply:
+            if not request.get("background"):
+                # Budget control can poll Pi before we send the actual tool reply.
+                session.pending_tool = reply["call_id"]
+                session.tool_finished = False
+                after_reply.callback(setattr, session, "pending_tool", None)
             context = ToolContext(
                 session.role, workspace, self.root.parent, session.private.name,
                 session.handle.context.mounts,
@@ -618,14 +623,11 @@ class PiAgents:
             if request.get("background"):
                 self._background_reply(session, reply)
                 return
-            session.pending_tool = reply["call_id"]
-            session.tool_finished = False
             response = self._command(
                 session,
                 {"type": "prompt", "message": "/__harness_tool_reply " + json.dumps(reply)},
                 deadline, tool_reply=True,
             )
-            session.pending_tool = None
             if (response or {}).get("data", {}).get("disposition") != "handled":
                 raise AgentError("Pi did not handle the host tool reply")
 

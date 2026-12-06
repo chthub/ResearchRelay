@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -17,10 +18,13 @@ from typing import Callable
 import pytest
 from harness_role_helpers import ScriptedRole, feed_scripted_requests
 
+from researchrelay.common import RelayError
 from researchrelay.harness import agents as agent_module
 from researchrelay.harness import engine, pi_launch
 from researchrelay.harness.agents import PiAgents
+from researchrelay.harness.cancellation import check_cancelled, is_cancelled, wake_on_cancel
 from researchrelay.harness.engine import Harness, run_role
+from researchrelay.harness.evaluator import evaluation_fingerprint, verify_evaluation
 from researchrelay.harness.gpu import GPUJobs
 from researchrelay.harness.gpu_backends import JobStatus, LocalBackend
 from researchrelay.harness.resume import load_resume
@@ -32,6 +36,7 @@ from researchrelay.harness.task import (
     Evaluator,
     Limits,
     Task,
+    selected_result,
     write_json,
 )
 from researchrelay.runtime.providers import ProviderResources
@@ -643,6 +648,132 @@ def test_rolling_without_stop_still_interrupts_on_budget_exhaustion(tmp_path, mo
     )
 
 
+def wait_for_cancellation() -> None:
+    condition = threading.Condition()
+    with wake_on_cancel(condition), condition:
+        assert condition.wait_for(is_cancelled, timeout=3)
+    check_cancelled()
+
+
+@pytest.mark.parametrize("stage", ["queued", "reviewing", "repairing"])
+def test_cutoff_preserves_scored_parent_when_review_is_cancelled(tmp_path, stage):
+    trace = Trace()
+    entered = threading.Event()
+
+    class ParentAgents(GatedAgents):
+        def reply(self, role, request, **kwargs):
+            if role == "experiment_reviewer":
+                if stage == "repairing":
+                    return {
+                        "verdict": "revise", "feedback": "Repair the output",
+                        "implementation": "deviated",
+                    }
+                entered.set()
+                wait_for_cancellation()
+            return super().reply(role, request, **kwargs)
+
+        def _work(self, label, request, workspace, deadline):
+            assert request["repair_round"] == 1
+            (workspace / "output/answer.txt").write_text("unfinished repair")
+            entered.set()
+            wait_for_cancellation()
+            raise AssertionError("Repair should have been cancelled")
+
+    agents = ParentAgents([], ["A"], trace)
+    instance = harness(
+        tmp_path, agents, OrderedEvaluator(trace), candidates=2, workers=1, planner_mode="rolling",
+    )
+    workspace = instance.directory / "work/worker_reviewer1"
+    output = workspace / "output"
+    output.mkdir(parents=True)
+    (output / "answer.txt").write_text("A")
+    evaluation = Evaluation(True, 1.0).to_dict()
+    write_json(workspace / "evaluation.json", evaluation)
+    result = {
+        "number": 1, "kind": "candidate", "parent": 0, "status": "scored",
+        "instruction": "A", "repair_round": 0, "candidate": str(output),
+        "evaluation": evaluation, "evaluation_fingerprint": evaluation_fingerprint(
+            instance.task, output,
+        ),
+    }
+    instance.history = [result]
+    instance.pending = [{"number": 2, "kind": "candidate", "parent": 1, "instruction": "B"}]
+    instance.requested_selection = 0
+    instance.deferred_stop = True
+    hold_slot = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            if stage == "queued":
+                pool.submit(hold_slot.wait, 5)
+            futures, cancellations = {}, {}
+            instance._dispatch_ready(pool, futures, cancellations)
+            assert set(futures) == {1}
+            if stage != "queued":
+                wait(entered)
+            instance._finish_deferred_stop(futures, cancellations)
+        finally:
+            hold_slot.set()
+    assert instance.history[0] == result
+    verify_evaluation(instance.task, result)
+    assert json.loads((workspace / "evaluation.json").read_text()) == evaluation
+    assert not (workspace / "review.json").exists()
+    assert selected_result({"selection": 1}, None, instance.history, allow_scored=True) == result
+    assert not instance.running
+    events = [e for _, e in read_jsonl(instance.directory / "events.jsonl")]
+    assert [e["experiment"] for e in events if e["type"] == "experiment_cancelled"] == [2]
+
+
+def test_deferred_stop_selects_candidate_under_parent_review(tmp_path, monkeypatch):
+    trace = Trace()
+    child = proposal("C")
+    child["experiments"][0]["parent"] = 1
+    stop = {"stop": True, "experiments": [], "selection": 1}
+
+    class ReviewingAgents(GatedAgents):
+        def _work(self, label, request, workspace, deadline):
+            if label == "B":
+                wait_for_cancellation()
+            return super()._work(label, request, workspace, deadline)
+
+    agents = ReviewingAgents([proposal("A", "B"), child, stop], ["A", "B", "C"], trace)
+    agents.release["A"].set()
+    agents.review_release["A"].clear()
+    instance = harness(
+        tmp_path, agents, OrderedEvaluator(trace, passed={"A"}),
+        candidates=3, workers=2, planner_mode="rolling",
+    )
+    now = instance.deadline - 4
+
+    def reach_cutoff(futures, *, timeout, return_when):
+        nonlocal now
+        if instance.admitted == 3:
+            wait(agents.review_started["A"])
+            now = instance._delivery_window_at()
+            timeout = 0
+        return wait_futures(futures, timeout=timeout, return_when=return_when)
+
+    finish = instance._finish_deferred_stop
+
+    def finish_at_cutoff(futures, cancellations):
+        assert instance.requested_selection == 1
+        assert not agents.reviewed["A"].is_set()
+        agents.review_release["A"].set()
+        finish(futures, cancellations)
+
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(engine, "wait", reach_cutoff)
+    monkeypatch.setattr(instance, "_finish_deferred_stop", finish_at_cutoff)
+    result = instance.run()
+    assert result["status"] == "completed", result.get("error")
+    assert result["delivered"] and result["selection"]["number"] == 1
+    assert agents.planner_requests[-1]["history"][0]["status"] == "under_review"
+    assert (instance.directory / "delivery/answer.txt").read_text() == "A"
+    events = [e for _, e in read_jsonl(instance.directory / "events.jsonl")]
+    assert [e["trigger"] for e in events if e["type"] == "review_end"] == ["parent"]
+    assert [e["experiment"] for e in events if e["type"] == "experiment_cancelled"] == [2, 3]
+    assert any(e["type"] == "final_review_end" and e["verdict"] == "approve" for e in events)
+
+
 def test_rolling_deadline_notice_skips_existing_selection(tmp_path: Path):
     trace = Trace()
     agents = GatedAgents([], [], trace)
@@ -976,10 +1107,11 @@ def test_real_namespaces_overlap_and_close_without_real_models(
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "inside_window", [False, True], ids=["wait-to-cutoff", "already-in-window"],
+    ("inside_window", "gpu_cancel_failure"), [(False, False), (True, False), (True, True)],
+    ids=["wait-to-cutoff", "already-in-window", "gpu-cancel-failure"],
 )
 def test_deferred_stop_cancels_native_worker_and_gpu_then_delivers(
-    tmp_path, monkeypatch, inside_window,
+    tmp_path, monkeypatch, inside_window, gpu_cancel_failure,
 ):
     backend, released = native_backend(tmp_path, monkeypatch)
     trace = Trace()
@@ -997,6 +1129,8 @@ def test_deferred_stop_cancels_native_worker_and_gpu_then_delivers(
 
         def cancel(self, handle):
             gpu_cancelled.append(handle)
+            if gpu_cancel_failure:
+                raise RelayError("Fake backend could not cancel the job")
             return JobStatus("cancelled")
 
     class StopAgents(NativeWorkers):
@@ -1053,16 +1187,31 @@ def test_deferred_stop_cancels_native_worker_and_gpu_then_delivers(
     monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(engine, "wait", advance_if_deferred)
     result = instance.run()
-    assert result["status"] == "completed", result.get("error")
+    if gpu_cancel_failure:
+        assert result["status"] == "interrupted" and result["gpu_shutdown_pending"]
+        assert not result["shutdown_confirmed"]
+    else:
+        assert result["status"] == "completed", result.get("error")
+        assert_closed(result, agents, evaluator)
     assert result["delivered"] and result["goal_met"] and result["selection"]["number"] == 1
     assert (instance.directory / "delivery/answer.txt").read_text() == "A"
     assert len(agents.planner_requests) == 2 and stop_waits == ([] if inside_window else [1])
     assert snapshots[0]["requested_selection"] == 1 and snapshots[0]["planner_deferred_stop"]
     assert [e["status"] for e in result["history"]] == ["accepted", "cancelled", "cancelled"]
     assert not result["pending_experiments"] and not result["running_experiments"]
-    assert gpu_cancelled == ["fake-job"] and len(released) == 1 and not backend._sessions
-    assert_closed(result, agents, evaluator)
+    assert len(released) == 1 and not backend._sessions
+    assert gpu_cancelled == ["fake-job"] * (2 if gpu_cancel_failure else 1)
     events = [e for _, e in read_jsonl(instance.directory / "events.jsonl")]
+    failed = [e for e in events if e["type"] == "deferred_stop_gpu_cancel_failed"]
+    if gpu_cancel_failure:
+        (failure,) = failed
+        assert failure["experiment"] == 2 and "Fake backend" in failure["message"]
+        assert any(e["type"] == "gpu_job_cancel_failed" for e in events)
+        assert events.index(failure) < next(
+            i for i, e in enumerate(events) if e["type"] == "final_review_end"
+        )
+    else:
+        assert not failed
     assert [
         (e["experiment"], e["started"], e["reason"])
         for e in events if e["type"] == "experiment_cancelled"

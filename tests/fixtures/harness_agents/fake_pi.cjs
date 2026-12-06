@@ -26,6 +26,7 @@ let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
     : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
 let used = 0, prompts = 0;
 let onSteer;
+let endQuestionOnBudget;
 const pendingTools = new Map();
 const tool = (name, args, call_id = `${name}_${++callSequence}`, background = false) => new Promise(resolve => {
   pendingTools.set(call_id, {name, resolve, background});
@@ -49,6 +50,14 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   if (command.message?.startsWith('/__harness_ready ')) {
     const control = JSON.parse(command.message.slice('/__harness_ready '.length));
     config = control.config || config; budget = control.budget;
+    if (endQuestionOnBudget) {
+      const {resolve} = pendingTools.get(endQuestionOnBudget);
+      pendingTools.delete(endQuestionOnBudget);
+      out({type:'tool_execution_end', toolName:'ask_planner',
+        toolCallId:endQuestionOnBudget, isError:true});
+      endQuestionOnBudget = undefined;
+      resolve({error:'question cancelled while waiting'});
+    }
     entry('harness_ready', {}); reply({disposition:'handled'}); return;
   }
   if (command.message?.startsWith('/__harness_call_reply ')) {
@@ -157,7 +166,9 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   }
   let questionAnswer;
   if (request.fake === 'question') {
-    questionAnswer = (await tool('ask_planner', {question:request.question})).result?.answer;
+    const id = `question_${++callSequence}`;
+    if (request.end_question_on_budget) endQuestionOnBudget = id;
+    questionAnswer = (await tool('ask_planner', {question:request.question}, id)).result?.answer;
   }
   if (request.fake === 'timed_message' && prompts === 1) {
     if (request.idle) {

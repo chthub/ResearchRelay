@@ -111,9 +111,13 @@ flowchart LR
    sees the remaining results and makes its final decision. At the cutoff the host cancels
    unfinished research and uses the recorded selection for normal selection review (if needed),
    delivery and finish review, all within the same deadline. A request inside that window takes
-   effect immediately. In-flight review of the selected candidate counts as required selection
-   review and continues. Without an explicit stop and selection, budget exhaustion still interrupts
-   the run without delivery. Tasks can declare contribution kinds and a command (`harness/plugins/contributions.py`). The first planner
+   effect immediately. A deferred stop can select a scored candidate already under review; that
+   review continues and counts as the required selection review. Cancelling another parent review
+   preserves its original scored record and restores the scored files if a repair began. A GPU
+   cancellation error at the cutoff is logged and does not prevent delivery or finish review.
+   Final shutdown still reports an unconfirmed GPU cancellation if it cannot establish the terminal state.
+   Without an explicit stop and selection, budget exhaustion still interrupts the run without
+   delivery. Tasks can declare contribution kinds and a command (`harness/plugins/contributions.py`). The first planner
    message includes the declared kind descriptions. After the selection is accepted, the
    plugin settles review-on-use for claimed candidates and sends a snapshot of the claims,
    experiments, full evaluations and measured costs to the command. The command
@@ -341,6 +345,8 @@ The `harness-bridge` Pi extension sends host-backed tools over one channel: a na
 dispatches by name and returns the result to the pending tool through a native command,
 without a model call. `harness/agents.py` retains an early `tool_execution_end` for a still-queued
 bridge request and skips that request when dequeuing, so a cancelled tool cannot block later calls.
+The call is tracked from the start of handler execution, including during budget updates that
+poll Pi after a nested planner answer.
 The extension also rewrites the generic Pi system-prompt preamble
 for research roles through a request hook. The rewrite is deterministic and leaves Pi's
 installation and global configuration untouched.
@@ -494,7 +500,9 @@ The CLI exposes offline deployment packaging separately from the run lifecycle:
   `reason: deferred_stop` for each cancelled item, including queued work that never started.
   End events for cancelled spans carry `status: cancelled`, distinct from errors. Cancellation
   uses normal role, evaluator sandbox and GPU cleanup without closing the executors needed by
-  finish review.
+  finish review. `deferred_stop_gpu_cancel_failed` records the `experiment` and `message` when
+  cutoff cleanup cannot confirm GPU cancellation; job-specific failures still emit
+  `gpu_job_cancel_failed`.
   A `host_message` includes its request line and the appended role prompt in `system_prompt`. Those records and the role trajectory describe the context for
   each role turn. Pi's native system sections and request-time extension edits are separate.
   Event writing is best-effort and never changes a run's outcome.

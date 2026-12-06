@@ -1174,8 +1174,8 @@ def test_invalid_response_field_gets_one_same_session_correction(
     assert result["prompts"] == 1 and runner.model_calls == 2
 
 
-@pytest.mark.parametrize("pending", [False, True], ids=["final", "deferred"])
-def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, tmp_path, pending):
+@pytest.mark.parametrize("case", ["final", "deferred", "no-result"])
+def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, tmp_path, case):
     make, _ = setup
     runner = make()
     workspace = tmp_path / "shared/planner"
@@ -1184,14 +1184,17 @@ def test_planner_selection_of_unaccepted_experiment_gets_one_correction(setup, t
         workspace,
         "planner",
         fake="planner_selection_once",
-        invalid_selection=1,
+        invalid_selection=2 if case == "no-result" else 1,
         history=[{"number": 1, "status": "not_accepted"}],
-        running_experiments=[{"number": 2, "kind": "candidate"}] if pending else [],
+        running_experiments=[{"number": 2, "kind": "candidate"}] if case != "final" else [],
         baseline={"number": 0, "status": "accepted"},
         response={"stop": True, "experiments": [], "selection": 0},
     )
     assert result["selection"] == 0 and result["prompts"] == 1
-    assert "Selection 1 is not deliverable" in tool_replies(workspace)[0]["error"]
+    expected = "Experiment 2 has no result yet" if case == "no-result" else (
+        "Selection 1 is not deliverable"
+    )
+    assert expected in tool_replies(workspace)[0]["error"]
 
 
 @pytest.mark.parametrize("initial", ["missing", None, True, -1, "0", 0.5, [], {}, 2, 3])
@@ -2455,7 +2458,10 @@ def test_concurrent_assumptions_hold_reservations_through_review_and_repair(
     )
 
 
-def test_worker_question_borrows_its_assumption_for_the_planner(setup, tmp_path):
+@pytest.mark.parametrize(
+    "early_end", [False, True], ids=["normal-reply", "end-during-budget-poll"],
+)
+def test_worker_question_keeps_end_during_nested_planner_budget_poll(setup, tmp_path, early_end):
     make, released = setup
     runner = make(budget=2)
     runner.begin_worker_batch(1)
@@ -2486,8 +2492,10 @@ def test_worker_question_borrows_its_assumption_for_the_planner(setup, tmp_path)
             fake="question",
             question="Which input?",
             on_question=respond,
+            end_question_on_budget=early_end,
         )
-        assert worker["answer"] == answer and _cpu_set(worker["cpus"]) == cpus
+        assert worker["summary"] == "done" and _cpu_set(worker["cpus"]) == cpus
+        assert worker.get("answer") == (None if early_end else answer)
         assert reservation.active
     assert runner.model_calls == 2 and len(released) == 2 and not runner._sessions
 

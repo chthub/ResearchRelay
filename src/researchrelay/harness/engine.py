@@ -5,12 +5,13 @@ from __future__ import annotations
 import shutil
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Generator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Condition, RLock
 from typing import TYPE_CHECKING, Protocol
 
@@ -136,12 +137,14 @@ def run_role(
             elif validate_plan is not None:
                 validate_plan(value)
             else:
-                pending = bool(
-                    request.get("running_experiments") or request.get("queued_experiments")
-                )
+                unfinished = {
+                    item["number"] for field in ("running_experiments", "queued_experiments")
+                    for item in request.get(field, [])
+                }
                 _parse_plan(
                     value, request.get("remaining_candidates"), request.get("history", []),
-                    request.get("baseline"), pending=pending, select="history" in request,
+                    request.get("baseline"), pending=bool(unfinished),
+                    select="history" in request, unfinished=unfinished,
                 )
         elif role == "worker":
             validate_worker_response(value, kind=kind)
@@ -214,7 +217,7 @@ def run_role(
 
 def _parse_plan(
     proposal: dict, remaining: int | None, history: list[dict], baseline: dict | None,
-    *, pending: bool, select: bool = True,
+    *, pending: bool, select: bool = True, unfinished: Collection[int] = (),
 ) -> tuple[list[dict], dict | None]:
     experiments = parse_experiments(
         proposal, remaining,
@@ -224,12 +227,14 @@ def _parse_plan(
         },
         allow_empty=pending,
     )
-    selection = (
-        selected_result(proposal, baseline, history, allow_scored=True)
-        if select and proposal["stop"]
-        else None
+    if not select or not proposal["stop"]:
+        return experiments, None
+    number = proposal["selection"]
+    if number in unfinished and not any(item["number"] == number for item in history):
+        raise RelayError(f"Experiment {number} has no result yet; select a candidate with a result")
+    return experiments, selected_result(
+        proposal, baseline, history, allow_scored=True, allow_under_review=pending,
     )
-    return experiments, selection
 
 
 class Evaluations(Protocol):
@@ -674,12 +679,14 @@ class Harness:
                 )
                 submitted = True
             finally:
-                if gpu is not None:
-                    reason = (
-                        "deferred stop" if is_cancelled() else
-                        "worker submitted result" if submitted else "worker stopped"
-                    )
-                    gpu.cancel_experiment(job.number, reason)
+                # The cutoff coordinator cleans up GPU jobs for cancelled pipelines.
+                if gpu is not None and not is_cancelled():
+                    reason = "worker submitted result" if submitted else "worker stopped"
+                    try:
+                        gpu.cancel_experiment(job.number, reason)
+                    except RelayError:
+                        check_cancelled()
+                        raise
             emit(
                 self.directory,
                 "worker_submit",
@@ -846,7 +853,7 @@ class Harness:
 
     def _review_and_repair(
         self, result: dict, max_retries: int, *, prior_findings: dict | None = None,
-        trigger: str | None = None,
+        trigger: str | None = None, before_repair: Callable[[], None] | None = None,
     ) -> dict:
         while True:
             result = {**result, "status": "under_review"}
@@ -865,6 +872,8 @@ class Harness:
                     **result, "status": "accepted" if accepted else "not_accepted",
                     **({"retries_exhausted": True} if revise else {}),
                 }
+            if before_repair is not None:
+                before_repair()
             self._remember(result, phase="reviewed")
             job = self._prepare_worker(
                 result["number"], result["instruction"], parent=result["parent"],
@@ -879,34 +888,77 @@ class Harness:
                 )
             result = submission
 
+    @contextmanager
+    def _preserve_parent_result(self, result: dict) -> Generator[Callable[[], None]]:
+        candidate = Path(result["candidate"])
+        files = [candidate.parent / name for name in (
+            "evaluation.json", "review.json", "worker-response.json",
+        )]
+        saved = {path: path.read_bytes() if path.is_file() else None for path in files}
+        with ExitStack() as stack:
+            backup: Path | None = None
+
+            def before_repair() -> None:
+                nonlocal backup
+                check_cancelled()
+                if backup is None:
+                    temporary = stack.enter_context(TemporaryDirectory(dir=self.directory))
+                    copied = shutil.copytree(candidate, Path(temporary) / "output", symlinks=True)
+                    check_cancelled()
+                    backup = copied
+
+            try:
+                yield before_repair
+            except ExperimentCancelled:
+                if backup is not None:
+                    self._cancel_gpu_for_stop(result["number"])
+                    if candidate.is_symlink() or candidate.is_file():
+                        candidate.unlink()
+                    elif candidate.exists():
+                        shutil.rmtree(candidate)
+                    backup.rename(candidate)
+                for path, content in saved.items():
+                    if content is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_bytes(content)
+                self._remember(result)
+                raise
+
     def _deferred_review(self, result: dict, *, trigger: str) -> dict:
         number = result["number"]
         score = result.get("score_before_review", result["evaluation"]["score"])
         with self.lock:
             self.running.add(number)
-        with self.agents.assumption():
-            if time.monotonic() >= self.deadline:
-                raise TimeoutError("Run time budget exhausted")
-            try:
-                verify_evaluation(self.task, result)
-            except (OSError, RelayError) as error:
-                result = {**result, "status": "not_accepted", "delivery_error": str(error)}
-            else:
-                result = self._review_and_repair(
-                    {**result, "score_before_review": score}, self.limits.max_worker_retries,
-                    prior_findings=result.get("review"), trigger=trigger,
-                )
-        with self.lock:
-            check_cancelled()
-            self.running.discard(number)
-            self.review_updates.append({
-                "number": number, "status": result["status"],
-                "score_changed": result["evaluation"]["score"] != score,
-                "selection": number == self.requested_selection,
-                "feedback": result.get("delivery_error")
-                or result.get("review", {}).get("feedback"),
-            })
-            self._remember(result)
+        preserve = (
+            self._preserve_parent_result(result)
+            if self.rolling and trigger == "parent" else nullcontext(None)
+        )
+        with preserve as before_repair:
+            with self.agents.assumption():
+                if time.monotonic() >= self.deadline:
+                    raise TimeoutError("Run time budget exhausted")
+                try:
+                    verify_evaluation(self.task, result)
+                except (OSError, RelayError) as error:
+                    result = {**result, "status": "not_accepted", "delivery_error": str(error)}
+                else:
+                    result = self._review_and_repair(
+                        {**result, "score_before_review": score}, self.limits.max_worker_retries,
+                        prior_findings=result.get("review"), trigger=trigger,
+                        before_repair=before_repair,
+                    )
+            with self.lock:
+                check_cancelled()
+                self.running.discard(number)
+                self.review_updates.append({
+                    "number": number, "status": result["status"],
+                    "score_changed": result["evaluation"]["score"] != score,
+                    "selection": number == self.requested_selection,
+                    "feedback": result.get("delivery_error")
+                    or result.get("review", {}).get("feedback"),
+                })
+                self._remember(result)
         return result
 
     def _remember(self, result: dict, *, phase: str | None = None) -> None:
@@ -1015,6 +1067,7 @@ class Harness:
                         proposal, remaining,
                         self._finished_history() if proposal.get("stop") else history,
                         self.baseline, pending=self.rolling and pending,
+                        unfinished={item["number"] for item in self.pending},
                     )
                     if selection is not None:
                         self.requested_selection = selection["number"]
@@ -1148,6 +1201,17 @@ class Harness:
                         parent["number"], partial(self._deferred_review, parent, trigger="parent"),
                     )
 
+    def _cancel_gpu_for_stop(self, experiment: int) -> None:
+        if self.gpu is None:
+            return
+        try:
+            self.gpu.cancel_experiment(experiment, "deferred stop", retry_failed=False)
+        except RelayError as error:
+            emit(
+                self.directory, "deferred_stop_gpu_cancel_failed", experiment=experiment,
+                message=str(error),
+            )
+
     def _finish_deferred_stop(
         self, futures: dict[int, Future[dict]], cancellations: dict[int, Cancellation],
     ) -> None:
@@ -1166,20 +1230,17 @@ class Harness:
                     future.result()
                 except ExperimentCancelled:
                     cancelled.add(number)
-        cancelled.update(item["number"] for item in self.pending)
-        if self.gpu is not None:
-            # A restored job can still be active even if its worker never started here.
-            for number in sorted(cancelled):
-                self.gpu.cancel_experiment(number, "deferred stop")
+        # Parent reviews have futures too, but only pending experiments lack a result.
+        pending = {item["number"]: item for item in self.pending}
+        for number in sorted(pending):
+            self._cancel_gpu_for_stop(number)
         with self.lock:
-            records = {item["number"]: item for item in self.history}
-            records.update((item["number"], item) for item in self.pending)
+            running = self.running.copy()
+            self.running.difference_update(cancelled | pending.keys())
             self.pending.clear()
             self.deferred_stop = False
-            for number in sorted(cancelled):
-                item = records[number]
-                started = number in self.running
-                self.running.discard(number)
+            for number, item in sorted(pending.items()):
+                started = number in running
                 record = {key: item[key] for key in (
                     "number", "kind", "parent", "instruction", "question",
                 ) if key in item}

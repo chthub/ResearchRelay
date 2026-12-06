@@ -364,11 +364,13 @@ class GPUJobs:
                 wait.set_result(self._view(job))
         return wait
 
-    def _cancel(self, jobs: list[dict], reason: str | None) -> None:
+    def _cancel(self, jobs: list[dict], reason: str | None, *, retry_failed: bool = True) -> None:
         """Request cancellation if a reason is given; otherwise just wait for its result."""
         pending = [job for job in jobs if job["state"] in ACTIVE]
         for job in pending:
-            if reason is not None and (not job.get("cancel_reason") or job.get("cancel_error")):
+            if reason is not None and (
+                not job.get("cancel_reason") or (retry_failed and job.get("cancel_error"))
+            ):
                 job.update(cancel_reason=reason, cancel_error=None)
                 job.pop("cancel_sent", None)
                 self._save(job)
@@ -404,9 +406,12 @@ class GPUJobs:
                 raise RelayError("Could not confirm GPU job cancellation") from None
             return self._view(jobs[0])
 
-    def cancel_experiment(self, experiment: int, reason: str) -> None:
+    def cancel_experiment(self, experiment: int, reason: str, *, retry_failed: bool = True) -> None:
         with self.changed:
-            self._cancel(self._selected(experiment), None if self.closing else reason)
+            self._cancel(
+                self._selected(experiment), None if self.closing else reason,
+                retry_failed=retry_failed,
+            )
 
     def close(self) -> None:
         try:

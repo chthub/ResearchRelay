@@ -183,7 +183,8 @@ def parse_experiments(
 
 
 def selected_result(
-    proposal: dict, baseline: dict | None, history: list[dict], *, allow_scored: bool = False
+    proposal: dict, baseline: dict | None, history: list[dict], *,
+    allow_scored: bool = False, allow_under_review: bool = False,
 ) -> dict:
     """Resolve a selection; only planning can name a still unchecked candidate."""
     number = proposal.get("selection")
@@ -197,6 +198,8 @@ def selected_result(
     if result is not None and result.get("delivery_error"):
         raise RelayError(f"Selection {number} is not deliverable: {result['delivery_error']}")
     eligible = {"accepted", "scored"} if allow_scored else {"accepted"}
+    if allow_under_review:
+        eligible.add("under_review")
     if result is None or result.get("status") not in eligible:
         choices = sorted(
             item["number"] for item in history
