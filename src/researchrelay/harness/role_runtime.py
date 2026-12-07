@@ -238,6 +238,7 @@ class ManagedHandle:
                     self._event,
                     stdout=self.process.stdout,
                     on_error=lambda _: None,
+                    on_response=self.state.observe_response,
                 )
             else:
                 self.process.stdin.close()

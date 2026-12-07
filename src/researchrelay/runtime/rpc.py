@@ -61,10 +61,11 @@ class RpcTransport:
         *,
         stdout: IO[bytes],
         on_error: Callable[[str], None] | None = None,
+        on_response: Callable[[dict], None] | None = None,
     ):
         self.stdin, self.raw = stdin, raw
         self.raw.write(b'{"type":"trajectory_policy","mode":"completed_content"}\n')
-        self.on_event, self.on_error = on_event, on_error
+        self.on_event, self.on_error, self.on_response = on_event, on_error, on_response
         self.partial = bytearray()
         self.pending: dict[str, Command] = {}
         self.protocol_errors = 0
@@ -116,6 +117,8 @@ class RpcTransport:
                 else:
                     ticket.response = record
                     del self.pending[ticket.id]
+                    if self.on_response is not None:
+                        self.on_response(record)
             else:
                 self.on_event(record)
 

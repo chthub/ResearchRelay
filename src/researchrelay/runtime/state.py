@@ -30,3 +30,12 @@ class PiState:
         ):
             text = event.get("statusText")
             self.async_bash_pending = isinstance(text, str) and bool(_ANSI.sub("", text).strip())
+
+    def observe_response(self, record: dict) -> None:
+        """A started or queued prompt invalidates any earlier agent_settled in wire order."""
+        if (
+            record.get("command") == "prompt"
+            and record.get("success")
+            and (record.get("data") or {}).get("disposition") in {"started", "queued"}
+        ):
+            self.settled = False

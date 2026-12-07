@@ -144,6 +144,64 @@ def test_state_waits_for_settled_and_not_acceptance_or_agent_end():
     assert not state.settled
 
 
+@pytest.mark.parametrize("disposition", ["started", "queued"])
+def test_wire_order_prompt_response_invalidates_prior_settled(disposition):
+    state = PiState()
+    errors: list[str] = []
+    raw = io.BytesIO()
+    reply_read, reply_write = os.pipe()
+    command_read, command_write = os.pipe()
+    with (
+        os.fdopen(reply_read, "rb") as stdout,
+        os.fdopen(reply_write, "wb"),
+        os.fdopen(command_read, "rb"),
+        os.fdopen(command_write, "wb") as stdin,
+    ):
+        transport = RpcTransport(
+            stdin, raw, state.observe,
+            stdout=stdout, on_error=errors.append,
+            on_response=state.observe_response,
+        )
+        try:
+            ticket = transport.send(
+                {"type": "prompt", "streamingBehavior": "followUp", "message": "go"}
+            )
+            assert ticket is not None
+            # Single read batch: prior turn starts & settles before this prompt's response arrives.
+            batch = b"".join(
+                frame(record)
+                for record in [
+                    {"type": "agent_start"},
+                    {"type": "agent_settled", "aborted": False},
+                    {
+                        "type": "response", "id": ticket.id, "command": "prompt",
+                        "success": True, "data": {"disposition": disposition},
+                    },
+                ]
+            )
+            transport.feed(batch)
+            assert ticket.finished and not errors
+            assert state.agent_starts == 1
+            assert not state.settled
+            # Only a subsequent agent_settled settles the started/queued prompt.
+            transport.feed(frame({"type": "agent_settled", "aborted": False}))
+            assert state.settled
+            # Handled slash commands, non-prompt commands, and rejections never unsettle.
+            for cmd, resp in [
+                ({"type": "prompt", "message": "/__harness_ready {}"},
+                 {"command": "prompt", "success": True, "data": {"disposition": "handled"}}),
+                ({"type": "get_state"}, {"command": "get_state", "success": True, "data": {}}),
+                ({"type": "prompt", "message": "x"},
+                 {"command": "prompt", "success": False, "error": "busy"}),
+            ]:
+                other = transport.send(cmd)
+                assert other is not None
+                transport.feed(frame({"type": "response", "id": other.id, **resp}))
+                assert state.settled
+        finally:
+            transport.close()
+
+
 def test_state_tracks_async_bash_running_and_undelivered_results():
     state = PiState()
     status = {"type": "extension_ui_request", "method": "setStatus", "statusKey": "async-bash"}

@@ -25,7 +25,8 @@ let sessionPrompts = sessionFile && fs.existsSync(sessionFile)
       }).length
     : JSON.parse(fs.readFileSync(sessionFile, 'utf8')).prompts : 0;
 let used = 0, prompts = 0;
-let onSteer;
+let onSteer, onFollowUp;
+let streaming = false;
 let endQuestionOnBudget;
 const pendingTools = new Map();
 const tool = (name, args, call_id = `${name}_${++callSequence}`, background = false) => new Promise(resolve => {
@@ -82,6 +83,26 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     return;
   }
   if (command.type !== 'prompt') { reply({}); return; }
+  const req0 = Object.assign({}, ...fixture_requests);
+  if (req0.fake === 'reject_prompt') {
+    out({type:'response', id:command.id, command:command.type, success:false,
+      error:req0.reject_error});
+    return;
+  }
+  if (streaming) {
+    if (!command.streamingBehavior) {
+      out({type:'response', id:command.id, command:command.type, success:false,
+        error:"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."});
+      return;
+    }
+    if (command.streamingBehavior === 'followUp' && onFollowUp) {
+      reply({disposition:'queued'});
+      const resume = onFollowUp;
+      onFollowUp = undefined;
+      resume(command);
+      return;
+    }
+  }
   if (command.streamingBehavior === 'steer' && onSteer) {
     reply({disposition:'queued'});
     onSteer();
@@ -162,6 +183,63 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
         : 'Your authentication token has expired. Please try refreshing it.')}});
     out({type:'agent_end'});
     out({type:'agent_settled'});
+    if (providerFailure && request.fake === 'provider_error_async_wake') {
+      // Simulate pi-async-bash waking Pi while host is in provider_retry backoff (Case A: still running).
+      const waitBackoff = async () => {
+        while (!fs.existsSync(path.join(scratch, 'in_backoff'))) {
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        streaming = true;
+        out({type:'agent_start'});
+        out({type:'turn_start'});
+        out({type:'message_end', message:{role:'custom', customType:'async_bash_result'}});
+        fs.writeFileSync(path.join(scratch, 'wake.started'), '1');
+        if (!await modelCall()) { streaming = false; return; }
+        await tool('respond', {response:{...request.response, prompts, session_prompts:sessionPrompts}});
+        out({type:'agent_end'});
+        out({type:'agent_settled'});
+        streaming = false;
+      };
+      void waitBackoff();
+    } else if (providerFailure && request.fake === 'provider_error_async_settled') {
+      // Simulate pi-async-bash waking Pi AND settling before host's backoff ends (Case B).
+      const waitBackoff = async () => {
+        while (!fs.existsSync(path.join(scratch, 'in_backoff'))) {
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        out({type:'agent_start'});
+        out({type:'turn_start'});
+        out({type:'message_end', message:{role:'custom', customType:'async_bash_result'}});
+        if (!await modelCall()) return;
+        if (request.wake_error) {
+          out({type:'message_end', message:{role:'assistant', stopReason:'error',
+            errorMessage:request.wake_error}});
+        } else {
+          out({type:'message_end', message:{role:'assistant', stopReason:'stop',
+            content:[{type:'text', text:'Saw background output.'}]}});
+        }
+        out({type:'agent_end'});
+        out({type:'agent_settled'});
+        fs.writeFileSync(path.join(scratch, 'wake.settled'), '1');
+        if (request.exit_after_settle) process.exit(0);
+      };
+      void waitBackoff();
+    } else if (providerFailure && request.fake === 'provider_error_toctou_streaming') {
+      // Simulate Pi already entering _startRun (isStreaming=true) before emitting agent_start.
+      streaming = true;
+      onFollowUp = async cmd => {
+        fs.appendFileSync(path.join(scratch, 'fake.prompts.jsonl'),
+          JSON.stringify({...cmd, queued:true}) + '\n');
+        out({type:'agent_start'});
+        out({type:'turn_start'});
+        out({type:'message_end', message:{role:'custom', customType:'async_bash_result'}});
+        if (!await modelCall()) { streaming = false; return; }
+        await tool('respond', {response:{...request.response, prompts, session_prompts:sessionPrompts}});
+        out({type:'agent_end'});
+        out({type:'agent_settled'});
+        streaming = false;
+      };
+    }
     return;
   }
   let questionAnswer;

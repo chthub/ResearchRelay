@@ -481,6 +481,9 @@ class PiAgents:
 
     def _events(self, session: _Session, events: list[dict]) -> None:
         for event in events:
+            if event.get("type") == "agent_start":
+                session.last_provider_error = None
+                session.reply_text = ""
             if event.get("type") == "message_end":
                 message = event.get("message", {})
                 if message.get("customType") == "harness_gpu_completion":
@@ -663,7 +666,6 @@ class PiAgents:
         if settle:
             state.settled = False
         ticket = self._send(session, command) if command is not None else None
-        starts_before_notice = None
         while True:
             check_cancelled()
             observation = self._poll(session)
@@ -672,7 +674,12 @@ class PiAgents:
             if ticket is not None and (
                 ticket.error or (ticket.response and not ticket.response.get("success"))
             ):
-                raise AgentError("Pi rejected the host command")
+                detail = ticket.error or (ticket.response or {}).get("error")
+                raise AgentError(
+                    f"Pi rejected the host command: {detail}"
+                    if detail
+                    else "Pi rejected the host command"
+                )
             if ticket is None or ticket.finished:
                 response = ticket.response if ticket is not None else None
                 if (
@@ -680,7 +687,6 @@ class PiAgents:
                     and (text := due_message())
                 ):
                     # Pi chooses whether to steer or start a prompt when it receives this.
-                    starts_before_notice = state.agent_starts
                     ticket = self._send(
                         session, {"type": "prompt", "streamingBehavior": "steer", "message": text},
                     )
@@ -688,11 +694,6 @@ class PiAgents:
                     (not settle or state.settled)
                     and (not ready or session.ready)
                     and (not tool_reply or session.tool_finished)
-                    # A settled event from the prior turn does not settle a newly started one.
-                    and (
-                        starts_before_notice is None or state.agent_starts > starts_before_notice
-                        or (response or {}).get("data", {}).get("disposition") != "started"
-                    )
                 ):
                     return response
             self._wait_for_rpc(session, observation, deadline)
@@ -706,6 +707,29 @@ class PiAgents:
                 session.ended_queued_tools.remove(call_id)
                 continue
             self._dispatch_tool(session, request, deadline)
+
+    def _wait_backoff(
+        self, session: _Session, delay: float, deadline: float, starts_before: int
+    ) -> RuntimePoll:
+        until = min(time.monotonic() + delay, deadline)
+        while True:
+            remaining = until - time.monotonic()
+            if remaining > 0:
+                with wake_on_cancel(self._condition), self._condition:
+                    if self._condition.wait_for(
+                        lambda: self._closed or is_cancelled(),
+                        timeout=min(0.05, remaining),
+                    ):
+                        check_cancelled()
+                        raise AgentError("Role runner closed")
+            observation = self._poll(session)
+            if (
+                session.handle.state.agent_starts > starts_before
+                or not session.handle.state.settled
+                or not observation.running
+                or time.monotonic() >= until
+            ):
+                return observation
 
     def _wait_for_rpc(
         self, session: _Session, observation: RuntimePoll, deadline: float
@@ -1174,17 +1198,31 @@ class PiAgents:
                 )
                 retries: set[str] = set()
                 resends = 0
-                reminded = waiting = False
+                reminded = waiting = attached = False
+                dead: RuntimePoll | None = None
                 while True:
-                    if note := session.provider_run.restart_note(session.provider):
-                        session = self._restart(session, workspace, mounts, effective)
-                        restart_note, waiting = note, False
-                    session.last_provider_error = None
-                    session.reply_text = ""
-                    command = None if waiting else {
-                        "type": "prompt", "message": (restart_note or "") + prompt,
-                    }
-                    run_turn(session, command, effective, settle=True)
+                    if attached:
+                        attached = False
+                        if session.handle.state.settled:
+                            if session.tool_requests and dead is not None:
+                                self._wait_for_rpc(session, dead, effective)
+                            self._dispatch_pending_tools(session, effective)
+                        else:
+                            dead = None
+                            run_turn(session, None, effective, settle=True)
+                    else:
+                        dead = None
+                        if note := session.provider_run.restart_note(session.provider):
+                            session = self._restart(session, workspace, mounts, effective)
+                            restart_note, waiting = note, False
+                        session.last_provider_error = None
+                        session.reply_text = ""
+                        command = None if waiting else {
+                            "type": "prompt",
+                            "streamingBehavior": "followUp",
+                            "message": (restart_note or "") + prompt,
+                        }
+                        run_turn(session, command, effective, settle=True)
                     fields = {
                         "role": role,
                         "instance": session.private.name,
@@ -1205,18 +1243,27 @@ class PiAgents:
                         if (error_text := session.last_provider_error) is not None:
                             if resends >= _RETRY_MAX_ATTEMPTS:
                                 break
+                            if dead is not None:
+                                self._wait_for_rpc(session, dead, effective)
                             delay_ms = min(_RETRY_BASE_DELAY_MS * 2**resends, _RETRY_MAX_DELAY_MS)
                             delay = delay_ms / 1000
-                            with wake_on_cancel(self._condition), self._condition:
-                                if delay >= effective - time.monotonic():
-                                    break
-                                if self._condition.wait_for(
-                                    lambda: self._closed or is_cancelled(), timeout=delay,
-                                ):
-                                    check_cancelled()
-                                    raise AgentError("Role runner closed")
+                            if delay >= effective - time.monotonic():
+                                break
+                            starts_before_backoff = session.handle.state.agent_starts
+                            observation = self._wait_backoff(
+                                session, delay, effective, starts_before_backoff,
+                            )
+                            if (
+                                session.handle.state.agent_starts > starts_before_backoff
+                                or not session.handle.state.settled
+                            ):
+                                dead = None if observation.running else observation
+                                attached, waiting = True, False
+                                continue
                             if time.monotonic() >= effective:
                                 break
+                            if not observation.running:
+                                self._wait_for_rpc(session, observation, effective)
                             resends += 1
                             emit(
                                 self.root.parent, "provider_retry", **fields,
@@ -1231,13 +1278,18 @@ class PiAgents:
                                 or session.gpu_notices_pending
                                 or (background_work is not None and background_work())
                             ):
+                                if dead is not None:
+                                    self._wait_for_rpc(session, dead, effective)
                                 waiting = True
                                 continue
                             if not reminded:
+                                if dead is not None:
+                                    self._wait_for_rpc(session, dead, effective)
                                 prompt, restart_note = retry_prompt, None
                                 reminded, waiting = True, False
                                 continue
                         break
+                    dead = None
                     waiting = False
                     try:
                         session = self._restart(session, workspace, mounts, effective)
@@ -1249,7 +1301,12 @@ class PiAgents:
                         restart.finished(session.handle.context.instance_id)
                     restart_note = restart.note
                 session.interrupted = session.fresh = False
-                if role == "planner" and not scoped and session.last_provider_error is None:
+                if (
+                    role == "planner"
+                    and not scoped
+                    and session.last_provider_error is None
+                    and dead is None
+                ):
                     # An idle planner must not retain allowance while another role runs.
                     self._budget(session, time.monotonic(), idle=True)
                     with self._lock:

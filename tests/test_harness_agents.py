@@ -710,7 +710,9 @@ def test_unrecognized_provider_error_resends_in_same_session(setup, tmp_path, mo
     make, released = setup
     runner = make()
     work = tmp_path / "shared/work"
-    monkeypatch.setattr(runner._condition, "wait_for", lambda predicate, timeout: predicate())
+    monkeypatch.setattr(
+        runner, "_wait_backoff", lambda session, *_: runner._poll(session),
+    )
 
     result = act(runner, work, number=7, provider_error=PROVIDER_ERROR, provider_error_at=1)
 
@@ -744,11 +746,11 @@ def test_provider_error_after_retry_bound_is_reported(setup, tmp_path, monkeypat
     work = tmp_path / "shared/work"
     waits = []
 
-    def wait_for(predicate, timeout):
-        waits.append(timeout)
-        return predicate()
+    def wait_backoff(session, delay, deadline, starts_before):
+        waits.append(delay)
+        return runner._poll(session)
 
-    monkeypatch.setattr(runner._condition, "wait_for", wait_for)
+    monkeypatch.setattr(runner, "_wait_backoff", wait_backoff)
     with pytest.raises(AgentError, match="No accepted response") as caught:
         run_role(
             runner, "worker", request(workspace=work, provider_error=PROVIDER_ERROR),
@@ -761,6 +763,146 @@ def test_provider_error_after_retry_bound_is_reported(setup, tmp_path, monkeypat
     retries = [event for event in events if event["type"] == "provider_retry"]
     assert [event["attempt"] for event in retries] == list(range(1, 13))
     assert all(event["error"] == PROVIDER_ERROR for event in retries)
+
+
+@pytest.mark.parametrize("rolling", [False, True], ids=["serial", "rolling"])
+def test_provider_retry_attaches_early_when_async_bash_wakes_pi_during_backoff(
+    setup, tmp_path, monkeypatch, rolling
+):
+    make, released = setup
+    runner = make()
+    if rolling:
+        runner.begin_worker_batch(1, rolling=True)
+    work = tmp_path / "shared/work"
+    real_wait_backoff = runner._wait_backoff
+
+    def wait_backoff(session, delay, deadline, starts_before):
+        (work / "in_backoff").write_text("1")
+        return real_wait_backoff(session, delay, deadline, starts_before)
+
+    monkeypatch.setattr(runner, "_wait_backoff", wait_backoff)
+    started = time.monotonic()
+    result = act(
+        runner, work, number=31, fake="provider_error_async_wake",
+        provider_error=PROVIDER_ERROR, provider_error_at=1,
+    )
+    elapsed = time.monotonic() - started
+    # Real 10s backoff must wake early as soon as Pi resumes (including rolling budget grants).
+    assert elapsed < 3.0
+    assert result["summary"] == "done"
+    assert len(prompt_rows(work)) == 1
+    assert runner.model_calls == 2 and len(released) == 1
+    events = request_records(runner.root.parent / "events.jsonl")
+    assert not [event for event in events if event["type"] == "provider_retry"]
+
+
+@pytest.mark.parametrize(
+    "wake_error", [None, "Transient error during wake turn"], ids=["reminder", "second-error"]
+)
+def test_provider_retry_handles_async_turn_already_settled_during_backoff(
+    setup, tmp_path, monkeypatch, wake_error
+):
+    make, released = setup
+    runner = make()
+    work = tmp_path / "shared/work"
+    waits = 0
+
+    def wait_backoff(session, delay, deadline, starts_before):
+        nonlocal waits
+        waits += 1
+        if waits == 1:
+            (work / "in_backoff").write_text("1")
+            limit = time.monotonic() + 5
+            while not (work / "wake.settled").exists() and time.monotonic() < limit:
+                time.sleep(0.005)
+            assert (work / "wake.settled").exists()
+        return runner._poll(session)
+
+    monkeypatch.setattr(runner, "_wait_backoff", wait_backoff)
+    result = act(
+        runner, work, number=31, fake="provider_error_async_settled",
+        provider_error=PROVIDER_ERROR, provider_error_at=1, wake_error=wake_error,
+    )
+    assert result["summary"] == "done"
+    assert len(prompt_rows(work)) == 2 and runner.model_calls == 3 and len(released) == 1
+    events = request_records(runner.root.parent / "events.jsonl")
+    retries = [event for event in events if event["type"] == "provider_retry"]
+    if wake_error is None:
+        assert retries == []
+    else:
+        assert len(retries) == 1 and retries[0]["error"] == wake_error
+
+
+@pytest.mark.parametrize(
+    "wake_error", [None, "Transient error before exit"], ids=["reminder-dead", "retry-dead"]
+)
+def test_provider_retry_raises_clean_exit_error_if_pi_exits_after_settling_in_backoff(
+    setup, tmp_path, monkeypatch, wake_error
+):
+    make, released = setup
+    runner = make()
+    work = tmp_path / "shared/work"
+
+    def wait_backoff(session, delay, deadline, starts_before):
+        (work / "in_backoff").write_text("1")
+        limit = time.monotonic() + 5
+        while not (work / "wake.settled").exists() and time.monotonic() < limit:
+            time.sleep(0.005)
+        assert (work / "wake.settled").exists()
+        while time.monotonic() < limit:
+            observation = runner._poll(session)
+            if not observation.running:
+                return observation
+            time.sleep(0.005)
+        raise AssertionError("Fake Pi did not exit after settling")
+
+    monkeypatch.setattr(runner, "_wait_backoff", wait_backoff)
+    with pytest.raises(AgentError, match="Pi exited before the role settled"):
+        act(
+            runner, work, number=31, fake="provider_error_async_settled",
+            provider_error=PROVIDER_ERROR, provider_error_at=1,
+            wake_error=wake_error, exit_after_settle=True,
+        )
+    assert len(released) == 1
+
+
+def test_provider_retry_queues_follow_up_on_streaming_toctou_race(setup, tmp_path, monkeypatch):
+    make, released = setup
+    runner = make()
+    work = tmp_path / "shared/work"
+    monkeypatch.setattr(
+        runner, "_wait_backoff", lambda session, *_: runner._poll(session),
+    )
+
+    result = act(
+        runner, work, number=31, fake="provider_error_toctou_streaming",
+        provider_error=PROVIDER_ERROR, provider_error_at=1,
+    )
+    assert result["summary"] == "done"
+    assert runner.model_calls == 2 and len(released) == 1
+    first, queued = prompt_rows(work)
+    assert first["streamingBehavior"] == "followUp"
+    assert queued["streamingBehavior"] == "followUp" and queued["queued"] is True
+    log = runner.root / "work-worker/logs/trajectory.jsonl"
+    replies = [json.loads(line) for line in log.read_text().splitlines()]
+    dispositions = [
+        row["data"]["disposition"] for row in replies
+        if row["type"] == "response" and row.get("command") == "prompt"
+        and row.get("data", {}).get("disposition") != "handled"
+    ]
+    assert dispositions == ["started", "queued"]
+
+
+def test_rejected_host_command_preserves_pi_error_detail(setup, tmp_path):
+    make, released = setup
+    runner = make()
+    work = tmp_path / "shared/work"
+    reason = "Cannot submit a prompt while compaction is in progress."
+
+    with pytest.raises(AgentError) as caught:
+        act(runner, work, fake="reject_prompt", reject_error=reason)
+    assert str(caught.value) == f"Pi rejected the host command: {reason}"
+    assert len(released) == 1
 
 
 @pytest.fixture
