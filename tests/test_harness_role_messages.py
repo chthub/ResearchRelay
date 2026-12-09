@@ -55,13 +55,13 @@ Required outputs: predict.py
 Baseline: Score 0.5796 (valid; goal not met). Held-out score below target. \
 Evaluation file: /work/baseline-evaluation.json
 Run limits: 45 min, 2 experiments, 200 model calls.
-The run ends when the time is up; without a selected candidate that has passed \
-finish review nothing is delivered.
+The run ends when the time is up; delivery requires a selection that has passed \
+finish review.
 
 While work is running or queued, you can end your turn with a plain message to wait.
 Free worker slots: 2.
 
-Decide what to try next or select a candidate."""
+Decide what to try or investigate next, or make your final selection."""
     )
 
 
@@ -148,7 +148,8 @@ def test_scored_candidate_is_reported_before_review():
         "Not reviewed yet.\n"
         f"Evaluation file: {PATH}"
     )
-    assert "Decide what to try next" not in role_message("planner", request, {}, initial=True)
+    opening = role_message("planner", request, {}, initial=True)
+    assert "Decide what to try or investigate next" not in opening
 
 
 def test_deferred_stop_ack_names_running_and_queued_experiments():
@@ -253,7 +254,8 @@ def test_study_messages():
         "Study 5.\nQuestion: Does it work?\nHow: Run the small check.\n"
         "Your output directory: /work/worker_reviewer5/output\n"
         "Save evidence others can read. Save any files meant for a follow-up in your output "
-        "directory. The task outputs are optional for a study."
+        "directory. The task outputs are optional for a study. Saving the full set of "
+        "declared output files triggers a locked evaluation on submission."
         "\n\nAnswer the question and submit your conclusion."
     )
     assert role_message("worker", {**study, "repair": {"feedback": "Add the control."}},

@@ -134,13 +134,15 @@ flowchart LR
    when configured; otherwise, it copies the declared outputs. The finish reviewer sees the
    candidate, delivery, execution facts and, for generated output, the generation request.
    It returns `verdict`, `feedback` and `goal_met` and may request an implementation repair.
-   It judges `needs_review` claims from saved evidence. For `checked` claims it only checks
-   whether the wording stays within the fact's scope, data, metric and comparator. A claim
-   becomes `accepted` when its wording passes. The command's fact stays in `checked` and
-   the review of its wording goes in `feedback`. The planner can correct or withdraw claims
-   rejected at assessment or for overbroad wording in one follow-up turn. The planner sees
-   the full reason from the command; task authors use it to say what was missing and what
-   would qualify. Edited claims run through the command and, if needed, return to finish
+   For pending claims, `harness/engine.py` finds the existing worker response, review, and
+   locked evaluation files for each referenced experiment, and
+   `harness/plugins/contributions.py` links them in the finish message. The reviewer judges `needs_review` claims from saved
+   evidence. For `checked` claims it only checks whether the wording stays within the fact's
+   scope, data, metric and comparator. A claim becomes `accepted` when its wording passes.
+   The command's fact stays in `checked` and the review of its wording goes in `feedback`.
+   The planner can correct or withdraw claims rejected at assessment or for overbroad
+   wording in one follow-up turn. The planner sees the full reason from the command;
+   task authors use it to say what was missing and what would qualify. Edited claims run through the command and, if needed, return to finish
    review without reopening delivery.
    After a successful delivery repair, the command reassesses claims that name the repaired
    experiment as their subject or comparator. The second finish review sees the updated facts;
@@ -173,9 +175,10 @@ session. Pi queues it as steering while running or starts a prompt if idle.
 ### Worker ↔ planner questions
 
 A worker can call `ask_planner(question)`. Its session and resource group stay held
-while it waits; other assumptions keep running. The host sends the experiment number
-and question inline to the planner, whose session already has the assignment. The planner
-uses `respond` to submit the answer, which the host returns to the waiting worker.
+while it waits; other assumptions keep running. The host sends the experiment number,
+question and time remaining in the run inline to the planner, whose session already has the
+assignment. The planner submits `response: {answer: "..."}` with `respond`, and the host
+returns the answer to the waiting worker.
 The engine queues questions and handles the next one after the previous tool call returns.
 
 ### Worker GPU jobs
@@ -187,7 +190,8 @@ and returns a job ID; a run-wide background manager submits and tracks the job t
 `GPUBackend.submit`, `poll` and `cancel` (`harness/gpu.py`, `harness/gpu_backends.py`).
 Run assembly creates the manager and gives it to the engine, which attaches its handlers to
 worker turns. The engine also restores GPU jobs and cancels them when a worker or run ends.
-`gpu_status` returns a snapshot immediately. In `pi-extensions/harness-bridge/gpu.ts`,
+`gpu_status` returns a snapshot immediately, including finished jobs. `gpu_cancel` waits
+for a confirmed terminal state. In `pi-extensions/harness-bridge/gpu.ts`,
 one internal request per job waits for a terminal state in the background. The extension
 sends the job ID, state, exit code, timings and log paths as a Pi steering message, which
 reaches the worker between tool batches or starts a turn if it is idle. On startup the
@@ -206,7 +210,9 @@ escalating from SIGTERM to SIGKILL if needed, before releasing the GPUs.
 Both backends require `max_gpus_per_job` and `max_minutes_per_job` and cap requested CPUs
 and host RAM according to `cpus_per_gpu` and `memory_per_gpu`. The worker's startup message
 combines the CPU and memory summary (`harness/worker_resources.py`) with the limits and
-resource note provided by the GPU manager and active backend. Three
+resource note provided by the GPU manager and active backend. The planner's opening message
+adds the configured GPU job limits and states whether a run-wide GPU-hour cap is set
+(`GPUJobs.planner_resource_message`). Three
 admission caps are independently optional: `max_gpu_hours` for the whole run,
 `max_jobs_per_experiment` for total admitted jobs per experiment, and
 `max_running_jobs_per_experiment` for unfinished jobs per experiment. Omitting a key
@@ -308,8 +314,9 @@ in its own bubblewrap sandbox with fixed directories:
 
 Every role can read the shared `/work` tree. The experiment reviewer has read-only access
 to all of `/work` and inspects the outputs, checks and evaluation saved by the worker and
-host. The host saves the accepted review in the experiment directory as `review.json`
-for the worker. The review message names the parent and links the worker response.
+host. It uses scratch space for its own calculations. The host saves the accepted review
+in the experiment directory as `review.json` for the worker. The review message names the
+parent and links the worker response.
 For a candidate it includes the score, task goal verdict and evaluation file when available.
 For a study it shows the worker's conclusion and evidence and, when evaluated, links the locked
 comparison without the task goal verdict. When the saved files
@@ -320,9 +327,11 @@ The finish reviewer sees the selected candidate and staged delivery read-only.
 Credentials and private truth are never under `/work`.
 
 The engine composes plain-text messages in `harness/role_messages.py`. A fresh role gets
-its assignment and task guidance; only the planner gets run-wide limits. Updates reuse the
-session context. A planning update includes new scores, review verdicts and findings with
-links to full evaluations, plus only the experiment numbers for active and queued work.
+its assignment and task guidance; only the planner gets run-wide limits. Worker assignment
+and repair messages include a fresh estimate of the run time remaining (`harness/engine.py`,
+`run_role`). Updates reuse the session context. A planning update includes new scores, review
+verdicts and findings with links to full evaluations, plus only the experiment numbers for
+active and queued work.
 The structured request journal and bookkeeping stay in `agents/<role>/host/` for the
 dashboard, audit and resume. Roles receive their messages without a journal mount.
 

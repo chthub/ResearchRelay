@@ -11,10 +11,11 @@ from test_harness_engine import EXAMPLE, FakeEvaluator, ScriptedAgents, run
 
 from researchrelay.common import RelayError
 from researchrelay.harness import role_messages
+from researchrelay.harness.engine import Harness
 from researchrelay.harness.evaluator import EvaluatorRunner
 from researchrelay.harness.plugins import contributions as plugin
 from researchrelay.harness.runfiles import read_jsonl
-from researchrelay.harness.task import Task, write_json
+from researchrelay.harness.task import Limits, Task, write_json
 
 KINDS = {"finding": "Use actual evidence.\nKeep its limitations.", "improvement": "Above baseline."}
 SCORE = {"valid": True, "score": 1.0, "passed": True, "metrics": {"a": {"full": [1]}, "b": 2}}
@@ -278,7 +279,11 @@ def test_stop_review_assessment_correction_and_finish(tmp_path, task_path, repea
     finish_text = role_messages.role_message("finish_reviewer", first, {}, initial=True)
     assert "judge only whether the statement goes beyond the checked fact" in finish_text
     assert "Judge each needs_review claim from the saved evidence." in finish_text
-    assert "Evidence: Experiment 1 at /work/worker_reviewer1." in finish_text
+    assert (
+        "Evidence: Experiment 1: /work/worker_reviewer1/worker-response.json, "
+        "/work/worker_reviewer1/review.json, /work/worker_reviewer1/evaluation.json."
+        in finish_text
+    )
     assert finish_text.endswith(
         "Give verdicts for claims [0], [1], [3]; the others are already decided."
     )
@@ -446,6 +451,35 @@ def test_finish_message_links_both_experiment_workspaces_and_says_if_no_vote_is_
     )
     assert plugin.finish_text({"contributions": []}) == "No claim needs your verdict."
     assert plugin.finish_text({}) == ""
+
+
+def test_pending_claim_links_only_existing_evidence_for_subject_and_comparator(tmp_path, task_path):
+    root = tmp_path / "run"
+    history = []
+    for number, kind in ((1, "candidate"), (2, "study")):
+        workspace = root / "work" / f"worker_reviewer{number}"
+        (workspace / "output").mkdir(parents=True)
+        write_json(workspace / "worker-response.json", {"summary": "Evidence saved."})
+        write_json(workspace / "review.json", {"verdict": "approve"})
+        if kind == "candidate":
+            write_json(workspace / "evaluation.json", SCORE)
+        history.append({"number": number, "kind": kind, "candidate": str(workspace / "output")})
+    harness = Harness(
+        Task.load(task_path), root, agents=ScriptedAgents(), evaluator=FakeEvaluator(),
+        limits=Limits(), deadline=time.monotonic() + 30,
+    )
+    request, _ = harness._prepare("finish_reviewer", {
+        "history": history,
+        "contributions": [{
+            **claim(2, versus=1), "index": 0, "status": "needs_review", "checked": None,
+        }],
+    })
+    assert (
+        "Evidence: Study 2: /work/worker_reviewer2/worker-response.json, "
+        "/work/worker_reviewer2/review.json; Experiment 1: "
+        "/work/worker_reviewer1/worker-response.json, /work/worker_reviewer1/review.json, "
+        "/work/worker_reviewer1/evaluation.json."
+    ) in plugin.finish_text(request)
 
 
 @pytest.mark.integration

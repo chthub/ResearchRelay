@@ -164,11 +164,16 @@ def _claim_text(records: list[dict], history: list[dict], *, evidence: bool = Fa
         if feedback := claim.get("feedback"):
             lines.append(f"  Reviewer feedback: {feedback}")
         if evidence:
-            locations = [
-                f"{label(number)} at {PurePosixPath(candidate).parent}"
-                for number in (claim["experiment"], versus)
-                if number is not None and (candidate := by_number.get(number, {}).get("candidate"))
-            ]
+            locations = []
+            for number in dict.fromkeys((claim["experiment"], versus)):
+                if number is None or number not in by_number:
+                    continue
+                item = by_number[number]
+                if claim["status"] in {"checked", "needs_review"}:
+                    if paths := item.get("claim_evidence"):
+                        locations.append(f"{label(number)}: {', '.join(paths)}")
+                elif candidate := item.get("candidate"):
+                    locations.append(f"{label(number)} at {PurePosixPath(candidate).parent}")
             if locations:
                 lines.append("  Evidence: " + "; ".join(locations) + ".")
     return "\n".join(lines)

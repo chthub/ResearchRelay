@@ -347,8 +347,17 @@ def test_cli_real_sandbox_closed_loop(tmp_path, monkeypatch, mode, fake_gpu):
         tmp_path, monkeypatch, instructions=instructions, generated=generated, calls=calls,
         gpu=fake_gpu if mode == "sum-success" else None,
     )
+    opening = next(
+        e["message"] for e in events if e["type"] == "host_message" and e["role"] == "planner"
+    )
     if mode == "sum-success":
         assert any(e["type"] == "gpu_job_queued" for e in events)
+        assert "run_gpu limits per job: GPU count 1, time 3 minutes." in opening
+        assert "Maximum GPU jobs per experiment: 2." in opening
+        assert "Maximum unfinished GPU jobs per experiment: 1." in opening
+        assert "Run GPU budget: 0.05 GPU-hours." in opening
+    else:
+        assert "GPU" not in opening
     assert result["model_calls"] == calls, result
     contract = json.loads((out / "evaluation-contract.json").read_text())
     assert contract["directory"] == "evaluator"

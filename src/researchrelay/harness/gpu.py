@@ -118,6 +118,19 @@ class GPUJobs:
             )
         return message
 
+    def planner_resource_message(self) -> str:
+        limits = [self.resource_message()]
+        if (jobs := self.config.get("max_jobs_per_experiment")) is not None:
+            limits.append(f"Maximum GPU jobs per experiment: {jobs}.")
+        if (running := self.config.get("max_running_jobs_per_experiment")) is not None:
+            limits.append(f"Maximum unfinished GPU jobs per experiment: {running}.")
+        hours = self.config.get("max_gpu_hours")
+        limits.append(
+            f"Run GPU budget: {hours:g} GPU-hours."
+            if hours is not None else "Run GPU budget: no run-wide GPU-hour cap is configured."
+        )
+        return " ".join(limits)
+
     def _directory(self, job: dict) -> Path:
         return self.root / job["job_id"]
 

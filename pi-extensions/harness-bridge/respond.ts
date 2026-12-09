@@ -37,11 +37,11 @@ const contributionVerdicts = Type.Array(Type.Object({
 }));
 const formats = {
   planner: {
-    description: "Plan with stop=false and a list of experiments. To wait for running or queued work, you can end your turn with a plain text message or submit an empty list. Stop with stop=true, an empty list, and selection (0 for baseline or a scored or accepted candidate). While work remains, a candidate already under review can also be selected. When answering a worker question, supply only answer, the full reply sent to that worker.",
+    description: "Plan with stop=false and a list of experiments. To wait for running or queued work, you can end your turn with a plain text message or submit an empty list. Stop with stop=true, an empty list, and selection (0 for baseline or a scored or accepted candidate). While work remains, a candidate already under review can also be selected. When answering a worker question, use response: {answer: \"...\"}, with the full reply to send to that worker.",
     schema: Type.Union([plan, Type.Object(stop), answer]),
   },
   worker: {
-    description: "Submit the candidate or study assigned to you after saving your work.",
+    description: "Submit the candidate or study assigned to you after saving your work. For a study, supported, refuted and inconclusive describe what the evidence shows about the proposition in the assignment. Receipt comes before any locked evaluation and review.",
     schema: Type.Union([
       Type.Object({ summary: Type.String({ description: "Changed files, checks performed, and unresolved assumptions." }) }),
       Type.Object({
@@ -52,7 +52,7 @@ const formats = {
     ]),
   },
   experiment_reviewer: {
-    description: "Submit the experiment review.",
+    description: "Submit the experiment review. Implementation describes how the assignment was executed; verdict describes whether the evidence and stated conclusion are acceptable.",
     schema: Type.Object({ verdict, feedback, implementation: Type.Union([
       Type.Literal("as_planned"), Type.Literal("deviated"), Type.Literal("incomplete"), Type.Literal("error"),
     ]) }),

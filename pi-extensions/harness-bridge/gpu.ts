@@ -59,7 +59,7 @@ export function installGpu(pi: ExtensionAPI, call: HostCall) {
 
   pi.registerTool({
     name: "run_gpu", label: "Run GPU job", exposure: "direct", executionMode: "sequential",
-    description: "Run a script in your experiment directory with NVIDIA GPUs. Returns a job ID immediately; the job runs in the background. The job reads the experiment directory's files as they are when it starts. GPU count, time, CPU, memory, job count and run GPU-time limits apply. Finish jobs you need before submitting your result; unfinished jobs are cancelled on submission.",
+    description: "Run a script in your experiment directory with NVIDIA GPUs. Returns a job ID immediately; the job runs in the background. The job reads the live experiment workspace throughout execution. GPU count, time, CPU, memory, job count and run GPU-time limits apply. Finish jobs you need before submitting your result; unfinished jobs are cancelled on submission.",
     parameters: Type.Object({
       interpreter: Type.String({ description: "Executable name (such as python), or an absolute path in /opt/venv/bin, /usr/bin or /bin." }),
       script: Type.String({ description: "Regular script file in your experiment directory, relative to that directory or an absolute /work path under it." }),
@@ -80,7 +80,7 @@ export function installGpu(pi: ExtensionAPI, call: HostCall) {
 
   pi.registerTool({
     name: "gpu_status", label: "GPU job status", exposure: "direct", executionMode: "sequential",
-    description: "Inspect the current queue or running job state immediately. "
+    description: "Inspect queued, running or finished jobs immediately. "
       + "A notice arrives when a GPU job finishes; do not poll. "
       + "An unknown Slurm submission is still being checked. "
       + "After a resume, previous_workspace identifies where a recovered job still writes its files.",
@@ -92,7 +92,7 @@ export function installGpu(pi: ExtensionAPI, call: HostCall) {
 
   pi.registerTool({
     name: "gpu_cancel", label: "Cancel GPU job", exposure: "direct", executionMode: "sequential",
-    description: "Cancel an unfinished GPU job in your experiment. Finished jobs keep their state.",
+    description: "Cancel an unfinished GPU job in your experiment and wait for confirmation that it has stopped. Finished jobs keep their state.",
     parameters: Type.Object({ job_id: Type.String({ description: "Job ID returned by run_gpu." }) }),
     execute: (id, args, signal) => request("gpu_cancel", id, args, signal),
   });

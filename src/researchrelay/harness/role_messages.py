@@ -9,8 +9,8 @@ from .requests import experiment_label
 
 PLANNER_DEADLINE_FRACTION = 0.10
 _DEADLINE_NOTICE = (
-    "The run ends when the time is up; without a selected candidate that has passed "
-    "finish review nothing is delivered."
+    "The run ends when the time is up; delivery requires a selection that has passed "
+    "finish review."
 )
 
 
@@ -271,7 +271,7 @@ def _planning(request: dict, previous: dict, initial: bool) -> list[str]:
             f"No experiment slots remain. Make your final decision: submit your selection{claims}."
         )
     elif initial and not history:
-        ask = "Decide what to try next or select a candidate."
+        ask = "Decide what to try or investigate next, or make your final selection."
     else:
         ask = ""
     if initial:
@@ -379,7 +379,8 @@ def _study_worker(request: dict, previous: dict, initial: bool) -> list[str]:
         _label("Question", request["question"]),
         *_assignment(request),
         "Save evidence others can read. Save any files meant for a follow-up in your output "
-        "directory. The task outputs are optional for a study.",
+        "directory. The task outputs are optional for a study. Saving the full set of "
+        "declared output files triggers a locked evaluation on submission.",
         "Answer the question and submit your conclusion.",
     ]
 
@@ -605,6 +606,10 @@ def role_message(
         else ""
     )
     *context, ask = builder(request, previous, initial)
+    if role == "worker" or builder is _question:
+        if (seconds := request.get("remaining_wall_seconds")) is not None:
+            remaining = f"{seconds / 60:.0f} min" if seconds >= 60 else f"{seconds:.0f} s"
+            context.append(f"Run time left: {remaining}.")
     if not initial:
         return _lines(notice, *context, ask)
     blocks = _task_blocks(role, request) if builder is not _question else []

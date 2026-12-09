@@ -113,8 +113,11 @@ def run_role(
     required = ["answer"] if answering else [] if correcting else RESPONSE_FIELDS[role]
 
     def message(initial: bool, interrupted: bool, previous: dict, worker_resources: str) -> str:
+        current = request
+        if role == "worker" or answering:
+            current = {**request, "remaining_wall_seconds": max(0, deadline - time.monotonic())}
         return role_message(
-            role, request, previous, initial=initial, interrupted=interrupted,
+            role, current, previous, initial=initial, interrupted=interrupted,
             resources=" ".join(filter(None, (worker_resources, resource_note))),
             resume_note=resume_note,
         )
@@ -471,6 +474,16 @@ class Harness:
             request = dict(request)
             if "history" in request:
                 request["history"] = [self._role_result(item) for item in request["history"]]
+                if role == "finish_reviewer" and request.get("contributions"):
+                    for item in request["history"]:
+                        if item is None:
+                            continue
+                        directory = self.directory / "work" / f"worker_reviewer{item['number']}"
+                        item["claim_evidence"] = [
+                            self._shared_path(path)
+                            for name in ("worker-response.json", "review.json", "evaluation.json")
+                            if (path := directory / name).is_file()
+                        ]
             if self.baseline is not None:
                 request.setdefault("baseline", self.baseline)
             for key in ("baseline", "selection"):
@@ -511,12 +524,15 @@ class Harness:
         trigger: str | None = None,
     ) -> dict:
         request, workspace = self._prepare(role, request, workspace=workspace)
+        resource_note = ""
+        if role == "planner" and request.get("mode") is None:
+            resource_note = self.gpu.planner_resource_message() if self.gpu is not None else ""
 
         def call() -> dict:
             return run_role(
                 self.agents, role, request, inputs=self.task.inputs,
                 materials=materials or {}, workspace=workspace, deadline=self.deadline,
-                experiment=experiment, validate_plan=validate_plan,
+                experiment=experiment, validate_plan=validate_plan, resource_note=resource_note,
             )
 
         stage = {"experiment_reviewer": "review", "finish_reviewer": "final_review"}.get(role)

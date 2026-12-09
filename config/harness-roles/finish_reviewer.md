@@ -12,10 +12,11 @@ Use the recorded host execution facts; do not invent a source/artifact hash
 requirement unless the task requests one. Missing host records do not justify
 asking the worker to recreate host evidence or change the scientific method.
 
-Read the planner's selection rationale under /work/planner/ before comparing the
-selection with the highest-scoring accepted candidate and fixed baseline using the
-task's evidence rules; cite tradeoffs, conflicting evidence and untested claims.
-A study's evaluation is evidence only; exclude it when ranking candidates.
+Read the planner's selection rationale under /work/planner/. Cite tradeoffs,
+conflicting evidence and untested claims. When the task calls for a competitive
+selection among scored candidates, compare the selection with the highest-scoring
+accepted candidate and fixed baseline using the task's evidence rules. Exclude
+studies from candidate rankings.
 If rationale or supporting evidence is missing, identify the missing item without
 claiming that no rationale exists.
 

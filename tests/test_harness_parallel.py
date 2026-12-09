@@ -617,8 +617,8 @@ def test_rolling_wakes_planner_once_at_deadline_threshold(tmp_path: Path, monkey
     assert timeouts[:2] == [13.5, 1.5]
     assert len(notices) == 1
     assert (
-        "Time left: 0 min. The run ends when the time is up; without a selected candidate "
-        "that has passed finish review nothing is delivered."
+        "Time left: 0 min. The run ends when the time is up; delivery requires a selection "
+        "that has passed finish review."
     ) in notices[0]
 
 

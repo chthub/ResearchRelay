@@ -429,7 +429,7 @@ to deliver predictions or trained artifacts.
   directory to mount it read-only and put it on the job's library search path.
 
 Scripts read the same public paths and run in the worker's writable experiment directory.
-The job reads the experiment files as they are when it starts. `gpu-jobs/<job-id>/`
+The job reads the live experiment workspace throughout execution. `gpu-jobs/<job-id>/`
 contains logs and a record of the command, resources, timings, state, and exit code.
 The harness fingerprints submitted outputs at scoring. When a worker
 submits its result or the run shuts down, the host requests cancellation of unfinished

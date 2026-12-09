@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 from harness_role_helpers import ScriptedRole
 
+from researchrelay.harness import engine
 from researchrelay.harness.agents import AgentError, PiAgents, ToolContext
 from researchrelay.harness.engine import Harness, run_role
 from researchrelay.harness.evaluator import _ExecutionFailure
@@ -133,6 +134,43 @@ class FakeEvaluator:
 
     def close(self):
         self.closed = True
+
+
+def test_worker_and_consultation_messages_use_time_at_render(tmp_path, monkeypatch):
+    deadline = 600
+    now = 0
+    messages = {}
+
+    class QuestioningAgents(ScriptedAgents):
+        def reply(self, role, request, **kwargs):
+            nonlocal now
+            render = kwargs["message"]
+            if role == "worker" and not request.get("repair"):
+                now = 60
+                messages["assignment"] = render(True, False, {}, "")
+                assert kwargs["call_tool"]("ask_planner", {"question": "Use all inputs?"}) == {
+                    "answer": "Yes."
+                }
+            elif role == "planner" and request.get("mode") == "answer_question":
+                now = 120
+                messages["consultation"] = render(False, False, {}, "")
+                return {"answer": "Yes."}
+            elif role == "worker":
+                now = 240
+                messages["repair"] = render(False, False, {}, "")
+            return super().reply(role, request, **kwargs)
+
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now))
+    harness = Harness(
+        Task.load(EXAMPLE), tmp_path / "run",
+        agents=QuestioningAgents(answers=(41, 42), reviews=("revise",)),
+        evaluator=FakeEvaluator(), limits=Limits(candidates=1, max_worker_retries=1),
+        deadline=deadline,
+    )
+    assert harness.run()["status"] == "completed"
+    assert "Run time left: 9 min." in messages["assignment"]
+    assert "Run time left: 8 min." in messages["consultation"]
+    assert "Run time left: 6 min." in messages["repair"]
 
 
 def run(
