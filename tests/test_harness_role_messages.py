@@ -561,3 +561,31 @@ r2: 0.9617
 The host generated the delivery to /materials/delivery.
 Re-check your earlier findings against the repaired delivery."""
     )
+
+
+def test_finish_review_message_lists_evidence_paths():
+    request = {
+        "selection": {"number": 0, "candidate": "/work/baseline"},
+        "rationale_path": "/work/planner/selection-rationale.md",
+        "history": [
+            {
+                "number": 1, "kind": "study", "review": {"verdict": "approve"},
+                "claim_evidence": [
+                    "/work/worker_reviewer1/worker-response.json",
+                    "/work/worker_reviewer1/review.json",
+                ],
+            },
+            {"number": 2, "kind": "candidate", "claim_evidence": ["/work/x.json"]},
+        ],
+    }
+    message = role_message("finish_reviewer", request, {}, initial=True)
+    assert (
+        "Planner's selection rationale: /work/planner/selection-rationale.md\n"
+        "Records of the reviewed experiments:\n"
+        "Study 1: /work/worker_reviewer1/worker-response.json, "
+        "/work/worker_reviewer1/review.json\n"
+    ) in message
+    assert "/work/x.json" not in message
+    assert "selection-rationale" not in role_message(
+        "finish_reviewer", request, request, initial=False
+    )

@@ -510,6 +510,20 @@ def _study_review(request: dict, previous: dict, initial: bool) -> list[str]:
     ]
 
 
+def _finish_evidence(request: dict) -> str:
+    reviewed = [
+        f"{experiment_label(item['number'], item.get('kind'))}: "
+        + ", ".join(item["claim_evidence"])
+        for item in request.get("history") or []
+        if item and item.get("review") and item.get("claim_evidence")
+    ]
+    return _lines(
+        _label("Planner's selection rationale", request.get("rationale_path")),
+        "Records of the reviewed experiments:" if reviewed else "",
+        *reviewed,
+    )
+
+
 def _finish(request: dict, previous: dict, initial: bool) -> list[str]:
     if request.get("contribution_correction"):
         review = request["prior_findings"]
@@ -559,6 +573,7 @@ def _finish(request: dict, previous: dict, initial: bool) -> list[str]:
         if initial
         or execution.get("request") != (previous.get("delivery_execution") or {}).get("request")
         else "",
+        _finish_evidence(request) if initial else "",
         _lines(
             "Re-check your earlier findings against the repaired delivery."
             if updated and not initial

@@ -475,7 +475,7 @@ class Harness:
             request = dict(request)
             if "history" in request:
                 request["history"] = [self._role_result(item) for item in request["history"]]
-                if role == "finish_reviewer" and request.get("contributions"):
+                if role == "finish_reviewer":
                     for item in request["history"]:
                         if item is None:
                             continue
@@ -485,6 +485,9 @@ class Harness:
                             for name in ("worker-response.json", "review.json", "evaluation.json")
                             if (path := directory / name).is_file()
                         ]
+                    rationale = self.directory / "work" / "planner" / "selection-rationale.md"
+                    if rationale.is_file():
+                        request["rationale_path"] = self._shared_path(rationale)
             if self.baseline is not None:
                 request.setdefault("baseline", self.baseline)
             for key in ("baseline", "selection"):

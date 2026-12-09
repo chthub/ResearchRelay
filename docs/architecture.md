@@ -134,6 +134,8 @@ flowchart LR
 5. **Deliver and finish review.** The host runs `evaluator.finalize` on the delivery inputs
    when configured; otherwise, it copies the declared outputs. The finish reviewer sees the
    candidate, delivery, execution facts and, for generated output, the generation request.
+   Its first message also gives the path of the planner's selection rationale and, for each
+   reviewed experiment, the paths of the worker response, review and evaluation records.
    It returns `verdict`, `feedback` and `goal_met` and may request an implementation repair.
    For pending claims, `harness/engine.py` finds the existing worker response, review, and
    locked evaluation files for each referenced experiment, and
