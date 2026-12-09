@@ -341,6 +341,7 @@ def _finding(result: dict, evaluation: dict | None) -> str:
         _study_conclusion(result, evaluated=bool(evaluation)),
         f"Review: {review['verdict']}. {review['feedback']}".rstrip(),
         _label("Worker summary and evidence paths", result.get("summary_path")),
+        _label("Output files", result.get("output_listing")),
         _study_evaluation(evaluation, result.get("evaluation_path")),
     )
 

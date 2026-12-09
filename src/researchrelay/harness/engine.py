@@ -434,6 +434,7 @@ class Harness:
                 "conclusion",
                 "statement",
                 "summary_path",
+                "output_listing",
                 "instruction",
                 "parent",
                 "parent_output_directory",
@@ -838,8 +839,16 @@ class Harness:
                 "conclusion": response["conclusion"],
                 "statement": response["statement"],
                 "summary_path": self._shared_path(job.workspace / "worker-response.json"),
+                "output_listing": self._output_listing(output),
             } if study else {}),
         }
+
+    def _output_listing(self, output: Path, limit: int = 40) -> str:
+        names = sorted(
+            entry.name + ("/" if entry.is_dir() else "") for entry in output.iterdir()
+        ) if output.is_dir() else []
+        more = f", and {len(names) - limit} more" if len(names) > limit else ""
+        return f"{self._shared_path(output)}: {', '.join(names[:limit])}{more}"
 
     def _review_result(
         self, result: dict, prior_findings: dict | None, *, trigger: str | None
@@ -1135,7 +1144,8 @@ class Harness:
     def _completion(result: dict) -> dict:
         view = {key: result[key] for key in (
             "number", "kind", "status", "parent", "parent_output_directory", "blocked_by",
-            "question", "conclusion", "statement", "summary_path", "evaluation_path",
+            "question", "conclusion", "statement", "summary_path", "output_listing",
+            "evaluation_path",
             "review", "retries_exhausted",
         ) if key in result}
         if result.get("kind") != "study" and "evaluation" in result:

@@ -227,6 +227,7 @@ def test_study_messages():
         "instruction": "Run the small check.", "conclusion": "refuted",
         "statement": "The check failed.", "review": {"verdict": "approve", "feedback": "Agreed."},
         "summary_path": "/work/worker_reviewer5/worker-response.json",
+        "output_listing": "/work/worker_reviewer5/output: STUDY.md, checks/",
         "workspace": "/work/worker_reviewer5",
         "output_directory": "/work/worker_reviewer5/output",
         "summary": "Saved checks/result.json.",
@@ -235,7 +236,8 @@ def test_study_messages():
         "Study 5 finished. Question: Does it work?\n"
         "Conclusion: refuted. The check failed.\n"
         "Review: approve. Agreed.\n"
-        "Worker summary and evidence paths: /work/worker_reviewer5/worker-response.json"
+        "Worker summary and evidence paths: /work/worker_reviewer5/worker-response.json\n"
+        "Output files: /work/worker_reviewer5/output: STUDY.md, checks/"
     )
     planner = {"completed_experiments": [study]}
     assert role_message("planner", planner, planner, initial=False) == (
