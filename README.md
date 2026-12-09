@@ -50,6 +50,38 @@ submissions recovered by making more conservative predictions and ended near the
 baseline. [docs/results](docs/results/) has every submission, the agents' own estimates and
 what these numbers can and cannot show.
 
+### External benchmarks
+
+The same harness, with only the task package changed, was run on two public benchmarks.
+Each was also run as a single-agent control: one agent with the workers' model, the same tools,
+sealed evaluator and budget, and no planner or reviewers.
+
+[MLE-bench](https://github.com/openai/mle-bench), `uw-madison-gi-tract-image-segmentation`
+(medium complexity), 24 h budget, up to 5 single-A100 jobs at a time, one run per arm.
+Scores are from the official MLE-bench grader on its held-out test split:
+
+| | Test score | Medal | Wall time used | Scored on development |
+|---|---:|---|---:|---:|
+| ResearchRelay team | **0.88728** | **gold** (threshold 0.87917) | 23 h 16 min | 60 experiments |
+| Single agent | 0.87785 | silver (threshold 0.87139) | 4 h 59 min | 95 score requests |
+
+The two arms reached almost the same development score (0.8869 and 0.8864); the gap
+appeared on the test split. The single agent chose to stop with 19 h of budget left. With
+one run per arm, read this as one observation, not a measured effect size.
+
+[ALE-Bench](https://github.com/SakanaAI/ALE-Bench), two heuristic-programming problems,
+90 min budget, three runs per arm, scored on the private test cases (performance; rank
+among the original contest's participants in parentheses):
+
+| Problem | ResearchRelay team | Single agent |
+|---|---|---|
+| `ahc011` | 3101 (3rd), 3227 (2nd), 2948 (5th) | 3101 (3rd), 3227 (2nd), 3014 (4th) |
+| `ahc039` | 3390 (1st) in all three | 3390 (1st) in all three |
+
+On these short tasks a single agent did as well as the team with far fewer model calls
+(49 to 206 per run against 767 to 904). The team structure paid off on the long task, not
+on the short ones.
+
 ## What a run looks like
 
 The read-only dashboard follows a run live or from a snapshot. This is the last T1 run:
