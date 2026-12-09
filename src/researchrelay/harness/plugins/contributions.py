@@ -89,7 +89,7 @@ def planner_text(request: dict, *, initial: bool) -> str:
             "Contribution kinds for this task (claims can be about any experiment in the run, "
             "regardless of the selection):\n"
             + "\n".join(f"- {name}: {description}" for name, description in kinds.items())
-            + "\nKeep each statement within the scope the evaluator reported: "
+            + "\nKeep each statement within the scope of the reviewed evidence: "
             "which data, which metric, and against which comparator."
         )
     return ""

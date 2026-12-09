@@ -34,8 +34,9 @@ None of these commands calls a model.
 `researchrelay harness run --loop roles` (the default) runs `engine.Harness`.
 `--loop single` runs `single.SingleAgentLoop`: one worker-model session scores numbered
 snapshots through `respond` and explicitly selects one by writing its number to `final.txt`
-and calling `respond` again. It gets one notice at 10 % of the wall-time budget if still live
-and without a selection. Delivery uses the selected snapshot and the task's delivery settings;
+and calling `respond` again. Its opening message states the run budget, and the opening message
+and every score result state the run time left. It gets one notice at 10 % of the wall-time
+budget if still live and without a selection. Delivery uses the selected snapshot and the task's delivery settings;
 without a selection there is no delivery. Single-agent runs do not support resume.
 
 The loops do not import each other. `harness/cli.py` assembles both from `task.py`, `runtime.py`,

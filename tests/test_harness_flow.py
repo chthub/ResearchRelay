@@ -311,7 +311,8 @@ def test_single_loop_sends_one_notice_at_ten_percent(tmp_path, monkeypatch):
         "The run ends when the time is up; without a selected candidate nothing is delivered."
     )
     assert sentence in start["message"] and sentence in notice["message"]
-    assert notice["message"].startswith("Time left:")
+    assert "Run budget: " in start["message"] and "Run time left: " in start["message"]
+    assert notice["message"].startswith("Run time left:")
     assert notice["command"]["streamingBehavior"] == "steer"
     assert (Path(result["selection"]["candidate"]) / "answer.txt").read_text() == "43\n"
 

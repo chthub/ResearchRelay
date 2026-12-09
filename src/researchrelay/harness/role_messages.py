@@ -609,7 +609,7 @@ def role_message(
     if role == "worker" or builder is _question:
         if (seconds := request.get("remaining_wall_seconds")) is not None:
             remaining = f"{seconds / 60:.0f} min" if seconds >= 60 else f"{seconds:.0f} s"
-            context.append(f"Run time left: {remaining}.")
+            context.append(f"Run time left when this message was sent: {remaining}.")
     if not initial:
         return _lines(notice, *context, ask)
     blocks = _task_blocks(role, request) if builder is not _question else []

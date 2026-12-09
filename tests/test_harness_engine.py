@@ -168,9 +168,9 @@ def test_worker_and_consultation_messages_use_time_at_render(tmp_path, monkeypat
         deadline=deadline,
     )
     assert harness.run()["status"] == "completed"
-    assert "Run time left: 9 min." in messages["assignment"]
-    assert "Run time left: 8 min." in messages["consultation"]
-    assert "Run time left: 6 min." in messages["repair"]
+    assert "Run time left when this message was sent: 9 min." in messages["assignment"]
+    assert "Run time left when this message was sent: 8 min." in messages["consultation"]
+    assert "Run time left when this message was sent: 6 min." in messages["repair"]
 
 
 def run(

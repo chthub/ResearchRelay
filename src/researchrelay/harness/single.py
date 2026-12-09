@@ -146,14 +146,17 @@ class SingleAgentLoop:
         return {
             "accepted": False,
             "message": f"Development candidate {number}: {feedback}\n"
-            f"{self.limits.candidates - number} score requests left. "
+            f"{self.limits.candidates - number} score requests left. {self._time_left()} "
             "Improve it or select in final.txt.",
         }
+
+    def _time_left(self) -> str:
+        return f"Run time left: {max(0, self.deadline - time.monotonic()) / 60:.0f} min."
 
     def _deadline_notice(self) -> str | None:
         if self.selection is not None:
             return None
-        return f"Time left: {(self.deadline - time.monotonic()) / 60:.0f} min. {_DEADLINE_NOTICE}"
+        return f"{self._time_left()} {_DEADLINE_NOTICE}"
 
     def _research(self) -> None:
         request = {"mode": "single", "task": self.task.public_view("worker")}
@@ -166,6 +169,7 @@ class SingleAgentLoop:
                 "Starting source: supplied baseline at /materials/baseline." if materials else "",
                 resources,
                 self.gpu.resource_message() if self.gpu is not None else "CPU only.",
+                f"Run budget: {self.limits.seconds / 60:.0f} min. {self._time_left()} "
                 f"You have up to {self.limits.candidates} locked development score requests. "
                 "Save the required files and supporting source in /work/single/output. "
                 "Call respond with a short summary to score a snapshot. "
